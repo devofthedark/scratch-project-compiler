@@ -1,1 +1,1 @@
-1:1: `str` variables are not supported
+1:9: expected str, found num; write `let s` to store it

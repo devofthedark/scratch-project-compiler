@@ -20,7 +20,8 @@ pub struct Token {
     pub on_new_line: bool,
 }
 
-pub const KEYWORDS: [&str; 8] = ["if", "else", "while", "num", "str", "fn", "return", "stdcall"];
+pub const KEYWORDS: [&str; 12] =
+    ["if", "else", "while", "let", "num", "str", "bool", "true", "false", "fn", "return", "stdcall"];
 
 /// Longer spellings come first, so that `<=` is not read as `<` and `=`.
 pub const SYMBOLS: [&str; 24] = [

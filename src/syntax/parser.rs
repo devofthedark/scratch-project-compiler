@@ -1,6 +1,6 @@
 //! Recursive descent, with precedence climbing for operators.
 
-use super::ast::{BinaryOp, Call, Expr, ExprKind, Function, Item, Name, Param, ParamType, Stmt, StmtKind};
+use super::ast::{BinaryOp, Call, Expr, ExprKind, Function, Item, Name, Param, Stmt, StmtKind, Type};
 use super::lexer::tokenize;
 use super::token::{Token, TokenKind};
 use crate::diagnostics::{Diagnostic, Result, Span, fail};
@@ -88,28 +88,32 @@ impl Parser {
         self.expect("(")?;
         let mut params = Vec::new();
         while self.accept(")").is_none() {
-            let ty = if self.accept("num").is_some() {
-                ParamType::Num
-            } else if self.accept("str").is_some() {
-                ParamType::Str
-            } else {
-                return Err(self.expected("a parameter type (`num` or `str`)"));
-            };
+            let ty = self
+                .accept_type()
+                .ok_or_else(|| self.expected("a parameter type (`num`, `str` or `bool`)"))?;
             params.push(Param { name: self.expect_name("a parameter name")?, ty });
             if !self.at(")") {
                 self.accept(",");
             }
         }
-        let returns_num = self.accept("->").is_some();
-        if returns_num {
-            self.expect("num")?;
-        }
+        let returns = match self.accept("->") {
+            Some(_) => Some(
+                self.accept_type().ok_or_else(|| self.expected("a return type (`num`, `str` or `bool`)"))?,
+            ),
+            None => None,
+        };
         let stdcall = self.accept("[").is_some();
         if stdcall {
             self.expect("stdcall")?;
             self.expect("]")?;
         }
-        Ok(Function { name, params, returns_num, stdcall, body: self.block()? })
+        Ok(Function { name, params, returns, stdcall, body: self.block()? })
+    }
+
+    fn accept_type(&mut self) -> Option<Type> {
+        [("num", Type::Num), ("str", Type::Str), ("bool", Type::Bool)]
+            .into_iter()
+            .find_map(|(word, ty)| self.accept(word).map(|_| ty))
     }
 
     fn block(&mut self) -> Result<Vec<Stmt>> {
@@ -143,7 +147,6 @@ impl Parser {
             TokenKind::Symbol("fn") => {
                 return fail(start, "functions can only be declared at the top level");
             }
-            TokenKind::Symbol("str") => return fail(start, "`str` variables are not supported"),
             _ => {
                 let kind = self.simple_statement()?;
                 self.end_of_statement()?;
@@ -162,10 +165,12 @@ impl Parser {
     }
 
     fn simple_statement(&mut self) -> Result<StmtKind> {
-        if self.accept("num").is_some() {
+        let is_let = self.accept("let").is_some();
+        let ty = if is_let { None } else { self.accept_type() };
+        if is_let || ty.is_some() {
             let name = self.expect_name("a variable name")?;
             self.expect("=")?;
-            return Ok(StmtKind::Declare { name, value: self.expression()? });
+            return Ok(StmtKind::Declare { name, ty, value: self.expression()? });
         }
         if self.accept("return").is_some() {
             let value = if self.at(";") { None } else { Some(self.expression()?) };
@@ -267,6 +272,16 @@ impl Parser {
                     ExprKind::Variable(text)
                 }
             }
+            TokenKind::Symbol(word @ ("true" | "false")) => {
+                self.advance();
+                ExprKind::Bool(word == "true")
+            }
+            TokenKind::Symbol(word @ ("num" | "str")) => {
+                let span = self.advance().span;
+                let call = self.call(Name { text: word.into(), span })?;
+                depth = call.args.iter().map(|arg| arg.depth).max().unwrap_or(0);
+                ExprKind::Call(call)
+            }
             TokenKind::Symbol("(") => {
                 self.advance();
                 let inner = self.expression()?;
@@ -299,6 +314,7 @@ mod tests {
         match &expr.kind {
             ExprKind::Number(value) => value.to_string(),
             ExprKind::Text(value) => format!("{value:?}"),
+            ExprKind::Bool(value) => value.to_string(),
             ExprKind::Variable(name) => name.clone(),
             ExprKind::Call(call) => {
                 format!("{}[{}]", call.name.text, call.args.iter().map(show).collect::<Vec<_>>().join(" "))
@@ -332,6 +348,7 @@ mod tests {
         assert_eq!(expr("a*-3--b"), "(Subtract (Multiply a -3) (neg b))");
         assert_eq!(expr("-a * b"), "(Multiply (neg a) b)");
         assert_eq!(expr("f(a, g(), (b))"), "f[a g[] b]");
+        assert_eq!(expr("!true || num(a) == 1"), "(Or (not true) (Equal num[a] 1))");
     }
 
     #[test]
@@ -341,7 +358,9 @@ mod tests {
         assert!(error("f(,1);").starts_with("expected a value"));
         assert!(error("f(1 2);").starts_with("expected `,` or `)`"));
         assert!(error("fn f(a) { }").contains("parameter type"));
-        assert!(error("fn f() -> str { }").starts_with("expected `num`"));
+        assert!(parse("fn f(bool a) -> str { }").is_ok());
+        assert!(error("fn f() -> { }").starts_with("expected a return type"));
+        assert!(error("let num a = 1;").starts_with("expected a variable name"));
         assert!(error("a + 1;").starts_with("expected `=` or `(`"));
         assert!(error(";").starts_with("expected a statement"));
         assert!(error("}").starts_with("expected a statement"));

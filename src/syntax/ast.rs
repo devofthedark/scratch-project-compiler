@@ -1,11 +1,24 @@
 //! The program as written, before names and types are checked.
 
+use std::fmt;
+
 use crate::diagnostics::Span;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ParamType {
+pub enum Type {
     Num,
     Str,
+    Bool,
+}
+
+impl fmt::Display for Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Type::Num => "num",
+            Type::Str => "str",
+            Type::Bool => "bool",
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -18,7 +31,7 @@ pub enum Item {
 pub struct Function {
     pub name: Name,
     pub params: Vec<Param>,
-    pub returns_num: bool,
+    pub returns: Option<Type>,
     pub stdcall: bool,
     pub body: Vec<Stmt>,
 }
@@ -32,7 +45,7 @@ pub struct Name {
 #[derive(Debug)]
 pub struct Param {
     pub name: Name,
-    pub ty: ParamType,
+    pub ty: Type,
 }
 
 #[derive(Debug)]
@@ -43,12 +56,26 @@ pub struct Stmt {
 
 #[derive(Debug)]
 pub enum StmtKind {
-    Declare { name: Name, value: Expr },
-    Assign { name: Name, value: Expr },
+    /// `ty` is missing after `let`, which takes the type of the value.
+    Declare {
+        name: Name,
+        ty: Option<Type>,
+        value: Expr,
+    },
+    Assign {
+        name: Name,
+        value: Expr,
+    },
     Call(Call),
     Return(Option<Expr>),
-    If { condition: Expr, body: Vec<Stmt> },
-    While { condition: Expr, body: Vec<Stmt> },
+    If {
+        condition: Expr,
+        body: Vec<Stmt>,
+    },
+    While {
+        condition: Expr,
+        body: Vec<Stmt>,
+    },
 }
 
 #[derive(Debug)]
@@ -69,11 +96,17 @@ pub struct Expr {
 pub enum ExprKind {
     Number(f64),
     Text(String),
+    Bool(bool),
     Variable(String),
+    /// Includes the conversions `num(...)` and `str(...)`, whose names are keywords.
     Call(Call),
     Negate(Box<Expr>),
     Not(Box<Expr>),
-    Binary { op: BinaryOp, left: Box<Expr>, right: Box<Expr> },
+    Binary {
+        op: BinaryOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +124,26 @@ pub enum BinaryOp {
     Less,
     GreaterEqual,
     LessEqual,
+}
+
+impl fmt::Display for BinaryOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            BinaryOp::Add => "+",
+            BinaryOp::Subtract => "-",
+            BinaryOp::Multiply => "*",
+            BinaryOp::Divide => "/",
+            BinaryOp::Modulo => "%",
+            BinaryOp::And => "&&",
+            BinaryOp::Or => "||",
+            BinaryOp::Equal => "==",
+            BinaryOp::NotEqual => "!=",
+            BinaryOp::Greater => ">",
+            BinaryOp::Less => "<",
+            BinaryOp::GreaterEqual => ">=",
+            BinaryOp::LessEqual => "<=",
+        })
+    }
 }
 
 impl BinaryOp {

@@ -65,7 +65,7 @@ fn invalid_programs_are_rejected_at_the_right_place() {
 fn valid_programs_produce_the_expected_blocks() {
     let mut failures = Vec::new();
     for (name, source, expected) in
-        fixtures("baseline", "blocks").into_iter().chain(fixtures("fixed", "blocks"))
+        ["baseline", "fixed", "types"].into_iter().flat_map(|folder| fixtures(folder, "blocks"))
     {
         let blocks = compile(&source).unwrap_or_else(|e| panic!("{name}: {e}"));
         let found = common::dump(&blocks);

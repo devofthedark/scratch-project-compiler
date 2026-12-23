@@ -8,18 +8,29 @@ require('minilog').disable();
 
 const MAX_STEPS = 200000;
 
-async function runProject(path) {
+/** `answers` are typed in, one for each question a sprite asks. */
+async function runProject(path, answers = []) {
     const vm = new VirtualMachine();
     vm.setTurboMode(true);
     vm.setCompatibilityMode(false);
     vm.runtime.currentStepTime = 1000 / 30;
     await vm.loadProject(fs.readFileSync(path));
+    let asked = 0;
+    let answered = 0;
+    vm.runtime.on('QUESTION', question => { if (question !== null) asked++; });
     vm.greenFlag();
     let steps = 0;
     while (vm.runtime.threads.length > 0) {
         if (++steps > MAX_STEPS) throw new Error(`still running after ${MAX_STEPS} steps`);
         vm.runtime._step();
+        if (asked > answered) {
+            if (answered === answers.length) throw new Error('asked more questions than there are answers');
+            vm.runtime.emit('ANSWER', answers[answered++]);
+            // Scratch continues the script from a promise.
+            await new Promise(resolve => setImmediate(resolve));
+        }
     }
+    if (answered < answers.length) throw new Error(`asked only ${answered} questions`);
     const targets = {};
     for (const target of vm.runtime.targets) {
         const variables = {};

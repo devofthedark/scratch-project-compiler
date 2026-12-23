@@ -1,1 +1,1 @@
-1:19: expected num, found str
+1:19: expected num, found str; use `num(...)`

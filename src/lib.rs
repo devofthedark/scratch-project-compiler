@@ -16,10 +16,10 @@ pub fn compile_script(
     source: &str,
     name: &str,
     stage: &lower::Stage,
-) -> diagnostics::Result<(lower::Program, std::collections::BTreeSet<String>)> {
+) -> diagnostics::Result<(lower::Program, std::collections::BTreeMap<String, sema::Type>)> {
     let items = syntax::parser::parse(source)?;
     let script = sema::check(&items, &stage.shared)?;
-    Ok((lower::lower(&script, name, stage)?, script.top_level_names()))
+    Ok((lower::lower(&script, name, stage)?, script.top_level_variables()))
 }
 
 /// Runs `work` with enough stack for the deepest program the parser accepts.

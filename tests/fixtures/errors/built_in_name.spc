@@ -1,0 +1,1 @@
+fn join(str a) { }

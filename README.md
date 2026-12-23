@@ -41,9 +41,16 @@ The project folder is the stage, and each sprite has a folder of its own. Every 
 
 ## The language
 
-- `num x = 1;` creates a variable, and `x = 2;` changes it. Text can only be passed to functions.
+- `let x = 1;` creates a variable, and `x = 2;` changes it. A variable keeps the type of its first value: `num` for
+  numbers, `str` for text such as `"hello"`, or `bool` for `true` and `false`. You can also write the type yourself, as
+  in `num x = 1;`.
 - Operators, from tightest to loosest: `!` and unary `-`, then `* / %`, `+ -`, `< > <= >=`, `== !=`, `&&`, `||`.
-- `if (...) { }` and `while (...) { }` need a comparison or logic expression. There is no `else` yet.
+- `==` and `!=` compare numbers and text in any mix, and ignore upper and lower case. Text that looks like a number equals
+  that number: `"4" == 4` and `"07" == "7"`. A `bool` can only be compared with another `bool`.
+- `+` only adds numbers. `join("Score: ", score)` makes text out of two or more values.
+- `num(...)` turns text into a number, but gives 0 if it is not one, so check it with `is_num(...)` first. `str(...)` turns
+  a number into text.
+- `if (...) { }` and `while (...) { }` need a `bool`, such as a comparison. There is no `else` yet.
 - `fn name(num a, str b) -> num { }` creates a function. Leave out `-> num` if it returns nothing. Functions have to
   come before the code that uses them, can call themselves, and can share a name if their parameter types differ.
 - Variables created in a function only exist there. Variables of the stage can be used by every sprite.
@@ -153,6 +160,14 @@ fn direction() -> num [stdcall] {
 
 // Looks category
 
+fn say(str message) [stdcall] {
+    __scratch_stdcall_hook_void("looks_say", "MESSAGE", message);
+}
+
+fn say(num message) [stdcall] {
+    __scratch_stdcall_hook_void("looks_say", "MESSAGE", message);
+}
+
 fn switch_to_next_costume() [stdcall] {
     __scratch_stdcall_hook_void("looks_nextcostume");
 }
@@ -231,8 +246,17 @@ fn ask_wait(str question) [stdcall] {
     __scratch_stdcall_hook_void("sensing_askandwait", "QUESTION", question);
 }
 
-fn answer() -> num [stdcall] {
+fn answer() -> str [stdcall] {
     return __scratch_stdcall_hook_return("sensing_answer");
+}
+
+// Asks again until the answer is a number.
+fn ask_number(str question) -> num {
+    ask_wait(question);
+    while (!is_num(answer())) {
+        ask_wait(question);
+    }
+    return num(answer());
 }
 
 fn set_drag_mode(str mode) [stdcall] {
@@ -303,7 +327,7 @@ fn time() -> num [stdcall] {
     return __scratch_stdcall_hook_return("sensing_dayssince2000");
 }
 
-fn get_username() -> num [stdcall] {
+fn get_username() -> str [stdcall] {
     return __scratch_stdcall_hook_return("sensing_username");
 }
 
@@ -315,6 +339,18 @@ fn random(num a, num b) -> num [stdcall] {
 
 fn round(num n) -> num [stdcall] {
     return __scratch_stdcall_hook_return("operator_round", "NUM", n);
+}
+
+fn length(str text) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("operator_length", "STRING", text);
+}
+
+fn letter_of(num position, str text) -> str [stdcall] {
+    return __scratch_stdcall_hook_return("operator_letter_of", "LETTER", position, "STRING", text);
+}
+
+fn contains(str text, str part) -> bool [stdcall] {
+    return __scratch_stdcall_hook_return("operator_contains", "STRING1", text, "STRING2", part);
 }
 
 fn apply_mathop(str operator, num n) -> num [stdcall] {

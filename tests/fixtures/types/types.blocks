@@ -1,0 +1,27 @@
+define "both %s %s" (a, b)
+  data_setvariableto VALUE=(operator_and OPERAND1=(operator_equals OPERAND1=@a OPERAND2="true") OPERAND2=(operator_not OPERAND=(operator_equals OPERAND1=@b OPERAND2="true"))) VARIABLE=__scratch_compiler_function_return_value_.
+  control_stop STOP_OPTION="this script"
+define "shout %s %s" (text, loud)
+  control_if CONDITION=(operator_equals OPERAND1=@loud OPERAND2="true")
+    data_setvariableto VALUE=(operator_join STRING1=@text STRING2="!") VARIABLE=__scratch_compiler_function_return_value_.
+    control_stop STOP_OPTION="this script"
+  data_setvariableto VALUE=@text VARIABLE=__scratch_compiler_function_return_value_.
+  control_stop STOP_OPTION="this script"
+event_whenflagclicked
+  data_setvariableto VALUE="Sam" VARIABLE=name
+  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=over
+  data_setvariableto VALUE=(operator_add NUM1=(operator_add NUM1=0 NUM2=$name) NUM2=1) VARIABLE=score
+  data_setvariableto VALUE=(operator_equals OPERAND1=$score OPERAND2=$name) VARIABLE=over
+  control_repeat_until CONDITION=(operator_equals OPERAND1=$over OPERAND2="true")
+    data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=over
+  control_if CONDITION=(operator_and OPERAND1=(operator_equals OPERAND1=$over OPERAND2="true") OPERAND2=(operator_equals OPERAND1=1 OPERAND2=1))
+    data_setvariableto VALUE=(operator_join STRING1="a" STRING2=(operator_join STRING1=$score STRING2=$over)) VARIABLE=name
+  procedures_call "both %s %s" arg_0=$over arg_1=(operator_equals OPERAND1=1 OPERAND2=2)
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+  control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=(operator_equals OPERAND1=(operator_add NUM1=0 NUM2=$name) OPERAND2=$name) OPERAND2=$__scratch_compiler_tmp_var_0_.))
+    procedures_call "shout %s %s" arg_0=$score arg_1=$over
+    data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+    data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_. VARIABLE=name
+  data_setvariableto VALUE=(operator_join STRING1=$name STRING2=1) VARIABLE=__scratch_compiler_tmp_var_0_.
+  control_if CONDITION=(operator_equals OPERAND1=(operator_add NUM1=0 NUM2=$__scratch_compiler_tmp_var_0_.) OPERAND2=$__scratch_compiler_tmp_var_0_.)
+    data_setvariableto VALUE=2 VARIABLE=score

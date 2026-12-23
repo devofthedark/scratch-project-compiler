@@ -4,6 +4,8 @@
 //
 // Comments in a program say what to expect:
 //   // expect: name = value, sprite.name = value     (also sprite.x and sprite.y)
+//                                                    text and bool variables are compared as text
+//   // answers: "a", "b"                            typed in when a sprite asks something
 //   // readme                                        put the README's bindings in every sprite
 //   //// sprite NAME                                 the rest of the file is this sprite's script
 'use strict';
@@ -39,15 +41,16 @@ function compile(source) {
 async function check(name) {
     const source = fs.readFileSync(path.join(programs, `${name}.spc`), 'utf8');
     const expected = source.match(/^\/\/ expect: (.*)$/m)[1].split(',').map(item => item.split('=').map(s => s.trim()));
+    const answers = JSON.parse(`[${(source.match(/^\/\/ answers: (.*)$/m) || ['', ''])[1]}]`);
     const dir = compile(source);
-    const targets = await runProject(path.join(dir, 'project.sb3'));
+    const targets = await runProject(path.join(dir, 'project.sb3'), answers);
     fs.rmSync(dir, {recursive: true});
     const problems = [];
     for (const [what, value] of expected) {
         const [variable, sprite = 'Stage'] = what.split('.').reverse();
         const target = targets[sprite];
         const found = variable in target.variables ? target.variables[variable] : target[variable];
-        if (!(Math.abs(Number(found) - Number(value)) < 1e-9)) problems.push(`${what} is ${found}, not ${value}`);
+        if (String(found) !== value && !(Math.abs(Number(found) - Number(value)) < 1e-9)) problems.push(`${what} is ${found}, not ${value}`);
     }
     for (const [target, {lists}] of Object.entries(targets)) {
         for (const [list, items] of Object.entries(lists)) {

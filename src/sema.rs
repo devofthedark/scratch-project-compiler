@@ -1,39 +1,16 @@
 //! Checks names and types, and resolves every name to the thing it refers to.
 
-use std::collections::BTreeSet;
-use std::fmt;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostics::{Result, Span, fail};
-use crate::syntax::ast::{self, BinaryOp, ParamType, number_text};
+pub use crate::syntax::ast::Type;
+use crate::syntax::ast::{self, BinaryOp, number_text};
 
 const HOOK_VOID: &str = "__scratch_stdcall_hook_void";
 const HOOK_RETURN: &str = "__scratch_stdcall_hook_return";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Type {
-    Num,
-    Str,
-    Bool,
-}
-
-impl fmt::Display for Type {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Type::Num => "num",
-            Type::Str => "str",
-            Type::Bool => "bool",
-        })
-    }
-}
-
-impl From<ParamType> for Type {
-    fn from(ty: ParamType) -> Self {
-        match ty {
-            ParamType::Num => Type::Num,
-            ParamType::Str => Type::Str,
-        }
-    }
-}
+/// Functions that are part of the language, besides the conversions `num` and `str`, which are keywords.
+const BUILT_IN: [&str; 2] = ["join", "is_num"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct VarId(pub usize);
@@ -53,6 +30,7 @@ pub enum Scope {
 #[derive(Debug)]
 pub struct Variable {
     pub name: String,
+    pub ty: Type,
     pub scope: Scope,
 }
 
@@ -65,9 +43,9 @@ pub struct Script {
 }
 
 impl Script {
-    /// The names other targets can see if this is the stage's script.
-    pub fn top_level_names(&self) -> BTreeSet<String> {
-        self.variables.iter().filter(|v| v.scope == Scope::TopLevel).map(|v| v.name.clone()).collect()
+    /// The variables other targets can see if this is the stage's script.
+    pub fn top_level_variables(&self) -> BTreeMap<String, Type> {
+        self.variables.iter().filter(|v| v.scope == Scope::TopLevel).map(|v| (v.name.clone(), v.ty)).collect()
     }
 }
 
@@ -75,7 +53,7 @@ impl Script {
 pub struct Function {
     pub name: String,
     pub params: Vec<(String, Type)>,
-    pub returns_num: bool,
+    pub returns: Option<Type>,
     pub body: FunctionBody,
 }
 
@@ -137,6 +115,7 @@ pub enum Stmt {
 pub enum Expr {
     Number(f64),
     Text(String),
+    Bool(bool),
     Variable(VarId),
     Param(usize),
     Call(Call),
@@ -144,11 +123,17 @@ pub enum Expr {
     Negate(Box<Expr>),
     Not(Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
+    Join(Box<Expr>, Box<Expr>),
+    /// Whether a text can be read as a number.
+    IsNum(Box<Expr>),
 }
 
 /// Checks one script. `stage` holds the variables shared by the stage; it is empty for the stage itself.
-pub fn check(items: &[ast::Item], stage: &BTreeSet<String>) -> Result<Script> {
-    let variables = stage.iter().map(|name| Variable { name: name.clone(), scope: Scope::Stage }).collect();
+pub fn check(items: &[ast::Item], stage: &BTreeMap<String, Type>) -> Result<Script> {
+    let variables = stage
+        .iter()
+        .map(|(name, ty)| Variable { name: name.clone(), ty: *ty, scope: Scope::Stage })
+        .collect();
     let declared = items.iter().filter_map(|item| match item {
         ast::Item::Function(function) => Some(function.name.text.as_str()),
         ast::Item::Statement(_) => None,
@@ -178,7 +163,7 @@ struct Current {
     id: FunctionId,
     name: String,
     params: Vec<(String, Type)>,
-    returns_num: bool,
+    returns: Option<Type>,
     is_binding: bool,
     calls_itself: bool,
 }
@@ -193,6 +178,12 @@ impl Checker<'_> {
     fn function(&mut self, function: &ast::Function) -> Result<()> {
         let name = &function.name;
         check_reserved(name, &["__"])?;
+        if BUILT_IN.contains(&name.text.as_str()) {
+            return fail(
+                name.span,
+                format!("`{}` is built in, so a function cannot have that name", name.text),
+            );
+        }
         let mut params: Vec<(String, Type)> = Vec::new();
         for param in &function.params {
             // Scratch keeps arguments in a JavaScript object, which treats this name specially.
@@ -202,7 +193,7 @@ impl Checker<'_> {
             if params.iter().any(|(other, _)| *other == param.name.text) {
                 return fail(param.name.span, format!("parameter `{}` already exists", param.name.text));
             }
-            params.push((param.name.text.clone(), param.ty.into()));
+            params.push((param.name.text.clone(), param.ty));
         }
         let id = FunctionId(self.functions.len());
         if self.find_function(&name.text, &params.iter().map(|(_, ty)| *ty).collect::<Vec<_>>()).is_some() {
@@ -214,7 +205,7 @@ impl Checker<'_> {
             id,
             name: name.text.clone(),
             params: params.clone(),
-            returns_num: function.returns_num,
+            returns: function.returns,
             is_binding: function.stdcall,
             calls_itself: false,
         });
@@ -225,49 +216,43 @@ impl Checker<'_> {
             self.functions.push(Function {
                 name: name.text.clone(),
                 params: params.clone(),
-                returns_num: function.returns_num,
+                returns: function.returns,
                 body: FunctionBody::Block { statements: Vec::new(), calls_itself: false },
             });
             let statements = self.statements(&function.body)?;
             self.functions.pop();
-            if function.returns_num && !always_returns(&statements) {
+            if let Some(ty) = function.returns
+                && !always_returns(&statements)
+            {
                 return fail(
                     name.span,
-                    format!("function `{}` can finish without returning a num", name.text),
+                    format!("function `{}` can finish without returning a {ty}", name.text),
                 );
             }
             let calls_itself = self.current.as_ref().is_some_and(|current| current.calls_itself);
             FunctionBody::Block { statements, calls_itself }
         };
         self.current = None;
-        self.functions.push(Function {
-            name: name.text.clone(),
-            params,
-            returns_num: function.returns_num,
-            body,
-        });
+        self.functions.push(Function { name: name.text.clone(), params, returns: function.returns, body });
         Ok(())
     }
 
     /// The body of a `[stdcall]` function, which is always a single hook.
     fn binding(&mut self, function: &ast::Function) -> Result<Hook> {
         use ast::{ExprKind, StmtKind};
-        let expected = if function.returns_num { HOOK_RETURN } else { HOOK_VOID };
+        let returns = function.returns.is_some();
+        let expected = if returns { HOOK_RETURN } else { HOOK_VOID };
         if let [statement] = &function.body[..] {
             let call = match &statement.kind {
-                StmtKind::Call(call) if !function.returns_num => Some(call),
-                StmtKind::Return(Some(ast::Expr { kind: ExprKind::Call(call), .. }))
-                    if function.returns_num =>
-                {
-                    Some(call)
-                }
+                StmtKind::Call(call) if !returns => Some(call),
+                StmtKind::Return(Some(ast::Expr { kind: ExprKind::Call(call), .. })) if returns => Some(call),
                 _ => None,
             };
             if let Some(call) = call.filter(|call| call.name.text == expected) {
                 return self.hook(call);
             }
         }
-        let statement = if function.returns_num { format!("return {expected}") } else { expected.into() };
+        let statement = if returns { format!("return {expected}") } else { expected.into() };
         fail(
             function.name.span,
             format!(
@@ -285,7 +270,7 @@ impl Checker<'_> {
     fn statement(&mut self, statement: &ast::Stmt) -> Result<Stmt> {
         use ast::StmtKind;
         Ok(match &statement.kind {
-            StmtKind::Declare { name, value } => {
+            StmtKind::Declare { name, ty, value } => {
                 check_reserved(name, &["__", "id_"])?;
                 if self.find_param(&name.text).is_some() {
                     return fail(name.span, format!("variable `{}` already exists", name.text));
@@ -298,9 +283,12 @@ impl Checker<'_> {
                     return fail(name.span, message);
                 }
                 // Checked before the name exists, so that a variable cannot be used in its own declaration.
-                let value = self.expect(value, Type::Num)?;
+                let (value, ty) = match ty {
+                    Some(ty) => (self.declared_value(name, *ty, value)?, *ty),
+                    None => self.expr(value)?,
+                };
                 let scope = self.current.as_ref().map_or(Scope::TopLevel, |f| Scope::Function(f.id));
-                self.variables.push(Variable { name: name.text.clone(), scope });
+                self.variables.push(Variable { name: name.text.clone(), ty, scope });
                 Stmt::Set(VarId(self.variables.len() - 1), value)
             }
             StmtKind::Assign { name, value } => {
@@ -310,12 +298,15 @@ impl Checker<'_> {
                 let Some(variable) = self.find_variable(&name.text) else {
                     return fail(name.span, format!("variable `{}` does not exist", name.text));
                 };
-                Stmt::Set(variable, self.expect(value, Type::Num)?)
+                Stmt::Set(variable, self.expect(value, self.variables[variable.0].ty)?)
+            }
+            StmtKind::Call(call) if self.built_in(call)?.is_some() => {
+                return fail(call.name.span, format!("the value of `{}` is not used", call.name.text));
             }
             StmtKind::Call(call) => match self.call(call)? {
                 (Callee::Function(id), args) => {
                     let function = &self.functions[id.0];
-                    if function.returns_num && matches!(function.body, FunctionBody::Binding(_)) {
+                    if function.returns.is_some() && matches!(function.body, FunctionBody::Binding(_)) {
                         return fail(
                             call.name.span,
                             format!("the value of `{}` is not used", call.name.text),
@@ -339,23 +330,46 @@ impl Checker<'_> {
     }
 
     fn return_value(&mut self, value: Option<&ast::Expr>, statement: Span) -> Result<Option<Expr>> {
-        match (value, &self.current) {
-            (None, Some(function)) if function.returns_num => {
-                fail(statement, format!("`{}` must return a num", function.name))
-            }
-            (None, _) => Ok(None),
-            (Some(value), None) => fail(value.span, "cannot return a value outside a function"),
-            (Some(value), Some(function)) if !function.returns_num => {
-                fail(value.span, format!("`{}` does not return a value", function.name))
-            }
-            (Some(value), Some(_)) => self.expect(value, Type::Num).map(Some),
+        let Some(function) = &self.current else {
+            return match value {
+                Some(value) => fail(value.span, "cannot return a value outside a function"),
+                None => Ok(None),
+            };
+        };
+        match (value, function.returns) {
+            (None, None) => Ok(None),
+            (None, Some(ty)) => fail(statement, format!("`{}` must return a {ty}", function.name)),
+            (Some(value), None) => fail(value.span, format!("`{}` does not return a value", function.name)),
+            (Some(value), Some(ty)) => self.expect(value, ty).map(Some),
         }
     }
 
+    /// The value of a variable whose type is written out.
+    fn declared_value(&mut self, name: &ast::Name, ty: Type, value: &ast::Expr) -> Result<Expr> {
+        use ast::ExprKind::{Bool, Number, Text};
+        if matches!(value.kind, Number(_) | Text(_) | Bool(_)) {
+            let (checked, found) = self.expr(value)?;
+            if found != ty {
+                let message = format!("expected {ty}, found {found}; write `let {}` to store it", name.text);
+                return fail(value.span, message);
+            }
+            return Ok(checked);
+        }
+        self.expect(value, ty)
+    }
+
     fn expect(&mut self, expr: &ast::Expr, expected: Type) -> Result<Expr> {
-        let (checked, ty) = self.expr(expr)?;
-        if ty != expected {
-            return fail(expr.span, format!("expected {expected}, found {ty}"));
+        let checked = self.expr(expr)?;
+        Self::has_type(expr, checked, expected)
+    }
+
+    /// `checked` is what `expr` turned into, with its type.
+    fn has_type(expr: &ast::Expr, (checked, ty): (Expr, Type), expected: Type) -> Result<Expr> {
+        // Nothing says what a raw Scratch block returns, so the script is trusted.
+        let is_hook = matches!(&expr.kind, ast::ExprKind::Call(call) if call.name.text == HOOK_RETURN);
+        if ty != expected && !is_hook {
+            let hint = if matches!(checked, Expr::Text(_)) { "" } else { conversion_hint(expected, ty) };
+            return fail(expr.span, format!("expected {expected}, found {ty}{hint}"));
         }
         Ok(checked)
     }
@@ -365,46 +379,125 @@ impl Checker<'_> {
         Ok(match &expr.kind {
             ExprKind::Number(value) => (Expr::Number(*value), Type::Num),
             ExprKind::Text(value) => (Expr::Text(value.clone()), Type::Str),
+            ExprKind::Bool(value) => (Expr::Bool(*value), Type::Bool),
             ExprKind::Variable(name) => {
                 if let Some((index, ty)) = self.find_param(name) {
                     (Expr::Param(index), ty)
                 } else if let Some(variable) = self.find_variable(name) {
-                    (Expr::Variable(variable), Type::Num)
+                    (Expr::Variable(variable), self.variables[variable.0].ty)
                 } else {
                     return fail(expr.span, format!("variable `{name}` does not exist"));
                 }
             }
             ExprKind::Call(call) => {
-                let (callee, args) = self.call(call)?;
-                let returns_num = match &callee {
-                    Callee::Function(id) => self.functions[id.0].returns_num,
-                    Callee::Hook(_) => call.name.text == HOOK_RETURN,
-                };
-                if !returns_num {
-                    return fail(expr.span, format!("`{}` does not return a value", call.name.text));
+                if let Some(value) = self.built_in(call)? {
+                    return Ok(value);
                 }
+                let (callee, args) = self.call(call)?;
+                let returns = match &callee {
+                    Callee::Function(id) => self.functions[id.0].returns,
+                    Callee::Hook(_) => (call.name.text == HOOK_RETURN).then_some(Type::Num),
+                };
+                let Some(returns) = returns else {
+                    return fail(expr.span, format!("`{}` does not return a value", call.name.text));
+                };
                 let value = match callee {
                     Callee::Function(id) => Expr::Call(Call { function: id, args, span: call.name.span }),
                     Callee::Hook(hook) => Expr::Hook(hook),
                 };
-                (value, Type::Num)
+                (value, returns)
             }
             ExprKind::Negate(operand) => {
                 (Expr::Negate(Box::new(self.expect(operand, Type::Num)?)), Type::Num)
             }
             ExprKind::Not(operand) => (Expr::Not(Box::new(self.expect(operand, Type::Bool)?)), Type::Bool),
             ExprKind::Binary { op, left, right } => {
-                use BinaryOp::{Add, And, Divide, Modulo, Multiply, Or, Subtract};
-                let (operands, result) = match op {
-                    Add | Subtract | Multiply | Divide | Modulo => (Type::Num, Type::Num),
-                    And | Or => (Type::Bool, Type::Bool),
-                    _ => (Type::Num, Type::Bool),
-                };
-                let left = self.expect(left, operands)?;
-                let right = self.expect(right, operands)?;
+                let (left, right, result) = self.operands(*op, left, right, expr.span)?;
                 (Expr::Binary(*op, Box::new(left), Box::new(right)), result)
             }
         })
+    }
+
+    /// Checks both sides of an operator. Also returns the type of the result.
+    fn operands(
+        &mut self,
+        op: BinaryOp,
+        left: &ast::Expr,
+        right: &ast::Expr,
+        span: Span,
+    ) -> Result<(Expr, Expr, Type)> {
+        use BinaryOp::{
+            Add, And, Divide, Equal, Greater, GreaterEqual, Less, LessEqual, Modulo, Multiply, NotEqual, Or,
+            Subtract,
+        };
+        let (operands, result) = match op {
+            Add => {
+                let (checked_left, checked_right) = (self.expr(left)?, self.expr(right)?);
+                let sides = [(left, checked_left.1), (right, checked_right.1)];
+                if let Some((text, _)) = sides.iter().find(|(_, ty)| *ty == Type::Str) {
+                    return fail(
+                        text.span,
+                        "this is text, and `+` only adds numbers; use `join(a, b)` to join text, or \
+                         `num(...)` to turn text into a number",
+                    );
+                }
+                return Ok((
+                    Self::has_type(left, checked_left, Type::Num)?,
+                    Self::has_type(right, checked_right, Type::Num)?,
+                    Type::Num,
+                ));
+            }
+            Equal | NotEqual => {
+                let ((left, left_type), (right, right_type)) = (self.expr(left)?, self.expr(right)?);
+                // Scratch compares numbers and text sensibly: "4" is 4, and "four" is not.
+                if (left_type == Type::Bool) != (right_type == Type::Bool) {
+                    let message = format!("`{op}` cannot compare {left_type} with {right_type}");
+                    return fail(span, message + "; a bool is either `true` or `false`");
+                }
+                return Ok((left, right, Type::Bool));
+            }
+            Subtract | Multiply | Divide | Modulo => (Type::Num, Type::Num),
+            And | Or => (Type::Bool, Type::Bool),
+            Greater | Less | GreaterEqual | LessEqual => {
+                if let ast::ExprKind::Binary { op: Greater | Less | GreaterEqual | LessEqual, .. } = left.kind
+                {
+                    let message = "comparisons cannot be chained; to check a range, write `a < x && x < b`";
+                    return fail(span, message);
+                }
+                (Type::Num, Type::Bool)
+            }
+        };
+        Ok((self.expect(left, operands)?, self.expect(right, operands)?, result))
+    }
+
+    /// Checks a call to a function that is part of the language. Returns nothing for any other call.
+    fn built_in(&mut self, call: &ast::Call) -> Result<Option<(Expr, Type)>> {
+        let name = call.name.text.as_str();
+        if name == "join" {
+            if call.args.len() < 2 {
+                return fail(call.name.span, "`join` needs two or more values, as in `join(\"Hi \", name)`");
+            }
+            let parts = call.args.iter().map(|arg| Ok(self.expr(arg)?.0)).collect::<Result<_>>()?;
+            return Ok(Some((join(parts), Type::Str)));
+        }
+        if !matches!(name, "num" | "str" | "is_num") {
+            return Ok(None);
+        }
+        let [arg] = &call.args[..] else {
+            return fail(call.name.span, format!("`{name}` needs exactly one value"));
+        };
+        let (value, ty) = self.expr(arg)?;
+        Ok(Some(match (name, ty) {
+            ("num", Type::Num) => (value, Type::Num),
+            // Scratch turns whatever it adds into a number.
+            ("num", _) => {
+                (Expr::Binary(BinaryOp::Add, Box::new(Expr::Number(0.0)), Box::new(value)), Type::Num)
+            }
+            // Every Scratch value can be used as text already.
+            ("str", _) => (value, Type::Str),
+            (_, Type::Bool) => return fail(arg.span, "expected num or str, found bool"),
+            _ => (Expr::IsNum(Box::new(value)), Type::Bool),
+        }))
     }
 
     /// Resolves a call. The arguments of a hook are already part of it, so its list is empty.
@@ -421,7 +514,8 @@ impl Checker<'_> {
             types.push(ty);
         }
         let Some(id) = self.find_function(&name.text, &types) else {
-            let mut message = format!("function `{}` does not exist", signature(&name.text, types));
+            let mut message =
+                format!("function `{}` does not exist", signature(&name.text, types.iter().copied()));
             let similar: Vec<String> = self
                 .functions
                 .iter()
@@ -430,6 +524,7 @@ impl Checker<'_> {
                 .collect();
             if !similar.is_empty() {
                 message += &format!("; there is {}", similar.join(" and "));
+                message += self.argument_hint(&name.text, &types);
             } else if self.declared.contains(name.text.as_str()) {
                 message = format!("`{0}` is declared further down; move `fn {0}` above this line", name.text);
             }
@@ -450,6 +545,14 @@ impl Checker<'_> {
             }
         }
         Ok((Callee::Function(id), args))
+    }
+
+    /// How to fix the first wrong argument, if there is only one function the call can mean.
+    fn argument_hint(&self, name: &str, args: &[Type]) -> &'static str {
+        let mut candidates = self.functions.iter().filter(|f| f.name == name && f.params.len() == args.len());
+        let (Some(function), None) = (candidates.next(), candidates.next()) else { return "" };
+        let mut pairs = function.params.iter().map(|(_, ty)| *ty).zip(args.iter().copied());
+        pairs.find(|(expected, found)| expected != found).map_or("", |(e, f)| conversion_hint(e, f))
     }
 
     /// Reads the arguments of a hook call:
@@ -575,6 +678,25 @@ fn check_reserved(name: &ast::Name, prefixes: &[&str]) -> Result<()> {
         Some(prefix) => fail(name.span, format!("names starting with `{prefix}` are reserved")),
         None => Ok(()),
     }
+}
+
+/// How to get a value of the expected type, to go at the end of an error message.
+fn conversion_hint(expected: Type, found: Type) -> &'static str {
+    match (expected, found) {
+        (Type::Num, Type::Str) => "; use `num(...)` to turn text into a number",
+        (Type::Str, _) => "; use `str(...)` to turn it into text",
+        (Type::Bool, _) => "; write a comparison, such as `a == 1`",
+        (Type::Num, _) => "",
+    }
+}
+
+/// Joins all the parts, splitting them in halves so that many parts do not nest deeply.
+fn join(mut parts: Vec<Expr>) -> Expr {
+    if parts.len() == 1 {
+        return parts.remove(0);
+    }
+    let right = parts.split_off(parts.len() / 2);
+    Expr::Join(Box::new(join(parts)), Box::new(join(right)))
 }
 
 /// `if` and `while` bodies may be skipped, so only a `return` directly in the list counts.

@@ -218,6 +218,12 @@ impl Generator<'_> {
 
     /// Writes a value into an input of the block `parent`. `ty` decides what the slot shows when emptied.
     fn input(&mut self, value: &Value, parent: &str, ty: Type) -> Json {
+        if ty == Type::Bool && matches!(value, Value::Variable(_) | Value::Param(_)) {
+            // Only blocks with pointed ends fit into these slots, and variables and arguments have round ones.
+            let text = Value::Text("true".into());
+            let is_true = Value::Operator(Operator::Equal, Box::new(value.clone()), Box::new(text));
+            return self.input(&is_true, parent, ty);
+        }
         let reporter = match value {
             Value::Number(number) => return json!([1, [NUMBER, number_text(*number)]]),
             Value::Text(text) => return json!([1, [TEXT, text]]),
@@ -305,5 +311,6 @@ fn operator(op: Operator) -> (&'static str, &'static str, Type) {
         Operator::Equal => ("operator_equals", "OPERAND", Type::Str),
         Operator::Greater => ("operator_gt", "OPERAND", Type::Str),
         Operator::Less => ("operator_lt", "OPERAND", Type::Str),
+        Operator::Join => ("operator_join", "STRING", Type::Str),
     }
 }

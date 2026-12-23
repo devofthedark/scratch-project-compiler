@@ -4,7 +4,7 @@
 //! needs it, and its result is kept in a temporary variable. A consequence is that calls run before the rest of
 //! their statement, left to right, even on the right of `&&` and `||`. Everything else is read after them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostics::{Diagnostic, Result, Span};
 use crate::sema::{self, Call, Expr, FunctionBody, FunctionId, Hook, Scope, Script, SlotKind, Stmt, Type};
@@ -20,6 +20,8 @@ const MAX_BINDING_NESTING: usize = 500;
 pub struct VarRef {
     pub name: String,
     pub id: String,
+    /// Decides what it holds before it is set. Variables made by the compiler can hold anything, and count as `Num`.
+    pub ty: Type,
 }
 
 #[derive(Debug)]
@@ -95,13 +97,14 @@ pub enum Operator {
     Equal,
     Greater,
     Less,
+    Join,
 }
 
 /// What a sprite needs to know about the stage.
 #[derive(Debug, Default)]
 pub struct Stage {
     /// Variables that sprite scripts can use.
-    pub shared: BTreeSet<String>,
+    pub shared: BTreeMap<String, Type>,
     /// Every variable the stage has in Scratch. The editor refuses a sprite variable with the same name.
     pub taken: BTreeSet<String>,
 }
@@ -114,12 +117,14 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
     for top_level in [true, false] {
         for (variable, slot) in script.variables.iter().zip(&mut variables) {
             *slot = slot.take().or_else(|| match variable.scope {
-                Scope::Stage => {
-                    Some(VarRef { name: variable.name.clone(), id: variable_id(".", &variable.name) })
-                }
-                Scope::TopLevel if top_level => Some(names.create(&variable.name, target)),
+                Scope::Stage => Some(VarRef {
+                    name: variable.name.clone(),
+                    id: variable_id(".", &variable.name),
+                    ty: variable.ty,
+                }),
+                Scope::TopLevel if top_level => Some(names.create(&variable.name, target, variable.ty)),
                 Scope::Function(id) if !top_level => {
-                    Some(names.create(&variable.name, &script.functions[id.0].name))
+                    Some(names.create(&variable.name, &script.functions[id.0].name, variable.ty))
                 }
                 _ => None,
             });
@@ -195,7 +200,7 @@ struct Names<'a> {
 
 impl Names<'_> {
     /// Uses `name` if it is free, else `owner.name`, else adds a number. Source names never contain a dot.
-    fn create(&mut self, name: &str, owner: &str) -> VarRef {
+    fn create(&mut self, name: &str, owner: &str, ty: Type) -> VarRef {
         let mut unique = name.to_owned();
         let mut attempt = 1;
         while self.taken.contains(&unique) {
@@ -203,7 +208,7 @@ impl Names<'_> {
                 if attempt == 1 { format!("{owner}.{name}") } else { format!("{owner}.{name}.{attempt}") };
             attempt += 1;
         }
-        self.insert(unique)
+        self.insert(unique, ty)
     }
 
     /// A variable the source has no name for. The same purpose and owner always give the same variable.
@@ -211,13 +216,13 @@ impl Names<'_> {
         let name = format!("{COMPILER_PREFIX}{purpose}_{owner}");
         match self.created.iter().find(|variable| variable.name == name) {
             Some(variable) => variable.clone(),
-            None => self.insert(name),
+            None => self.insert(name, Type::Num),
         }
     }
 
-    fn insert(&mut self, name: String) -> VarRef {
+    fn insert(&mut self, name: String, ty: Type) -> VarRef {
         self.taken.insert(name.clone());
-        let variable = VarRef { id: variable_id(self.target, &name), name };
+        let variable = VarRef { id: variable_id(self.target, &name), name, ty };
         self.created.push(variable.clone());
         variable
     }
@@ -388,6 +393,7 @@ impl Lowerer<'_> {
         match expr {
             Expr::Number(value) => Value::Number(*value),
             Expr::Text(text) => Value::Text(text.clone()),
+            Expr::Bool(value) => literal_bool(*value),
             Expr::Variable(variable) => Value::Variable(self.variables[variable.0].clone()),
             Expr::Param(index) => match params {
                 Params::Own(function) => Value::Param(function.params[*index].0.clone()),
@@ -416,6 +422,23 @@ impl Lowerer<'_> {
                 let left = self.expr(left, params, out);
                 let right = self.expr(right, params, out);
                 binary(*op, left, right)
+            }
+            Expr::Join(left, right) => {
+                let left = self.expr(left, params, out);
+                let right = self.expr(right, params, out);
+                operator(Operator::Join, left, right)
+            }
+            Expr::IsNum(operand) => {
+                let mut value = self.expr(operand, params, out);
+                // The value is used twice, so anything that takes blocks to work out is kept in a variable.
+                if matches!(value, Value::Operator(..) | Value::Not(_) | Value::Hook(_)) {
+                    let temporary = self.temporary();
+                    self.delayed.push((temporary.clone(), value));
+                    value = Value::Variable(temporary);
+                }
+                // Adding 0 turns text that is not a number into 0, which is then not equal to the text.
+                let number = operator(Operator::Add, Value::Number(0.0), value.clone());
+                operator(Operator::Equal, number, value)
             }
         }
     }
@@ -458,13 +481,15 @@ impl Lowerer<'_> {
     /// Whether evaluating an expression runs a custom block.
     fn contains_call(&self, expr: &Expr) -> bool {
         match expr {
-            Expr::Number(_) | Expr::Text(_) | Expr::Variable(_) | Expr::Param(_) => false,
+            Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Variable(_) | Expr::Param(_) => false,
             Expr::Call(Call { function, args, .. }) => {
                 self.has_calls[function.0] || args.iter().any(|arg| self.contains_call(arg))
             }
             Expr::Hook(hook) => hook.slots.iter().any(|slot| self.contains_call(&slot.value)),
-            Expr::Negate(operand) | Expr::Not(operand) => self.contains_call(operand),
-            Expr::Binary(_, left, right) => self.contains_call(left) || self.contains_call(right),
+            Expr::Negate(operand) | Expr::Not(operand) | Expr::IsNum(operand) => self.contains_call(operand),
+            Expr::Binary(_, left, right) | Expr::Join(left, right) => {
+                self.contains_call(left) || self.contains_call(right)
+            }
         }
     }
 
@@ -526,6 +551,11 @@ fn operator(op: Operator, left: Value, right: Value) -> Value {
     Value::Operator(op, Box::new(left), Box::new(right))
 }
 
+/// Scratch has no block for `true` or `false`, and a variable set to the word would hold text instead.
+fn literal_bool(value: bool) -> Value {
+    operator(Operator::Equal, Value::Number(1.0), Value::Number(if value { 1.0 } else { 0.0 }))
+}
+
 fn not(value: Value) -> Value {
     match value {
         Value::Not(inner) => *inner,
@@ -558,11 +588,11 @@ fn binary(op: BinaryOp, left: Value, right: Value) -> Value {
 fn uses(expr: &Expr, param: usize) -> usize {
     match expr {
         Expr::Param(index) => usize::from(*index == param),
-        Expr::Number(_) | Expr::Text(_) | Expr::Variable(_) => 0,
+        Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Variable(_) => 0,
         Expr::Call(call) => call.args.iter().map(|arg| uses(arg, param)).sum(),
         Expr::Hook(hook) => hook.slots.iter().map(|slot| uses(&slot.value, param)).sum(),
-        Expr::Negate(operand) | Expr::Not(operand) => uses(operand, param),
-        Expr::Binary(_, left, right) => uses(left, param) + uses(right, param),
+        Expr::Negate(operand) | Expr::Not(operand) | Expr::IsNum(operand) => uses(operand, param),
+        Expr::Binary(_, left, right) | Expr::Join(left, right) => uses(left, param) + uses(right, param),
     }
 }
 
@@ -659,10 +689,17 @@ struct Recursion<'a> {
 type Live = BTreeSet<VarRef>;
 
 /// Scratch variables keep their values between calls and between runs. One that may be read before it is set,
-/// because its declaration was skipped, starts at 0 instead.
+/// because its declaration was skipped, starts empty instead: at 0 if it holds a number.
 fn clear_unset(blocks: &mut Vec<Block>, owned: &Live) {
     let unset = Recursion::before_all(blocks, Live::new());
-    let clear = unset.intersection(owned).map(|variable| Block::Set(variable.clone(), Value::Number(0.0)));
+    let clear = unset.intersection(owned).map(|variable| {
+        let empty = match variable.ty {
+            Type::Num => Value::Number(0.0),
+            Type::Str => Value::Text(String::new()),
+            Type::Bool => literal_bool(false),
+        };
+        Block::Set(variable.clone(), empty)
+    });
     blocks.splice(0..0, clear.collect::<Vec<_>>());
 }
 

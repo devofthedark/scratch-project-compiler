@@ -17,6 +17,7 @@ use crate::project::scaffold::write_atomic;
 use crate::project::{
     CONFIG_FILE, COSTUMES_DIR, OUTPUT_FILE, SCRIPT_FILE, is_own_folder, is_reserved_name, require_project,
 };
+use crate::sema::Type;
 use crate::syntax::lexer::decode;
 
 const ROTATION_STYLES: [&str; 3] = ["all around", "left-right", "don't rotate"];
@@ -70,7 +71,7 @@ fn compile(
     name: &str,
     shown_path: &str,
     stage: &Stage,
-) -> Result<(Program, BTreeSet<String>), String> {
+) -> Result<(Program, BTreeMap<String, Type>), String> {
     let source = fs::read(folder.join(SCRIPT_FILE)).map_err(|e| format!("cannot read {shown_path}: {e}"))?;
     let source = decode(&source);
     crate::compile_script(&source, name, stage).map_err(|e| e.render(shown_path, &source))
@@ -166,8 +167,13 @@ impl Builder {
                 "rotationCenterY": config.pivot_y,
             }));
         }
+        let initial = |ty| match ty {
+            Type::Num => json!(0),
+            Type::Str => json!(""),
+            Type::Bool => json!(false),
+        };
         let variables: Map<String, Json> =
-            program.variables.iter().map(|v| (v.id.clone(), json!([v.name, 0]))).collect();
+            program.variables.iter().map(|v| (v.id.clone(), json!([v.name, initial(v.ty)]))).collect();
         let lists: Map<String, Json> =
             program.stack.iter().map(|list| (list.id.clone(), json!([list.name, []]))).collect();
         Ok(object(json!({
