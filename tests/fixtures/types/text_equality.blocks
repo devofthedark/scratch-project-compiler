@@ -1,0 +1,6 @@
+event_whenflagclicked
+  data_setvariableto VALUE="07" VARIABLE=a
+  data_setvariableto VALUE=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=$a) OPERAND2="x7") VARIABLE=b
+  data_setvariableto VALUE=(operator_not OPERAND=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=$a) OPERAND2=(operator_join STRING1="x" STRING2=$a))) VARIABLE=c
+  data_setvariableto VALUE=(operator_equals OPERAND1=$a OPERAND2="yes") VARIABLE=d
+  data_setvariableto VALUE=(operator_equals OPERAND1="" OPERAND2=$a) VARIABLE=e

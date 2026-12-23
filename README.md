@@ -45,8 +45,10 @@ The project folder is the stage, and each sprite has a folder of its own. Every 
   numbers, `str` for text such as `"hello"`, or `bool` for `true` and `false`. You can also write the type yourself, as
   in `num x = 1;`.
 - Operators, from tightest to loosest: `!` and unary `-`, then `* / %`, `+ -`, `< > <= >=`, `== !=`, `&&`, `||`.
-- `==` and `!=` compare numbers and text in any mix, and ignore upper and lower case. Text that looks like a number equals
-  that number: `"4" == 4` and `"07" == "7"`. A `bool` can only be compared with another `bool`.
+- Values of different types are never equal: `"4" == 4` is `false`, and `"4" != 4` is `true`. Convert one side first, as
+  in `num("4") == 4`.
+- Two texts are equal if they have the same characters, so `"07" == "7"` is `false`. Upper and lower case count as the
+  same: `"A" == "a"` is `true`.
 - `+` only adds numbers. `join("Score: ", score)` makes text out of two or more values.
 - `num(...)` turns text into a number, but gives 0 if it is not one, so check it with `is_num(...)` first. `str(...)` turns
   a number into text.

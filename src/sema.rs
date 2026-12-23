@@ -127,6 +127,8 @@ pub enum Expr {
     Join(Box<Expr>, Box<Expr>),
     /// Whether a text can be read as a number.
     IsNum(Box<Expr>),
+    /// `==` between different types. Always false, but any calls in the two sides still run.
+    Mismatch(Box<Expr>, Box<Expr>),
 }
 
 /// Checks one script. `stage` holds the variables shared by the stage; it is empty for the stage itself.
@@ -368,9 +370,7 @@ impl Checker<'_> {
 
     /// `checked` is what `expr` turned into, with its type.
     fn has_type(expr: &ast::Expr, (checked, ty): (Expr, Type), expected: Type) -> Result<Expr> {
-        // Nothing says what a raw Scratch block returns, so the script is trusted.
-        let is_hook = matches!(&expr.kind, ast::ExprKind::Call(call) if call.name.text == HOOK_RETURN);
-        if ty != expected && !is_hook {
+        if ty != expected && !is_raw_block(expr) {
             let hint = if matches!(checked, Expr::Text(_)) { "" } else { conversion_hint(expected, ty) };
             return fail(expr.span, format!("expected {expected}, found {ty}{hint}"));
         }
@@ -415,13 +415,33 @@ impl Checker<'_> {
             }
             ExprKind::Not(operand) => (Expr::Not(Box::new(self.expect(operand, Type::Bool)?)), Type::Bool),
             ExprKind::Binary { op, left, right } => {
-                let (left, right, result) = self.operands(*op, left, right, expr.span)?;
-                (Expr::Binary(*op, Box::new(left), Box::new(right)), result)
+                if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
+                    (self.equality(*op, left, right)?, Type::Bool)
+                } else {
+                    let (left, right, result) = self.operands(*op, left, right, expr.span)?;
+                    (Expr::Binary(*op, Box::new(left), Box::new(right)), result)
+                }
             }
         })
     }
 
-    /// Checks both sides of an operator. Also returns the type of the result.
+    /// `==` or `!=`. Values of different types are never equal, though Scratch would say that "4" is 4. Nor are
+    /// different texts, though Scratch would say that "07" is "7".
+    fn equality(&mut self, op: BinaryOp, left: &ast::Expr, right: &ast::Expr) -> Result<Expr> {
+        let ((mut checked_left, left_type), (mut checked_right, right_type)) =
+            (self.expr(left)?, self.expr(right)?);
+        if left_type == right_type || is_raw_block(left) || is_raw_block(right) {
+            let is_text = left_type == Type::Str || right_type == Type::Str;
+            if is_text && may_be_number(&checked_left) && may_be_number(&checked_right) {
+                (checked_left, checked_right) = (never_number(checked_left), never_number(checked_right));
+            }
+            return Ok(Expr::Binary(op, Box::new(checked_left), Box::new(checked_right)));
+        }
+        let mismatch = Expr::Mismatch(Box::new(checked_left), Box::new(checked_right));
+        Ok(if op == BinaryOp::Equal { mismatch } else { Expr::Not(Box::new(mismatch)) })
+    }
+
+    /// Checks both sides of an operator other than `==` and `!=`. Also returns the type of the result.
     fn operands(
         &mut self,
         op: BinaryOp,
@@ -450,15 +470,7 @@ impl Checker<'_> {
                     Type::Num,
                 ));
             }
-            Equal | NotEqual => {
-                let ((left, left_type), (right, right_type)) = (self.expr(left)?, self.expr(right)?);
-                // Scratch compares numbers and text sensibly: "4" is 4, and "four" is not.
-                if (left_type == Type::Bool) != (right_type == Type::Bool) {
-                    let message = format!("`{op}` cannot compare {left_type} with {right_type}");
-                    return fail(span, message + "; a bool is either `true` or `false`");
-                }
-                return Ok((left, right, Type::Bool));
-            }
+            Equal | NotEqual => unreachable!("`equality` checks these"),
             Subtract | Multiply | Divide | Modulo => (Type::Num, Type::Num),
             And | Or => (Type::Bool, Type::Bool),
             Greater | Less | GreaterEqual | LessEqual => {
@@ -680,6 +692,28 @@ fn check_reserved(name: &ast::Name, prefixes: &[&str]) -> Result<()> {
     match prefixes.iter().find(|prefix| name.text.starts_with(**prefix)) {
         Some(prefix) => fail(name.span, format!("names starting with `{prefix}` are reserved")),
         None => Ok(()),
+    }
+}
+
+/// Nothing says what a raw Scratch block returns, so the script is trusted to use it as the right type.
+fn is_raw_block(expr: &ast::Expr) -> bool {
+    matches!(&expr.kind, ast::ExprKind::Call(call) if call.name.text == HOOK_RETURN)
+}
+
+/// Whether Scratch might read a text as a number. It compares two texts as numbers if it can read both that way.
+fn may_be_number(text: &Expr) -> bool {
+    match text {
+        Expr::Text(text) => text.contains(|c: char| c.is_ascii_digit()) || text.contains("Infinity"),
+        _ => true,
+    }
+}
+
+/// Puts a letter in front of a text. Two texts are equal exactly when they still are with the letter.
+fn never_number(text: Expr) -> Expr {
+    const LETTER: &str = "x";
+    match text {
+        Expr::Text(text) => Expr::Text(format!("{LETTER}{text}")),
+        other => Expr::Join(Box::new(Expr::Text(LETTER.into())), Box::new(other)),
     }
 }
 

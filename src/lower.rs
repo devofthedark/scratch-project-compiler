@@ -441,6 +441,12 @@ impl Lowerer<'_> {
                 let right = self.expr(right, params, out);
                 operator(Operator::Join, left, right)
             }
+            Expr::Mismatch(left, right) => {
+                // Only the calls matter.
+                self.expr(left, params, out);
+                self.expr(right, params, out);
+                literal_bool(false)
+            }
             Expr::IsNum(operand) => {
                 let mut value = self.expr(operand, params, out);
                 // The value is used twice, so anything that takes blocks to work out is kept in a variable.
@@ -531,7 +537,7 @@ impl Lowerer<'_> {
             }
             Expr::Hook(hook) => hook.slots.iter().any(|slot| self.contains_call(&slot.value)),
             Expr::Negate(operand) | Expr::Not(operand) | Expr::IsNum(operand) => self.contains_call(operand),
-            Expr::Binary(_, left, right) | Expr::Join(left, right) => {
+            Expr::Binary(_, left, right) | Expr::Join(left, right) | Expr::Mismatch(left, right) => {
                 self.contains_call(left) || self.contains_call(right)
             }
         }
@@ -636,7 +642,9 @@ fn uses(expr: &Expr, param: usize) -> usize {
         Expr::Call(call) => call.args.iter().map(|arg| uses(arg, param)).sum(),
         Expr::Hook(hook) => hook.slots.iter().map(|slot| uses(&slot.value, param)).sum(),
         Expr::Negate(operand) | Expr::Not(operand) | Expr::IsNum(operand) => uses(operand, param),
-        Expr::Binary(_, left, right) | Expr::Join(left, right) => uses(left, param) + uses(right, param),
+        Expr::Binary(_, left, right) | Expr::Join(left, right) | Expr::Mismatch(left, right) => {
+            uses(left, param) + uses(right, param)
+        }
     }
 }
 
