@@ -79,15 +79,15 @@ pub fn generate(program: &Program, start: Start, ids: &mut BlockIds) -> Map<Stri
         .iter()
         .position(|s| start == Start::GreenFlag && s.event == Event::Started && !s.body.is_empty());
     if resets.is_none() && !reset.is_empty() {
-        generator.event("event_whenflagclicked", json!({}), &reset);
+        generator.event(Contents::new("event_whenflagclicked"), &reset);
     }
     for (index, script) in program.scripts.iter().enumerate() {
-        let (opcode, fields) = hat(&script.event, start, program.is_stage);
+        let hat = hat(&script.event, start, program.is_stage);
         if resets == Some(index) {
             let body: Vec<Block> = reset.iter().chain(&script.body).cloned().collect();
-            generator.event(opcode, fields, &body);
+            generator.event(hat, &body);
         } else {
-            generator.event(opcode, fields, &script.body);
+            generator.event(hat, &script.body);
         }
     }
     for procedure in &program.procedures {
@@ -153,10 +153,10 @@ impl Generator<'_> {
         self.blocks.insert(id, block);
     }
 
-    fn event(&mut self, opcode: &str, fields: Json, body: &[Block]) {
+    fn event(&mut self, hat: Contents, body: &[Block]) {
         let id = self.ids.next();
         let next = self.stack(body, &id);
-        self.script(id, opcode, json!({}), fields, next, body);
+        self.script(id, &hat.opcode, json!(hat.inputs), json!(hat.fields), next, body);
     }
 
     /// A block that starts a script.
@@ -429,18 +429,31 @@ fn height(blocks: &[Block]) -> usize {
 }
 
 /// The block that starts the script of an event, and its fields.
-fn hat(event: &Event, start: Start, is_stage: bool) -> (&'static str, Json) {
-    let message =
-        |name: &str| ("event_whenbroadcastreceived", json!({ "BROADCAST_OPTION": [name, message_id(name)] }));
+fn hat(event: &Event, start: Start, is_stage: bool) -> Contents {
+    let message = |name: &str| {
+        let field = json!([name, message_id(name)]);
+        Contents::new("event_whenbroadcastreceived").field("BROADCAST_OPTION", field)
+    };
+    let above = |what: &str, number: f64| {
+        Contents::new("event_whengreaterthan")
+            .input("VALUE", json!([1, [NUMBER, number_text(number)]]))
+            .field("WHENGREATERTHANMENU", json!([what, null]))
+    };
     match event {
         Event::Started if start == Start::Message => message(STARTED_MESSAGE),
-        Event::Started => ("event_whenflagclicked", json!({})),
-        Event::Clicked if is_stage => ("event_whenstageclicked", json!({})),
-        Event::Clicked => ("event_whenthisspriteclicked", json!({})),
-        Event::Cloned => ("control_start_as_clone", json!({})),
-        Event::KeyPressed(key) => ("event_whenkeypressed", json!({ "KEY_OPTION": [key, null] })),
+        Event::Started => Contents::new("event_whenflagclicked"),
+        Event::Clicked if is_stage => Contents::new("event_whenstageclicked"),
+        Event::Clicked => Contents::new("event_whenthisspriteclicked"),
+        Event::Cloned => Contents::new("control_start_as_clone"),
+        Event::KeyPressed(key) => {
+            Contents::new("event_whenkeypressed").field("KEY_OPTION", json!([key, null]))
+        }
         Event::Received(name) => message(name),
-        Event::Backdrop(name) => ("event_whenbackdropswitchesto", json!({ "BACKDROP": [name, null] })),
+        Event::Backdrop(name) => {
+            Contents::new("event_whenbackdropswitchesto").field("BACKDROP", json!([name, null]))
+        }
+        Event::TimerAbove(seconds) => above("TIMER", *seconds),
+        Event::LoudnessAbove(loudness) => above("LOUDNESS", *loudness),
     }
 }
 

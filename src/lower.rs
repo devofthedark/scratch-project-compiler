@@ -380,6 +380,8 @@ fn label(event: &Event) -> String {
         Event::KeyPressed(key) => format!("{key} key"),
         Event::Received(message) => message.clone(),
         Event::Backdrop(name) => format!("{name} backdrop"),
+        Event::TimerAbove(_) => "timer".into(),
+        Event::LoudnessAbove(_) => "loudness".into(),
     };
     let text: String = text.chars().filter(|c| c.is_alphanumeric() || " _-".contains(*c)).collect();
     if text.trim().is_empty() { "message".into() } else { text.trim().into() }

@@ -17,6 +17,8 @@ const PROMISE_WAIT = 1;
 function audioEngine(log) {
     let count = 0;
     return {
+        loudness: 0,
+        getLoudness() { return this.loudness; },
         decodeSoundPlayer: async sound => {
             if (!sound.data || sound.data.length === 0) throw new Error(`${sound.name} has no data`);
             return {id: ++count, name: sound.name, buffer: {sampleRate: 48000, length: sound.data.length}};
@@ -43,6 +45,8 @@ function audioEngine(log) {
  *   flag               click the green flag
  *   key NAME           press and release a key
  *   click SPRITE       click a sprite, or the stage if it is called Stage
+ *   timer N            make the timer show N seconds, and let scripts run for a frame
+ *   loudness N         make the microphone hear a sound this loud, and let scripts run for a frame
  *   steps N            let scripts run for N frames
  *   wait               let scripts run until all of them are done, which also happens at the end
  */
@@ -83,6 +87,13 @@ async function runProject(path, answers = [], actions = ['flag']) {
         } else if (verb === 'click') {
             const target = vm.runtime.targets.find(t => t.isOriginal && t.getName() === what);
             vm.runtime.startHats(what === 'Stage' ? 'event_whenstageclicked' : 'event_whenthisspriteclicked', null, target);
+        } else if (verb === 'timer') {
+            const {clock} = vm.runtime.ioDevices;
+            clock._projectTimer.startTime -= (Number(what) - clock.projectTimer()) * 1000;
+            await step();
+        } else if (verb === 'loudness') {
+            vm.runtime.audioEngine.loudness = Number(what);
+            await step();
         } else if (verb === 'steps') {
             // Without turbo mode, every script gets one turn in a frame that draws something.
             vm.setTurboMode(false);

@@ -86,7 +86,13 @@ which says when to run it:
 | `on key_pressed("space") { }` | A key is pressed. The names are the ones that `key_pressed` takes, below |
 | `on received("game over") { }` | A script anywhere in the project does `send("game over")` |
 | `on backdrop("night") { }` | The stage switches to that backdrop |
+| `on timer_above(10) { }` | The timer goes above 10 seconds |
+| `on loudness_above(50) { }` | The microphone hears something louder than 50, from 0 to 100 |
 | `on cloned { }` | In sprites: this sprite is copied, and the code runs in the copy |
+
+The timer starts at 0 when the green flag is clicked. `timer_above` and `loudness_above` run once each time the number is
+passed. To run `on timer_above(10)` every ten seconds, call `reset_timer();` in it. Scratch also runs these two while the
+project is stopped, for example in the editor before the green flag is clicked.
 
 - `let x = 1;` creates a variable, and `x = 2;` changes it. A variable keeps the type of its first value: `num` for
   numbers, `str` for text such as `"hello"`, or `bool` for `true` and `false`. You can also write the type yourself, as

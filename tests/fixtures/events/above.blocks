@@ -1,0 +1,26 @@
+define "blink %s" (times)
+  data_setvariableto VALUE=0 VARIABLE=i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$i OPERAND2=@times))
+    control_wait DURATION=0.5
+    data_changevariableby VALUE=1 VARIABLE=i
+define "blink (loudness) %s" (times)
+  data_setvariableto VALUE=0 VARIABLE=blink (loudness).i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$blink (loudness).i OPERAND2=@times))
+    control_wait DURATION=0.5
+    data_changevariableby VALUE=1 VARIABLE=blink (loudness).i
+define "blink (timer 2) %s" (times)
+  data_setvariableto VALUE=0 VARIABLE=blink (timer 2).i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$blink (timer 2).i OPERAND2=@times))
+    control_wait DURATION=0.5
+    data_changevariableby VALUE=1 VARIABLE=blink (timer 2).i
+event_whenflagclicked
+  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=late
+  looks_say MESSAGE="Go"
+event_whengreaterthan VALUE=10 WHENGREATERTHANMENU="TIMER"
+  procedures_call "blink (timer 2) %s" arg_0=2
+  sensing_resettimer
+event_whengreaterthan VALUE=2.5 WHENGREATERTHANMENU="TIMER"
+  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=late
+  procedures_call "blink %s" arg_0=1
+event_whengreaterthan VALUE=50 WHENGREATERTHANMENU="LOUDNESS"
+  procedures_call "blink (loudness) %s" arg_0=3

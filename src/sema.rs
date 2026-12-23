@@ -136,7 +136,7 @@ pub struct EventScript {
     pub calls: BTreeSet<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Started,
     Clicked,
@@ -144,6 +144,8 @@ pub enum Event {
     KeyPressed(String),
     Received(String),
     Backdrop(String),
+    TimerAbove(f64),
+    LoudnessAbove(f64),
 }
 
 impl Script {
@@ -533,22 +535,34 @@ impl Checker<'_> {
                     }
                 });
             }
-            "key_pressed" => "space",
-            "received" => "game over",
-            "backdrop" => "backdrop1",
+            "key_pressed" => "\"space\"",
+            "received" => "\"game over\"",
+            "backdrop" => "\"backdrop1\"",
+            "timer_above" => "10",
+            "loudness_above" => "50",
             _ => {
                 let message = format!(
                     "there is no event `{name}`; the events are `started`, `clicked`, `cloned`, \
-                     `key_pressed(...)`, `received(...)` and `backdrop(...)`"
+                     `key_pressed(...)`, `received(...)`, `backdrop(...)`, `timer_above(...)` and \
+                     `loudness_above(...)`"
                 );
                 return fail(*span, message);
             }
         };
         let [arg] = &event.args[..] else {
-            return fail(*span, format!("`on {name}` needs one value, as in `on {name}(\"{example}\")`"));
+            return fail(*span, format!("`on {name}` needs one value, as in `on {name}({example})`"));
         };
+        if matches!(name.as_str(), "timer_above" | "loudness_above") {
+            let ast::ExprKind::Number(number) = arg.kind else {
+                return fail(arg.span, format!("this has to be a number, as in `on {name}({example})`"));
+            };
+            return Ok(match name.as_str() {
+                "timer_above" => Event::TimerAbove(number),
+                _ => Event::LoudnessAbove(number),
+            });
+        }
         let ast::ExprKind::Text(text) = &arg.kind else {
-            return fail(arg.span, format!("this has to be written out, as in `on {name}(\"{example}\")`"));
+            return fail(arg.span, format!("this has to be written out, as in `on {name}({example})`"));
         };
         Ok(match name.as_str() {
             "key_pressed" => {
