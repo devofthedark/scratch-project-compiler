@@ -3,7 +3,7 @@ A text-based programming language to help students transition from block-based p
 
 WARNING: This is very much a proof-of-concept, if you wish to use this, you are on your own.
 
-Documentation of the language is coming soon. In the meantime, heres a code snippet to help you get started:
+Here's a code snippet to help you get started:
 
 ```
 fn add(num a, num b) -> num {
@@ -11,6 +11,56 @@ fn add(num a, num b) -> num {
 }
 num c = add(100, add(10, 7));
 ```
+
+## Building
+
+You need [Rust](https://rustup.rs) 1.89 or newer. This puts the `spc` command on your path:
+
+```
+cargo install --path .
+```
+
+## Using it
+
+```
+spc new my-game          # create a project (in the current folder if you leave out the name)
+cd my-game
+spc sprite new cat       # add a sprite
+spc                      # compile everything into project.sb3 (same as "spc build")
+spc sprite delete cat    # delete a sprite and its folder
+```
+
+Open `project.sb3` in the [Scratch editor](https://scratch.mit.edu/projects/editor/) with File > Load from your
+computer.
+
+The project folder is the stage, and each sprite has a folder of its own. Every one of them holds:
+
+- `script.spc`: the code, which runs when the green flag is clicked.
+- `costumes/`: SVG pictures. `default_costume` in `config.json` names the one to start with, without `.svg`.
+- `config.json`: settings such as the starting position, size and layer.
+
+## The language
+
+- `num x = 1;` creates a variable, and `x = 2;` changes it. Text can only be passed to functions.
+- Operators, from tightest to loosest: `!` and unary `-`, then `* / %`, `+ -`, `< > <= >=`, `== !=`, `&&`, `||`.
+- `if (...) { }` and `while (...) { }` need a comparison or logic expression. There is no `else` yet.
+- `fn name(num a, str b) -> num { }` creates a function. Leave out `-> num` if it returns nothing. Functions have to
+  come before the code that uses them, can call themselves, and can share a name if their parameter types differ.
+- Variables created in a function only exist there. Variables of the stage can be used by every sprite.
+- `[stdcall]` functions stand for a single Scratch block, like the ones below.
+
+Two things work differently from most languages, because of how Scratch runs projects:
+
+- Function calls run before the rest of their statement, from left to right. In `a > 0 && check(a)`, `check` always
+  runs. In `a + next()`, `a` is read after `next` has run. `[stdcall]` functions are part of the statement itself, so
+  they do not run early.
+- Scratch starts the scripts of the sprites before the stage's. If a sprite needs a stage variable right away, have it
+  wait for one that the stage sets last: `while (ready == 0) { }`.
+
+A function that calls itself keeps its variables in a Scratch list, which holds 200,000 values. Going deeper than
+that gives wrong results without an error.
+
+## Scratch blocks
 
 The following is a binding to the standard scratch blocks provided by default:
 
@@ -325,4 +375,11 @@ fn tenpow(num n) -> num {
 fn pow(num a, num b) -> num {
     return epow(b * ln(a));
 }
+```
+
+## Development
+
+```
+cargo test                                            # everything except the next one
+cd tests/vm && npm install --ignore-scripts && npm test    # run compiled projects in Scratch's own VM
 ```

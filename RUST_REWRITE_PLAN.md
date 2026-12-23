@@ -68,7 +68,24 @@ reading the source and were not run.
 - A function's local variable used outside that function. Today it leaks into the rest of the script.
 - A `-> num` function that returns the wrong type, or can finish without returning.
 - `return <value>` at the top level or in a void function.
-- Stray tokens between `)` and `{` in `if` or `while`, which are ignored today.
+- Stray tokens between `)` and `{` in `if` or `while`, or after a function's return type, which are ignored today.
+
+Found during the rewrite:
+
+- Two parameters with the same name, the same input twice in one hook, and a parameter called `__proto__`.
+- `[stdcall]` functions whose body is not a single hook. Removing `[stdcall]` makes them work.
+- A `[stdcall]` call that returns a number nobody uses.
+- Hook inputs without a value, and expressions in postfix order such as `1 2 +`.
+- Control characters in text, such as `\b` or `\u0000`. The Scratch editor cannot load them.
+- Expressions with more than 3,000 operators in a row, more than 500 levels of brackets or blocks, and `[stdcall]`
+  functions that expand to more than 10,000 blocks. These used to depend on when the compiler ran out of memory.
+- `config.json` files that list a sprite twice, or that have a `layer` below 1 or an unknown `rotation_style`. Scratch
+  refuses the last two.
+
+## Programs that behave differently
+
+- A variable whose declaration was skipped, for example inside an `if`, is 0. It used to keep its last value.
+- Values in a statement are read after all of its calls, and a `[stdcall]` parameter used twice has one value.
 
 ## Design
 
