@@ -256,6 +256,7 @@ impl Generator<'_> {
                 }
             }
             Block::RepeatUntil(condition, body) => self.branch("control_repeat_until", condition, body, id),
+            Block::Jump(_) => unreachable!("loops replace their jumps"),
             Block::Stop => Contents::new("control_stop")
                 .field("STOP_OPTION", json!(["this script", null]))
                 .mutation(json!({ "hasnext": "false" })),
@@ -420,7 +421,7 @@ fn height(blocks: &[Block]) -> usize {
             Block::Insert(_, position, value) | Block::Replace(_, position, value) => {
                 (size(position).0.max(size(value).0), 0)
             }
-            Block::Stop | Block::RemoveLast(_) | Block::Clear(_) => (0, 0),
+            Block::Stop | Block::Jump(_) | Block::RemoveLast(_) | Block::Clear(_) => (0, 0),
         };
         50 + 8 * nesting + body
     });

@@ -93,6 +93,8 @@ which says when to run it:
 - `for (let i = 0; i < 10; i++) { }` runs its block ten times, with `i` going from 0 to 9. The first part runs once
   at the start. The second is checked before each round, and the loop ends when it is `false`. The third runs after each
   round. A variable created in the first part only exists in the loop.
+- `break;` leaves the innermost loop around it, and `continue;` goes on to its next round. In a `for` loop, `continue`
+  still runs the third part.
 - `&&` and `||` stop early: in `a > 0 && check(a)`, `check` only runs if `a > 0`.
 - `fn name(num a, str b) -> num { }` creates a function. Leave out `-> num` if it returns nothing. Functions have to
   come before the code that uses them, can call themselves, and can share a name if their parameter types differ.

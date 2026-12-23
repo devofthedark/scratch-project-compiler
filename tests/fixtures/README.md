@@ -4,7 +4,7 @@
   Their code is now in an `on started` block, which the original did not have.
 - `fixed/`: programs it got wrong or crashed on. The `.blocks` files were written or checked by hand.
 - `types/`: programs that use text, `bool` and inferred types, which it did not have. Checked by hand.
-- `control/`: programs that use `else`, `for` and `+=`, and calls on the right of `&&` and `||`. Checked by hand.
+- `control/`: programs that use `else`, `for`, `break` and `+=`, and calls on the right of `&&` and `||`. Checked by hand.
 - `library/`: programs that use the built-in functions. Checked by hand.
 - `events/`: programs with several `on` blocks. Checked by hand.
 - `lists/`: programs that use lists. Checked by hand.

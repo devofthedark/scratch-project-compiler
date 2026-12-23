@@ -88,6 +88,10 @@ pub enum StmtKind {
         value: Expr,
     },
     Call(Call),
+    /// Leaves the innermost loop.
+    Break,
+    /// Goes on to the next round of the innermost loop.
+    Continue,
     Return(Option<Expr>),
     If {
         condition: Expr,

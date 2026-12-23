@@ -10,7 +10,7 @@ const MAX_NESTING: usize = 500;
 pub const MAX_EXPR_DEPTH: usize = 3000;
 
 pub fn parse(source: &str) -> Result<Vec<Item>> {
-    let mut parser = Parser { tokens: tokenize(source)?, pos: 0, nesting: 0 };
+    let mut parser = Parser { tokens: tokenize(source)?, pos: 0, nesting: 0, jumps: None };
     let mut items = Vec::new();
     while parser.peek().kind != TokenKind::EndOfFile {
         items.push(if parser.at("fn") {
@@ -28,6 +28,8 @@ struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     nesting: usize,
+    /// How many `break` and `continue` statements the innermost loop has so far. Missing outside loops.
+    jumps: Option<usize>,
 }
 
 impl Parser {
@@ -139,28 +141,52 @@ impl Parser {
     fn block(&mut self) -> Result<Vec<Stmt>> {
         let open = self.expect("{")?;
         self.nested(|p| {
+            let nesting = p.nesting;
             let mut statements = Vec::new();
             while p.accept("}").is_none() {
                 if p.peek().kind == TokenKind::EndOfFile {
                     return fail(open, "this `{` is never closed");
                 }
+                let jumps = p.jumps;
                 statements.push(p.statement()?);
+                if p.jumps != jumps {
+                    // What comes after a jump ends up inside an `if` block.
+                    p.nesting = (p.nesting + 1).min(MAX_NESTING);
+                }
             }
+            p.nesting = nesting;
             Ok(statements)
         })
+    }
+
+    fn loop_body(&mut self) -> Result<Vec<Stmt>> {
+        let outer = self.jumps.replace(0);
+        let body = self.block();
+        self.jumps = outer;
+        body
     }
 
     fn statement(&mut self) -> Result<Stmt> {
         let start = self.peek().span;
         let kind = match self.peek().kind.clone() {
             TokenKind::Symbol("if") => {
-                let (condition, body) = self.condition_and_block()?;
+                let condition = self.condition()?;
+                let body = self.block()?;
                 let otherwise = self.otherwise()?;
                 StmtKind::If { condition, body, otherwise }
             }
             TokenKind::Symbol("while") => {
-                let (condition, body) = self.condition_and_block()?;
-                StmtKind::While { condition, body }
+                let condition = self.condition()?;
+                StmtKind::While { condition, body: self.loop_body()? }
+            }
+            TokenKind::Symbol(word @ ("break" | "continue")) => {
+                self.advance();
+                let Some(jumps) = &mut self.jumps else {
+                    return fail(start, format!("`{word}` only works inside a loop"));
+                };
+                *jumps += 1;
+                self.end_of_statement()?;
+                if word == "break" { StmtKind::Break } else { StmtKind::Continue }
             }
             TokenKind::Symbol("for") => {
                 self.advance();
@@ -170,7 +196,12 @@ impl Parser {
                     }
                     error
                 })?;
-                StmtKind::For { start: Box::new(start), condition, step: Box::new(step), body: self.block()? }
+                StmtKind::For {
+                    start: Box::new(start),
+                    condition,
+                    step: Box::new(step),
+                    body: self.loop_body()?,
+                }
             }
             TokenKind::Symbol("fn") => {
                 return fail(start, "functions can only be declared at the top level");
@@ -198,12 +229,13 @@ impl Parser {
         }
     }
 
-    fn condition_and_block(&mut self) -> Result<(Expr, Vec<Stmt>)> {
+    /// The condition of an `if` or `while`, with the word before it.
+    fn condition(&mut self) -> Result<Expr> {
         self.advance();
         self.expect("(")?;
         let condition = self.expression()?;
         self.expect(")")?;
-        Ok((condition, self.block()?))
+        Ok(condition)
     }
 
     /// What a `for` loop has between its brackets.
@@ -525,6 +557,15 @@ mod tests {
         assert!(error("a + 1;").starts_with("expected `=` or `(`"));
         assert!(error(";").starts_with("expected a statement"));
         assert!(error("}").starts_with("expected a statement"));
+        assert!(parse("while (a) { for (i = 0; b; i++) { break; } if (c) { continue; } }").is_ok());
+        assert!(
+            error("for (let i = 0; i < 3; break) { }").starts_with("expected a statement, found `break`")
+        );
+        assert!(error("while (a) { while (b) { } } break;").starts_with("`break` only works"));
+        assert!(error("while (a) { break 2; }").starts_with("expected `;`"));
+        let jumps = |count| format!("while (a) {{ {} }}", "if (b) { continue; } ".repeat(count));
+        assert!(parse(&jumps(MAX_NESTING - 10)).is_ok());
+        assert!(error(&jumps(MAX_NESTING)).contains("nested too deeply"));
         assert!(parse("for (num i = 0; i < 3; i = i + 1) { }").is_ok());
         assert!(parse("for (i = 0; go(); next(i)) { }").is_ok());
         assert!(

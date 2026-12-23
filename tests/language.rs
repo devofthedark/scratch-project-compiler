@@ -49,6 +49,14 @@ fn compile_here(source: &str) -> Result<Map<String, Value>, String> {
     Ok(blocks)
 }
 
+/// Each jump puts the rest of its loop inside another `if`.
+#[test]
+fn many_jumps_in_one_loop_compile() {
+    let jumps = "if (a == 1) { if (a == 2) { continue; } if (a == 3) { break; } a++; } ".repeat(480);
+    let result = compile(&format!("on started {{ let a = 0; while (a < 5) {{ {jumps} a++; }} }}"));
+    assert!(result.is_ok(), "{result:?}");
+}
+
 #[test]
 fn invalid_programs_are_rejected_at_the_right_place() {
     let mut failures = Vec::new();

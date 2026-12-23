@@ -6,6 +6,9 @@
 //!
 //! The exception is a call on the right of `&&` or `||`. The left side is worked out first, and the call goes inside
 //! an `if` block, so that it only runs if the left side does not decide the result.
+//!
+//! Scratch cannot leave a loop early either. What comes after a `break` or `continue` goes inside an `if` block that
+//! does not run after it, and a variable tells the loop to stop.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -103,6 +106,8 @@ pub enum Block {
     If(Value, Vec<Block>, Vec<Block>),
     RepeatUntil(Value, Vec<Block>),
     Stop,
+    /// Only exists until the loop around it is complete. See `Lowerer::repeat`.
+    Jump(Jump),
     /// Adds a value to the end of the list.
     Append(VarRef, Value),
     /// List, position, value. Positions are the ones Scratch uses, which start at 1.
@@ -113,6 +118,12 @@ pub enum Block {
     Restore(VarRef, VarRef),
     RemoveLast(VarRef),
     Clear(VarRef),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Jump {
+    Break,
+    Continue,
 }
 
 #[derive(Debug, Clone)]
@@ -201,6 +212,7 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
         event: 0,
         function: None,
         next_temporary: 0,
+        loops: 0,
         temporaries: BTreeSet::new(),
         delayed: Vec::new(),
         binding_nesting: 0,
@@ -523,6 +535,8 @@ struct Lowerer<'a> {
     event: usize,
     function: Option<FunctionId>,
     next_temporary: usize,
+    /// How many loops are around the current code.
+    loops: usize,
     /// The ones that the current function uses.
     temporaries: BTreeSet<VarRef>,
     /// Copies of binding arguments, held back so that they are read after the calls of the statement.
@@ -624,6 +638,8 @@ impl Lowerer<'_> {
                 self.release_all(out);
                 out.push(Block::Hook(hook));
             }
+            Stmt::Break => out.push(Block::Jump(Jump::Break)),
+            Stmt::Continue => out.push(Block::Jump(Jump::Continue)),
             Stmt::Return(value) => {
                 if let Some(value) = value {
                     let value = self.last_expr(value, params, out);
@@ -656,8 +672,22 @@ impl Lowerer<'_> {
         out: &mut Vec<Block>,
     ) {
         let mut calls = Vec::new();
-        let condition = self.last_expr(condition, params, &mut calls);
+        let is_endless = matches!(condition, Expr::Bool(true));
+        let mut until = not(self.last_expr(condition, params, &mut calls));
+        self.loops += 1;
         let mut body = self.statements(body, params);
+        self.loops -= 1;
+        let continues = has_jump(Jump::Continue, &body);
+        let breaks = has_jump(Jump::Break, &body);
+        if continues {
+            let state = self.loop_state();
+            let mut is_checked = false;
+            body = skip_after(Jump::Continue, body, &has_jumped(Jump::Continue, &state), &mut is_checked);
+            body = replace_jumps(Jump::Continue, body, is_checked.then_some(&state));
+            if is_checked {
+                body.insert(0, Block::Set(state, Value::Text(String::new())));
+            }
+        }
         if let Some(step) = step.filter(|_| !ends_script(body.last())) {
             self.next_temporary = 0;
             self.statement(step, params, &mut body);
@@ -667,7 +697,20 @@ impl Lowerer<'_> {
             body.extend(calls.iter().cloned());
         }
         out.append(&mut calls);
-        out.push(Block::RepeatUntil(not(condition), body));
+        if breaks {
+            let state = self.loop_state();
+            let is_left = has_jumped(Jump::Break, &state);
+            body = skip_after(Jump::Break, body, &is_left, &mut false);
+            body = replace_jumps(Jump::Break, body, Some(&state));
+            until = if is_endless { is_left } else { operator(Operator::Or, is_left, until) };
+            out.push(Block::Set(state, Value::Text(String::new())));
+        }
+        out.push(Block::RepeatUntil(until, body));
+    }
+
+    /// The variable that says how the current round of a loop ended. The loops inside it have their own.
+    fn loop_state(&mut self) -> VarRef {
+        self.own_variable(&format!("loop_{}", self.loops))
     }
 
     /// Replaces the items of a list. They are worked out one after the other.
@@ -968,16 +1011,22 @@ impl Lowerer<'_> {
     }
 
     fn temporary(&mut self) -> VarRef {
+        let temporary = self.own_variable(&format!("tmp_var_{}", self.next_temporary));
+        self.next_temporary += 1;
+        temporary
+    }
+
+    /// A variable of the compiler that belongs to the current function or script.
+    fn own_variable(&mut self, purpose: &str) -> VarRef {
         let target = self.names.target;
         // Each function and script has its own, so that nothing can overwrite what another is still using.
         let owner = match self.function {
             Some(id) => format!("{target}_{}", self.function_label(id)),
             None => self.copies.owner(target, self.event),
         };
-        let temporary = self.names.compiler(&format!("tmp_var_{}", self.next_temporary), &owner);
-        self.next_temporary += 1;
-        self.temporaries.insert(temporary.clone());
-        temporary
+        let variable = self.names.compiler(purpose, &owner);
+        self.temporaries.insert(variable.clone());
+        variable
     }
 
     /// The function's name, with its signature if it is overloaded, and with the script that the copy is for.
@@ -1148,10 +1197,82 @@ fn runs_scratch_blocks(blocks: &[Block]) -> bool {
 /// Whether nothing can run after this block, in which case Scratch has no way to attach anything below it.
 fn ends_script(block: Option<&Block>) -> bool {
     match block {
-        Some(Block::Stop) => true,
+        Some(Block::Stop | Block::Jump(_)) => true,
         Some(Block::Hook(hook)) => stops_script(hook),
         _ => false,
     }
+}
+
+/// Whether the end of these blocks is never reached.
+fn never_finishes(blocks: &[Block]) -> bool {
+    match blocks.last() {
+        Some(Block::If(_, body, otherwise)) => never_finishes(body) && never_finishes(otherwise),
+        last => ends_script(last),
+    }
+}
+
+/// Whether any of these blocks can jump. Loops inside them have already replaced their own jumps.
+fn has_jump(jump: Jump, blocks: &[Block]) -> bool {
+    blocks.iter().any(|block| match block {
+        Block::Jump(other) => *other == jump,
+        Block::If(_, body, otherwise) => has_jump(jump, body) || has_jump(jump, otherwise),
+        _ => false,
+    })
+}
+
+fn jump_name(jump: Jump) -> Value {
+    Value::Text(if jump == Jump::Break { "break" } else { "continue" }.into())
+}
+
+fn has_jumped(jump: Jump, state: &VarRef) -> Value {
+    operator(Operator::Equal, Value::Variable(state.clone()), jump_name(jump))
+}
+
+/// Moves the blocks that come after a jump to where they do not run after it. After an `if` that always jumps, that
+/// is its other half. If it only jumps sometimes, they go in an `if` that checks `has_jumped`, and `is_checked` is set.
+fn skip_after(jump: Jump, mut blocks: Vec<Block>, has_jumped: &Value, is_checked: &mut bool) -> Vec<Block> {
+    let Some(first) = blocks.iter().position(|block| has_jump(jump, std::slice::from_ref(block))) else {
+        return blocks;
+    };
+    let mut rest = blocks.split_off(first + 1);
+    let Some(Block::If(condition, mut body, mut otherwise)) = blocks.pop() else {
+        // The jump itself, so the rest never runs.
+        blocks.push(Block::Jump(jump));
+        return blocks;
+    };
+    match (never_finishes(&body), never_finishes(&otherwise)) {
+        (true, true) => rest.clear(),
+        (true, false) => otherwise.append(&mut rest),
+        (false, true) => body.append(&mut rest),
+        (false, false) => {}
+    }
+    let body = skip_after(jump, body, has_jumped, is_checked);
+    let otherwise = skip_after(jump, otherwise, has_jumped, is_checked);
+    blocks.push(Block::If(condition, body, otherwise));
+    if !rest.is_empty() {
+        *is_checked = true;
+        let rest = skip_after(jump, rest, has_jumped, is_checked);
+        blocks.push(Block::If(not(has_jumped.clone()), rest, Vec::new()));
+    }
+    blocks
+}
+
+/// Makes jumps set `state`, or leaves them out if nothing checks it.
+fn replace_jumps(jump: Jump, blocks: Vec<Block>, state: Option<&VarRef>) -> Vec<Block> {
+    let replaced = blocks.into_iter().filter_map(|block| match block {
+        Block::Jump(other) if other == jump => state.map(|state| Block::Set(state.clone(), jump_name(jump))),
+        Block::If(condition, body, otherwise) if has_jump(jump, &body) || has_jump(jump, &otherwise) => {
+            let body = replace_jumps(jump, body, state);
+            let otherwise = replace_jumps(jump, otherwise, state);
+            Some(if body.is_empty() && !otherwise.is_empty() {
+                Block::If(not(condition), otherwise, body)
+            } else {
+                Block::If(condition, body, otherwise)
+            })
+        }
+        other => Some(other),
+    });
+    replaced.collect()
 }
 
 /// Whether this is a "stop" block other than "stop other scripts".
@@ -1205,7 +1326,7 @@ fn collect_used(blocks: &[Block], used: &mut BTreeSet<VarRef>) {
             Block::Restore(_, variable) => {
                 used.insert(variable.clone());
             }
-            Block::Stop | Block::RemoveLast(_) | Block::Clear(_) => {}
+            Block::Stop | Block::Jump(_) | Block::RemoveLast(_) | Block::Clear(_) => {}
         }
     }
 }
@@ -1289,6 +1410,7 @@ impl Recursion<'_> {
                 collect_reads(condition, &mut live);
             }
             Block::Stop => live.clear(),
+            Block::Jump(_) => unreachable!("loops replace their jumps"),
             Block::Append(_, value) | Block::Remove(_, value) => collect_reads(value, &mut live),
             Block::Insert(_, position, value) | Block::Replace(_, position, value) => {
                 collect_reads(position, &mut live);

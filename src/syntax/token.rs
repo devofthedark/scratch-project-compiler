@@ -20,9 +20,9 @@ pub struct Token {
     pub on_new_line: bool,
 }
 
-pub const KEYWORDS: [&str; 14] = [
-    "if", "else", "while", "for", "let", "num", "str", "bool", "true", "false", "fn", "on", "return",
-    "stdcall",
+pub const KEYWORDS: [&str; 16] = [
+    "if", "else", "while", "for", "break", "continue", "let", "num", "str", "bool", "true", "false", "fn",
+    "on", "return", "stdcall",
 ];
 
 /// Longer spellings come first, so that `<=` is not read as `<` and `=`. `--` is not here, because `5--3` is 5 minus -3.

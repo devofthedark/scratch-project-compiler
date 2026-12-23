@@ -233,6 +233,8 @@ pub enum Stmt {
     Remove(VarId, Expr),
     Call(Call),
     Hook(Hook),
+    Break,
+    Continue,
     Return(Option<Expr>),
     /// The second list runs if the condition is false.
     If(Expr, Vec<Stmt>, Vec<Stmt>),
@@ -735,6 +737,8 @@ impl Checker<'_> {
                 }
                 (Callee::Hook(hook), _) => Stmt::Hook(hook),
             },
+            StmtKind::Break => Stmt::Break,
+            StmtKind::Continue => Stmt::Continue,
             StmtKind::Return(value) => Stmt::Return(self.return_value(value.as_ref(), statement.span)?),
             StmtKind::If { condition, body, otherwise } => {
                 Stmt::If(self.expect(condition, Type::Bool)?, self.block(body)?, self.block(otherwise)?)
