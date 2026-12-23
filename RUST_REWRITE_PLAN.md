@@ -1,5 +1,7 @@
 # Rust rewrite plan for `spc`
 
+*Status: done. The C++ described below was removed at the end; its last version is commit `26be240`.*
+
 ## Recommendation
 
 Rewrite `spc` as one Cargo package (library plus thin binary). Keep the language, the CLI commands, the project

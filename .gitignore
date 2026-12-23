@@ -11,8 +11,3 @@ node_modules/
 .vscode/
 .cache/
 .DS_Store
-
-# Original C++ compiler
-/cpp/build/
-/cpp/compile_commands.json
-/cpp/src/version.h
