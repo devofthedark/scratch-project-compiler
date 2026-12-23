@@ -1,0 +1,370 @@
+//! Recursive descent, with precedence climbing for operators.
+
+use super::ast::{BinaryOp, Call, Expr, ExprKind, Function, Item, Name, Param, ParamType, Stmt, StmtKind};
+use super::lexer::tokenize;
+use super::token::{Token, TokenKind};
+use crate::diagnostics::{Diagnostic, Result, Span, fail};
+
+/// Limits that keep recursion in every stage well inside the stack.
+const MAX_NESTING: usize = 100;
+const MAX_EXPR_DEPTH: usize = 500;
+
+pub fn parse(source: &str) -> Result<Vec<Item>> {
+    let mut parser = Parser { tokens: tokenize(source)?, pos: 0, nesting: 0 };
+    let mut items = Vec::new();
+    while parser.peek().kind != TokenKind::EndOfFile {
+        items.push(if parser.at("fn") {
+            Item::Function(parser.function()?)
+        } else {
+            Item::Statement(parser.statement()?)
+        });
+    }
+    Ok(items)
+}
+
+struct Parser {
+    tokens: Vec<Token>,
+    pos: usize,
+    nesting: usize,
+}
+
+impl Parser {
+    fn peek(&self) -> &Token {
+        &self.tokens[self.pos]
+    }
+
+    fn advance(&mut self) -> Token {
+        let token = self.tokens[self.pos].clone();
+        // The end marker is never consumed, so `peek` always has something to return.
+        self.pos = (self.pos + 1).min(self.tokens.len() - 1);
+        token
+    }
+
+    fn at(&self, symbol: &str) -> bool {
+        matches!(self.peek().kind, TokenKind::Symbol(s) if s == symbol)
+    }
+
+    fn accept(&mut self, symbol: &str) -> Option<Span> {
+        self.at(symbol).then(|| self.advance().span)
+    }
+
+    fn previous_span(&self) -> Span {
+        self.tokens[self.pos.saturating_sub(1)].span
+    }
+
+    fn expected(&self, what: &str) -> Diagnostic {
+        let next = self.peek();
+        Diagnostic { span: next.span, message: format!("expected {what}, found {}", next.kind) }
+    }
+
+    fn expect(&mut self, symbol: &str) -> Result<Span> {
+        self.accept(symbol).ok_or_else(|| self.expected(&format!("`{symbol}`")))
+    }
+
+    fn expect_name(&mut self, what: &str) -> Result<Name> {
+        match &self.peek().kind {
+            TokenKind::Identifier(text) => {
+                let text = text.clone();
+                Ok(Name { text, span: self.advance().span })
+            }
+            _ => Err(self.expected(what)),
+        }
+    }
+
+    /// Runs `parse` one level deeper.
+    fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.nesting == MAX_NESTING {
+            return fail(self.peek().span, "this is nested too deeply");
+        }
+        self.nesting += 1;
+        let result = parse(self);
+        self.nesting -= 1;
+        result
+    }
+
+    fn function(&mut self) -> Result<Function> {
+        self.expect("fn")?;
+        let name = self.expect_name("a function name")?;
+        self.expect("(")?;
+        let mut params = Vec::new();
+        while self.accept(")").is_none() {
+            let ty = if self.accept("num").is_some() {
+                ParamType::Num
+            } else if self.accept("str").is_some() {
+                ParamType::Str
+            } else {
+                return Err(self.expected("a parameter type (`num` or `str`)"));
+            };
+            params.push(Param { name: self.expect_name("a parameter name")?, ty });
+            if !self.at(")") {
+                self.accept(",");
+            }
+        }
+        let returns_num = self.accept("->").is_some();
+        if returns_num {
+            self.expect("num")?;
+        }
+        let stdcall = self.accept("[").is_some();
+        if stdcall {
+            self.expect("stdcall")?;
+            self.expect("]")?;
+        }
+        Ok(Function { name, params, returns_num, stdcall, body: self.block()? })
+    }
+
+    fn block(&mut self) -> Result<Vec<Stmt>> {
+        let open = self.expect("{")?;
+        self.nested(|p| {
+            let mut statements = Vec::new();
+            while p.accept("}").is_none() {
+                if p.peek().kind == TokenKind::EndOfFile {
+                    return fail(open, "this `{` is never closed");
+                }
+                statements.push(p.statement()?);
+            }
+            Ok(statements)
+        })
+    }
+
+    fn statement(&mut self) -> Result<Stmt> {
+        let start = self.peek().span;
+        let kind = match self.peek().kind.clone() {
+            TokenKind::Symbol("if") => {
+                let (condition, body) = self.condition_and_block()?;
+                if self.at("else") {
+                    return fail(self.peek().span, "`else` is not supported");
+                }
+                StmtKind::If { condition, body }
+            }
+            TokenKind::Symbol("while") => {
+                let (condition, body) = self.condition_and_block()?;
+                StmtKind::While { condition, body }
+            }
+            TokenKind::Symbol("fn") => {
+                return fail(start, "functions can only be declared at the top level");
+            }
+            TokenKind::Symbol("str") => return fail(start, "`str` variables are not supported"),
+            _ => {
+                let kind = self.simple_statement()?;
+                self.end_of_statement()?;
+                kind
+            }
+        };
+        Ok(Stmt { kind, span: start.to(self.previous_span()) })
+    }
+
+    fn condition_and_block(&mut self) -> Result<(Expr, Vec<Stmt>)> {
+        self.advance();
+        self.expect("(")?;
+        let condition = self.expression()?;
+        self.expect(")")?;
+        Ok((condition, self.block()?))
+    }
+
+    fn simple_statement(&mut self) -> Result<StmtKind> {
+        if self.accept("num").is_some() {
+            let name = self.expect_name("a variable name")?;
+            self.expect("=")?;
+            return Ok(StmtKind::Declare { name, value: self.expression()? });
+        }
+        if self.accept("return").is_some() {
+            let value = if self.at(";") { None } else { Some(self.expression()?) };
+            return Ok(StmtKind::Return(value));
+        }
+        let name = self.expect_name("a statement")?;
+        if self.at("(") {
+            return Ok(StmtKind::Call(self.call(name)?));
+        }
+        if self.accept("=").is_none() {
+            return Err(self.expected("`=` or `(`"));
+        }
+        Ok(StmtKind::Assign { name, value: self.expression()? })
+    }
+
+    fn end_of_statement(&mut self) -> Result<()> {
+        if self.accept(";").is_some() {
+            return Ok(());
+        }
+        let previous = self.previous_span();
+        let mut error = self.expected("`;`");
+        // A forgotten `;` belongs at the end of its own line, not wherever the next token happens to be.
+        if self.starts_new_line() {
+            error.span = Span { start: previous.end, end: previous.end };
+        }
+        Err(error)
+    }
+
+    fn call(&mut self, name: Name) -> Result<Call> {
+        self.expect("(")?;
+        let mut args = Vec::new();
+        if self.accept(")").is_none() {
+            loop {
+                args.push(self.expression()?);
+                if self.accept(")").is_some() {
+                    break;
+                }
+                self.accept(",").ok_or_else(|| self.expected("`,` or `)`"))?;
+            }
+        }
+        Ok(Call { name, args })
+    }
+
+    fn expression(&mut self) -> Result<Expr> {
+        self.nested(|p| p.binary(0))
+    }
+
+    /// Parses operators that bind more tightly than `minimum`. Equal ones group to the left.
+    fn binary(&mut self, minimum: u8) -> Result<Expr> {
+        let mut left = self.unary()?;
+        loop {
+            let TokenKind::Symbol(symbol) = self.peek().kind else { return Ok(left) };
+            let Some((op, strength)) = BinaryOp::from_symbol(symbol).filter(|(_, s)| *s > minimum) else {
+                return Ok(left);
+            };
+            self.advance();
+            let right = self.binary(strength)?;
+            let span = left.span.to(right.span);
+            let depth = left.depth.max(right.depth);
+            left = node(ExprKind::Binary { op, left: Box::new(left), right: Box::new(right) }, span, depth)?;
+        }
+    }
+
+    fn unary(&mut self) -> Result<Expr> {
+        let negate = self.at("-");
+        if !negate && !self.at("!") {
+            return self.primary();
+        }
+        let start = self.advance().span;
+        let operand = self.nested(Self::unary)?;
+        let (span, depth) = (start.to(operand.span), operand.depth);
+        let kind = match operand.kind {
+            ExprKind::Number(value) if negate => ExprKind::Number(-value),
+            _ if negate => ExprKind::Negate(Box::new(operand)),
+            _ => ExprKind::Not(Box::new(operand)),
+        };
+        node(kind, span, depth)
+    }
+
+    fn primary(&mut self) -> Result<Expr> {
+        let start = self.peek().span;
+        let mut depth = 0;
+        let kind = match self.peek().kind.clone() {
+            TokenKind::Number(value) => {
+                self.advance();
+                ExprKind::Number(value)
+            }
+            TokenKind::Text(value) => {
+                self.advance();
+                ExprKind::Text(value)
+            }
+            TokenKind::Identifier(text) => {
+                let span = self.advance().span;
+                if self.at("(") {
+                    let call = self.call(Name { text, span })?;
+                    depth = call.args.iter().map(|arg| arg.depth).max().unwrap_or(0);
+                    ExprKind::Call(call)
+                } else {
+                    ExprKind::Variable(text)
+                }
+            }
+            TokenKind::Symbol("(") => {
+                self.advance();
+                let inner = self.expression()?;
+                self.expect(")")?;
+                return Ok(inner);
+            }
+            _ => return Err(self.expected("a value")),
+        };
+        node(kind, start.to(self.previous_span()), depth)
+    }
+
+    fn starts_new_line(&self) -> bool {
+        self.peek().kind == TokenKind::EndOfFile || self.peek().on_new_line
+    }
+}
+
+fn node(kind: ExprKind, span: Span, deepest_child: usize) -> Result<Expr> {
+    if deepest_child == MAX_EXPR_DEPTH {
+        return fail(span, "this expression is too long");
+    }
+    Ok(Expr { kind, span, depth: deepest_child + 1 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fully bracketed form, to make grouping visible.
+    fn show(expr: &Expr) -> String {
+        match &expr.kind {
+            ExprKind::Number(value) => value.to_string(),
+            ExprKind::Text(value) => format!("{value:?}"),
+            ExprKind::Variable(name) => name.clone(),
+            ExprKind::Call(call) => {
+                format!("{}[{}]", call.name.text, call.args.iter().map(show).collect::<Vec<_>>().join(" "))
+            }
+            ExprKind::Negate(operand) => format!("(neg {})", show(operand)),
+            ExprKind::Not(operand) => format!("(not {})", show(operand)),
+            ExprKind::Binary { op, left, right } => format!("({op:?} {} {})", show(left), show(right)),
+        }
+    }
+
+    fn expr(source: &str) -> String {
+        let items = parse(&format!("x = {source};")).unwrap_or_else(|e| panic!("{source}: {}", e.message));
+        let [Item::Statement(Stmt { kind: StmtKind::Assign { value, .. }, .. })] = &items[..] else {
+            panic!("{source}")
+        };
+        show(value)
+    }
+
+    fn error(source: &str) -> String {
+        parse(source).unwrap_err().message
+    }
+
+    #[test]
+    fn grouping() {
+        assert_eq!(expr("a - b - c"), "(Subtract (Subtract a b) c)");
+        assert_eq!(expr("a + b * c - d"), "(Subtract (Add a (Multiply b c)) d)");
+        assert_eq!(expr("a || b && c == d < e"), "(Or a (And b (Equal c (Less d e))))");
+        assert_eq!(expr("!a && b"), "(And (not a) b)");
+        assert_eq!(expr("!!(a || b)"), "(not (not (Or a b)))");
+        assert_eq!(expr("a -3"), "(Subtract a 3)");
+        assert_eq!(expr("a*-3--b"), "(Subtract (Multiply a -3) (neg b))");
+        assert_eq!(expr("-a * b"), "(Multiply (neg a) b)");
+        assert_eq!(expr("f(a, g(), (b))"), "f[a g[] b]");
+    }
+
+    #[test]
+    fn calls_and_parameters() {
+        assert!(parse("fn f(num a, str b,) -> num [stdcall] { } f(1, \"x\");").is_ok());
+        assert!(error("f(1,);").starts_with("expected a value"));
+        assert!(error("f(,1);").starts_with("expected a value"));
+        assert!(error("f(1 2);").starts_with("expected `,` or `)`"));
+        assert!(error("fn f(a) { }").contains("parameter type"));
+        assert!(error("fn f() -> str { }").starts_with("expected `num`"));
+        assert!(error("a + 1;").starts_with("expected `=` or `(`"));
+        assert!(error(";").starts_with("expected a statement"));
+        assert!(error("}").starts_with("expected a statement"));
+    }
+
+    #[test]
+    fn deep_input_is_an_error_not_a_crash() {
+        let deep = 100_000;
+        assert!(error(&format!("x = {}1;", "(".repeat(deep))).contains("nested too deeply"));
+        assert!(error(&format!("x = {}1;", "!".repeat(deep))).contains("nested too deeply"));
+        assert!(error(&"if (a) {".repeat(deep)).contains("nested too deeply"));
+        assert!(error(&format!("x = 1{};", "+1".repeat(deep))).contains("too long"));
+        assert!(parse(&format!("x = 1{};", "+1".repeat(400))).is_ok());
+    }
+
+    #[test]
+    fn the_readme_parses() {
+        let readme = include_str!("../../README.md");
+        let blocks: Vec<&str> = readme.split("```").skip(1).step_by(2).collect();
+        assert!(!blocks.is_empty());
+        for block in blocks.iter().filter(|block| block.contains("fn ")) {
+            parse(block.trim_start_matches("spc"))
+                .unwrap_or_else(|e| panic!("{}", e.render("README", block)));
+        }
+    }
+}

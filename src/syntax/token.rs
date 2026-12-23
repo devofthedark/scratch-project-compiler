@@ -1,0 +1,41 @@
+use std::fmt;
+
+use crate::diagnostics::Span;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TokenKind {
+    Identifier(String),
+    Number(f64),
+    Text(String),
+    /// Keywords, operators and punctuation, which are fully described by their spelling.
+    Symbol(&'static str),
+    EndOfFile,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
+    /// Whether a line break separates this token from the one before it.
+    pub on_new_line: bool,
+}
+
+pub const KEYWORDS: [&str; 8] = ["if", "else", "while", "num", "str", "fn", "return", "stdcall"];
+
+/// Longer spellings come first, so that `<=` is not read as `<` and `=`.
+pub const SYMBOLS: [&str; 24] = [
+    "==", "!=", ">=", "<=", "->", "&&", "||", "+", "-", "*", "/", "%", "=", ">", "<", "!", "(", ")", "{",
+    "}", "[", "]", ";", ",",
+];
+
+impl fmt::Display for TokenKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TokenKind::Identifier(name) => write!(f, "`{name}`"),
+            TokenKind::Number(value) => write!(f, "`{value}`"),
+            TokenKind::Text(_) => write!(f, "a string"),
+            TokenKind::Symbol(symbol) => write!(f, "`{symbol}`"),
+            TokenKind::EndOfFile => write!(f, "the end of the file"),
+        }
+    }
+}

@@ -1,0 +1,215 @@
+use super::token::{KEYWORDS, SYMBOLS, Token, TokenKind};
+use crate::diagnostics::{Result, Span, fail};
+
+/// Splits source text into tokens. The last token is always `EndOfFile`.
+pub fn tokenize(source: &str) -> Result<Vec<Token>> {
+    let mut lexer = Lexer { source, pos: 0 };
+    let mut tokens = Vec::new();
+    lexer.accept("\u{feff}");
+    loop {
+        let previous_end = lexer.pos;
+        lexer.skip_blank();
+        let start = lexer.pos;
+        let on_new_line = source[previous_end..start].contains('\n');
+        let kind = lexer.next_kind()?;
+        let done = kind == TokenKind::EndOfFile;
+        tokens.push(Token { kind, span: lexer.span_from(start), on_new_line });
+        if done {
+            return Ok(tokens);
+        }
+    }
+}
+
+struct Lexer<'a> {
+    source: &'a str,
+    pos: usize,
+}
+
+impl<'a> Lexer<'a> {
+    fn rest(&self) -> &'a str {
+        &self.source[self.pos..]
+    }
+
+    fn span_from(&self, start: usize) -> Span {
+        Span { start, end: self.pos }
+    }
+
+    fn accept(&mut self, text: &str) -> bool {
+        let found = self.rest().starts_with(text);
+        if found {
+            self.pos += text.len();
+        }
+        found
+    }
+
+    fn take_while(&mut self, accept: impl Fn(char) -> bool) -> &'a str {
+        let rest = self.rest();
+        let taken = &rest[..rest.find(|c| !accept(c)).unwrap_or(rest.len())];
+        self.pos += taken.len();
+        taken
+    }
+
+    fn skip_blank(&mut self) {
+        loop {
+            self.take_while(|c| c.is_ascii_whitespace() || c == '\u{b}');
+            if !self.rest().starts_with("//") {
+                return;
+            }
+            self.take_while(|c| c != '\n');
+        }
+    }
+
+    fn next_kind(&mut self) -> Result<TokenKind> {
+        let mut chars = self.rest().chars();
+        let Some(first) = chars.next() else { return Ok(TokenKind::EndOfFile) };
+        let second_is_digit = chars.next().is_some_and(|c| c.is_ascii_digit());
+
+        if first.is_ascii_digit() || (first == '.' && second_is_digit) {
+            return self.number();
+        }
+        if first == '"' {
+            return self.text();
+        }
+        if first.is_ascii_alphabetic() || first == '_' {
+            let word = self.take_while(|c| c.is_ascii_alphanumeric() || c == '_');
+            let keyword = KEYWORDS.iter().find(|keyword| **keyword == word);
+            return Ok(keyword.map_or_else(|| TokenKind::Identifier(word.into()), |k| TokenKind::Symbol(k)));
+        }
+        if let Some(symbol) = SYMBOLS.iter().find(|symbol| self.rest().starts_with(**symbol)) {
+            self.pos += symbol.len();
+            return Ok(TokenKind::Symbol(symbol));
+        }
+        let start = self.pos;
+        self.pos += first.len_utf8();
+        fail(self.span_from(start), format!("unknown character `{first}`"))
+    }
+
+    fn number(&mut self) -> Result<TokenKind> {
+        let start = self.pos;
+        let text = self.take_while(|c| c.is_ascii_digit() || c == '.');
+        if text.matches('.').count() > 1 {
+            return fail(self.span_from(start), "a number cannot have more than one `.`");
+        }
+        let value: f64 = text.parse().expect("digits with at most one dot are a number");
+        if value.is_infinite() {
+            return fail(self.span_from(start), "this number is too large");
+        }
+        Ok(TokenKind::Number(value))
+    }
+
+    fn text(&mut self) -> Result<TokenKind> {
+        let open = self.pos;
+        self.pos += 1;
+        let mut value = String::new();
+        loop {
+            value += self.take_while(|c| !matches!(c, '"' | '\\' | '\n'));
+            if self.accept("\"") {
+                return Ok(TokenKind::Text(value));
+            }
+            if self.rest().starts_with('\\') && !self.rest()[1..].trim_start_matches('\r').is_empty() {
+                value.push(self.escape()?);
+            } else {
+                let line = self.source[open..self.pos].trim_end();
+                return fail(
+                    Span { start: open, end: open + line.len() },
+                    "string is missing its closing `\"`",
+                );
+            }
+        }
+    }
+
+    fn escape(&mut self) -> Result<char> {
+        let start = self.pos;
+        self.pos += 1;
+        let letter = self.rest().chars().next().expect("the caller checked for a character");
+        self.pos += letter.len_utf8();
+        let value = match letter {
+            '"' | '\\' | '/' => Some(letter),
+            'b' => Some('\u{8}'),
+            'f' => Some('\u{c}'),
+            'n' => Some('\n'),
+            'r' => Some('\r'),
+            't' => Some('\t'),
+            'u' => self.unicode_escape(),
+            _ => None,
+        };
+        match value {
+            Some(c) => Ok(c),
+            None => fail(self.span_from(start), "unknown escape sequence"),
+        }
+    }
+
+    /// The part after `\u`: four hex digits, or a surrogate pair written as two escapes.
+    fn unicode_escape(&mut self) -> Option<char> {
+        let first = self.hex4()?;
+        if !(0xD800..0xDC00).contains(&first) {
+            return char::from_u32(first);
+        }
+        if !self.accept("\\u") {
+            return None;
+        }
+        let second = self.hex4()?;
+        if !(0xDC00..0xE000).contains(&second) {
+            return None;
+        }
+        char::from_u32(0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00))
+    }
+
+    fn hex4(&mut self) -> Option<u32> {
+        let digits = self.rest().get(..4)?;
+        if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        self.pos += 4;
+        u32::from_str_radix(digits, 16).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds(source: &str) -> Vec<TokenKind> {
+        tokenize(source).unwrap().into_iter().map(|t| t.kind).collect()
+    }
+
+    fn message(source: &str) -> String {
+        tokenize(source).unwrap_err().message
+    }
+
+    #[test]
+    fn operators_split_without_spaces() {
+        use TokenKind::{EndOfFile, Identifier, Number, Symbol};
+        let a = || Identifier("a".into());
+        assert_eq!(
+            kinds("a<=-1 a=!a"),
+            [a(), Symbol("<="), Symbol("-"), Number(1.0), a(), Symbol("="), Symbol("!"), a(), EndOfFile]
+        );
+        assert_eq!(kinds("a//b\n//c"), [a(), EndOfFile]);
+    }
+
+    #[test]
+    fn numbers() {
+        assert_eq!(
+            kinds("1. .5 007"),
+            [TokenKind::Number(1.0), TokenKind::Number(0.5), TokenKind::Number(7.0), TokenKind::EndOfFile]
+        );
+        assert!(message("1.2.3").contains("more than one"));
+        assert!(message(&"9".repeat(400)).contains("too large"));
+        assert!(message("a . b").contains("unknown character `.`"));
+    }
+
+    #[test]
+    fn text_escapes() {
+        assert_eq!(
+            kinds(r#""a\"\\\/\n\u00e9\ud83d\ude00 é""#)[0],
+            TokenKind::Text("a\"\\/\né\u{1f600} é".into())
+        );
+        for bad in [r#""\q""#, r#""\u12""#, r#""\ud83d""#, r#""\ud83dA""#, r#""\u12é4""#, "\"\\é\""] {
+            assert_eq!(message(bad), "unknown escape sequence", "{bad}");
+        }
+        for bad in ["\"", "\"abc", "\"abc\\", "\"abc\\\"", "\"a\nb\"", "\"abc\r\n"] {
+            assert!(message(bad).contains("closing"), "{bad:?}");
+        }
+    }
+}
