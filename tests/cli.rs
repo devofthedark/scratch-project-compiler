@@ -292,6 +292,90 @@ fn deleting_another_spelling_of_a_sprite_keeps_its_files() {
     assert_eq!(fs::read_to_string(path.join("config.json")).unwrap(), config);
 }
 
+/// A picture in one color.
+fn picture(width: u32, height: u32, format: image::ImageFormat) -> Vec<u8> {
+    let mut data = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(width, height, image::Rgb([200, 30, 30]))
+        .write_to(&mut data, format)
+        .unwrap();
+    data.into_inner()
+}
+
+#[test]
+fn png_and_jpg_costumes_are_packaged() {
+    use image::ImageFormat::{Jpeg, Png};
+    let dir = project();
+    let path = dir.path();
+    fs::remove_file(path.join("costumes/backdrop1.svg")).unwrap();
+    // `spc new` gave this name a pivot of 0, which means the middle here.
+    fs::write(path.join("costumes/backdrop1.png"), picture(100, 50, Png)).unwrap();
+    fs::write(path.join("costumes/beach.JPEG"), picture(960, 720, Jpeg)).unwrap();
+    fs::write(path.join("costumes/huge.jpg"), picture(1920, 1080, Jpeg)).unwrap();
+    fs::write(path.join("costumes/liar.png"), picture(10, 10, Jpeg)).unwrap();
+    fs::write(path.join("costumes/pivot.png"), picture(1920, 1080, Png)).unwrap();
+    fs::write(path.join("costumes/vector.svg"), "<svg viewBox=\"10 0 480 360\"/>").unwrap();
+    fs::write(path.join("costumes/unknown.svg"), "<svg/>").unwrap();
+    let config = fs::read_to_string(path.join("config.json")).unwrap();
+    let pivot = "\"costumes\": { \"pivot\": { \"pivot_x\": 100, \"pivot_y\": 0 },";
+    fs::write(path.join("config.json"), config.replace("\"costumes\": {", pivot)).unwrap();
+    fs::write(path.join("script.spc"), "on started { switch_backdrop(\"beach\"); }\n").unwrap();
+    let out = spc(path, &[]);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    let (json, files) = read_sb3(path);
+    let costumes = json["targets"][0]["costumes"].as_array().unwrap();
+    let found: Vec<_> = costumes
+        .iter()
+        .map(|costume| {
+            let file = format!("{}.{}", text(&costume["assetId"]), text(&costume["dataFormat"]));
+            assert_eq!(costume["md5ext"], file);
+            assert!(files.contains(&file), "{file}");
+            let center =
+                [&costume["rotationCenterX"], &costume["rotationCenterY"]].map(|n| n.as_f64().unwrap());
+            (
+                text(&costume["name"]),
+                text(&costume["dataFormat"]),
+                costume["bitmapResolution"].as_i64(),
+                center,
+            )
+        })
+        .collect();
+    let entry =
+        |name: &str, format: &str, resolution, center| (name.into(), format.into(), resolution, center);
+    let expected = [
+        entry("backdrop1", "png", Some(1), [50.0, 25.0]),
+        entry("pivot", "png", Some(2), [50.0, 0.0]),
+        entry("beach", "jpg", Some(2), [480.0, 360.0]),
+        entry("huge", "png", Some(2), [480.0, 270.0]),
+        entry("liar", "jpg", Some(1), [5.0, 5.0]),
+        entry("unknown", "svg", None, [0.0, 0.0]),
+        entry("vector", "svg", None, [250.0, 180.0]),
+    ];
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn pictures_that_cannot_be_used_are_reported() {
+    let dir = project();
+    let path = dir.path();
+    fs::write(path.join("costumes/dance.gif"), "GIF89a").unwrap();
+    let out = spc(path, &[]);
+    assert!(out.status.success());
+    let warnings = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        warnings.contains("dance.gif is left out, because costumes are SVG, PNG or JPG files"),
+        "{warnings}"
+    );
+
+    fs::write(path.join("costumes/web.jpg"), "RIFF\0\0\0\0WEBPVP8 ").unwrap();
+    fails(path, &[], "web.jpg is not a PNG or JPG picture; open it in a picture editor and save it as PNG");
+    fs::remove_file(path.join("costumes/web.jpg")).unwrap();
+    fs::write(path.join("costumes/backdrop1.png"), picture(1, 1, image::ImageFormat::Png)).unwrap();
+    fails(path, &[], "would both be called \"backdrop1\"; rename one of them");
+}
+
 #[test]
 fn costumes_with_another_spelling() {
     let dir = project();

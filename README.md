@@ -57,9 +57,22 @@ computer.
 The project folder is the stage, and each sprite has a folder of its own. Every one of them holds:
 
 - `script.spc`: the code.
-- `costumes/`: SVG pictures. `default_costume` in `config.json` names the one to start with, without `.svg`.
+- `costumes/`: SVG, PNG and JPG pictures, which are backdrops in the project folder and costumes in a sprite's.
+  `default_costume` in `config.json` names the one to start with, without `.svg`, `.png` or `.jpg`.
 - `sounds/`: WAV and MP3 files, which `play_sound` plays by their names without `.wav` or `.mp3`.
 - `config.json`: settings such as the starting position, size and layer.
+
+The stage is 480 by 360 steps. A PNG or JPG up to that size has one pixel for each step, and a larger one has two, which
+looks sharper. To fill the stage, use a picture of 480 by 360 or 960 by 720 pixels. Anything larger than that is shrunk to
+fit.
+
+Backdrops are in the middle of the stage, and sprites turn around the middle of their costume. For another point, set
+`pivot_x` and `pivot_y` under `costumes` in `config.json`. They are in pixels from the top left corner of a PNG or JPG, or
+in the coordinates of an SVG. If both are 0, the middle is used:
+
+```json
+"costumes": { "cat": { "pivot_x": 20, "pivot_y": 45 } }
+```
 
 ## The language
 

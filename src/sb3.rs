@@ -13,6 +13,7 @@ use zip::{CompressionMethod, ZipWriter};
 use crate::codegen::{self, BlockIds, Start, message_id};
 use crate::diagnostics::{Diagnostic, Span};
 use crate::lower::{Literal, Program, Stage, VarRef};
+use crate::picture::{Picture, prepare_svg};
 use crate::project::config::{self, CostumeConfig, ProjectConfig, SpriteConfig};
 use crate::project::scaffold::write_atomic;
 use crate::project::{
@@ -21,6 +22,12 @@ use crate::project::{
 };
 use crate::sema::{NameKind, NameUse, STARTED_MESSAGE, Shared, Type};
 use crate::syntax::lexer::decode;
+
+/// The pictures that Scratch can show.
+const PICTURE_FORMATS: [&str; 4] = ["svg", "png", "jpg", "jpeg"];
+
+/// Other common pictures, which people may expect to work.
+const OTHER_PICTURE_FORMATS: [&str; 9] = ["avif", "bmp", "gif", "heic", "heif", "psd", "tif", "tiff", "webp"];
 
 /// The sound files that Scratch can play.
 const SOUND_FORMATS: [&str; 2] = ["wav", "mp3"];
@@ -268,21 +275,45 @@ impl Builder {
             };
             let names: Vec<_> = costumes.iter().map(|costume| format!("\"{}\"", costume.name)).collect();
             return Err(match names.is_empty() {
-                true => format!("{owner}: {problem}; add an SVG picture to {}", folder.display()),
+                true => format!("{owner}: {problem}; add an SVG, PNG or JPG picture to {}", folder.display()),
                 false => format!("{owner}: {problem}; choose one of: {}", names.join(", ")),
             });
         };
         let mut entries = Vec::new();
         for Costume { name, path, config } in &costumes {
             let data = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-            let id = self.assets.add(data, "svg");
+            // New projects have a pivot of 0 for their first costume, so that counts as not set.
+            let pivot = Some((config.pivot_x, config.pivot_y)).filter(|pivot| *pivot != (0.0, 0.0));
+            if extension(path).as_deref() == Some("svg") {
+                let (data, center) = prepare_svg(data);
+                let (x, y) = pivot.or(center).unwrap_or_default();
+                let id = self.assets.add(data, "svg");
+                entries.push(json!({
+                    "assetId": id,
+                    "name": name,
+                    "md5ext": format!("{id}.svg"),
+                    "dataFormat": "svg",
+                    "rotationCenterX": x,
+                    "rotationCenterY": y,
+                }));
+                continue;
+            }
+            let picture = Picture::read(data).map_err(|problem| {
+                format!("{} {problem}; open it in a picture editor and save it as PNG", path.display())
+            })?;
+            let (x, y) = match pivot {
+                Some((x, y)) => (x * picture.scale, y * picture.scale),
+                None => (f64::from(picture.width) / 2.0, f64::from(picture.height) / 2.0),
+            };
+            let id = self.assets.add(picture.data, picture.extension);
             entries.push(json!({
                 "assetId": id,
                 "name": name,
-                "md5ext": format!("{id}.svg"),
-                "dataFormat": "svg",
-                "rotationCenterX": config.pivot_x,
-                "rotationCenterY": config.pivot_y,
+                "md5ext": format!("{id}.{}", picture.extension),
+                "dataFormat": picture.extension,
+                "bitmapResolution": picture.resolution,
+                "rotationCenterX": x,
+                "rotationCenterY": y,
             }));
         }
         let mut sounds = Vec::new();
@@ -339,16 +370,23 @@ impl Costume {
     /// Lets the file system decide whether two spellings are the same file. Some ignore case, for example.
     fn is_called(&self, name: &str, dir: &Path) -> bool {
         let is_same_file = || {
-            let named = fs::canonicalize(dir.join(format!("{name}.svg")));
+            let extension = self.path.extension().unwrap_or_default().display();
+            let named = fs::canonicalize(dir.join(format!("{name}.{extension}")));
             named.is_ok_and(|named| fs::canonicalize(&self.path).is_ok_and(|own| own == named))
         };
         self.name == name || is_same_file()
     }
 }
 
-/// Configured costumes first, then any other SVG in the folder. Both are in alphabetical order.
+/// Configured costumes first, then any other picture in the folder. Both are in alphabetical order.
 fn find_costumes(dir: &Path, configured: &BTreeMap<String, CostumeConfig>) -> Result<Vec<Costume>, String> {
-    let mut others: Vec<Costume> = find_files(dir, &["svg"])?
+    for File { path, .. } in find_files(dir, &OTHER_PICTURE_FORMATS)? {
+        eprintln!(
+            "warning: {} is left out, because costumes are SVG, PNG or JPG files; save it as PNG with a picture editor",
+            path.display()
+        );
+    }
+    let mut others: Vec<Costume> = different_names(find_files(dir, &PICTURE_FORMATS)?)?
         .into_iter()
         .map(|File { name, path, .. }| Costume { name, path, config: CostumeConfig::default() })
         .collect();
@@ -358,10 +396,9 @@ fn find_costumes(dir: &Path, configured: &BTreeMap<String, CostumeConfig>) -> Re
         let exact = others.iter().position(|costume| costume.name == *name);
         let Some(index) = exact.or_else(|| others.iter().position(|costume| costume.is_called(name, dir)))
         else {
-            let path = dir.join(format!("{name}.svg"));
             return Err(format!(
-                "{CONFIG_FILE} lists costume \"{name}\", but {} does not exist",
-                path.display()
+                "{CONFIG_FILE} lists costume \"{name}\", but {} has no SVG, PNG or JPG picture with that name",
+                dir.display()
             ));
         };
         costumes.push(Costume { name: name.clone(), config: config.clone(), ..others.remove(index) });
@@ -382,15 +419,19 @@ fn find_sounds(dir: &Path) -> Result<Vec<File>, String> {
             path.display()
         );
     }
-    let sounds = find_files(dir, &SOUND_FORMATS)?;
-    match sounds.windows(2).find(|pair| pair[0].name == pair[1].name) {
+    different_names(find_files(dir, &SOUND_FORMATS)?)
+}
+
+/// Fails if two files only differ in their extension, because scripts leave that out.
+fn different_names(files: Vec<File>) -> Result<Vec<File>, String> {
+    match files.windows(2).find(|pair| pair[0].name == pair[1].name) {
         Some([one, other]) => Err(format!(
             "{} and {} would both be called \"{}\"; rename one of them",
             one.path.display(),
             other.path.display(),
             one.name
         )),
-        _ => Ok(sounds),
+        _ => Ok(files),
     }
 }
 
@@ -404,6 +445,11 @@ fn is_sound(data: &[u8], extension: &str) -> bool {
     let start = data.iter().position(|byte| *byte != 0).unwrap_or(0);
     let data = &data[start..];
     data.starts_with(b"ID3") || matches!(data, [0xff, second, ..] if second & 0b1110_0110 == 0b1110_0010)
+}
+
+/// In lower case.
+fn extension(path: &Path) -> Option<String> {
+    path.extension().and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase)
 }
 
 struct File {
@@ -420,9 +466,8 @@ fn find_files(dir: &Path, extensions: &[&str]) -> Result<Vec<File>, String> {
     let mut files = Vec::new();
     for entry in fs::read_dir(dir).map_err(problem)? {
         let path = entry.map_err(problem)?.path();
-        let extension =
-            path.extension().and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase);
-        let Some(extension) = extension.filter(|extension| extensions.contains(&extension.as_str())) else {
+        let Some(extension) = extension(&path).filter(|extension| extensions.contains(&extension.as_str()))
+        else {
             continue;
         };
         // Macs put these next to the real files on some disks.
