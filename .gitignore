@@ -7,7 +7,23 @@
 # Scratch VM test dependencies
 node_modules/
 
-# Editors and OS files
-.vscode/
-.cache/
+# Left behind if spc is stopped while writing a file
+.*.tmp
+
+# macOS
 .DS_Store
+._*
+
+# Windows
+Thumbs.db
+[Dd]esktop.ini
+
+# Editors
+.vscode/
+.idea/
+.cache/
+*.swp
+*~
+
+# Logs
+*.log
