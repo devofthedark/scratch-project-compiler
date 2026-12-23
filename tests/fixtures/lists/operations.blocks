@@ -1,0 +1,25 @@
+event_whenflagclicked
+  data_deletealloflist LIST=scores
+  data_addtolist ITEM=30 LIST=scores
+  data_addtolist ITEM=-1.5 LIST=scores
+  data_deletealloflist LIST=names
+  data_deletealloflist LIST=flags
+  data_addtolist ITEM=(operator_equals OPERAND1=1 OPERAND2=1) LIST=flags
+  data_addtolist ITEM=(operator_equals OPERAND1=1 OPERAND2=0) LIST=flags
+  data_setvariableto VALUE=2 VARIABLE=i
+  data_addtolist ITEM=5 LIST=scores
+  data_insertatlist INDEX=1 ITEM=$i LIST=scores
+  data_replaceitemoflist INDEX=2 ITEM=(operator_add NUM1=(data_itemoflist INDEX=(operator_add NUM1=$i NUM2=1) LIST=scores) NUM2=1) LIST=scores
+  data_replaceitemoflist INDEX=$i ITEM=(data_itemoflist INDEX=(data_lengthoflist LIST=scores) LIST=scores) LIST=scores
+  data_deleteoflist INDEX=(operator_add NUM1=(operator_multiply NUM1=$i NUM2=2) NUM2=1) LIST=scores
+  data_deletealloflist LIST=names
+  control_if CONDITION=(operator_equals OPERAND1=(data_itemoflist INDEX=(operator_add NUM1=$i NUM2=1) LIST=flags) OPERAND2="true")
+    data_setvariableto VALUE=(operator_subtract NUM1=(data_itemnumoflist ITEM=5 LIST=scores) NUM2=1) VARIABLE=i
+  data_setvariableto VALUE=(operator_and OPERAND1=(operator_and OPERAND1=(data_listcontainsitem ITEM=$i LIST=scores) OPERAND2=(operator_not OPERAND=(data_listcontainsitem ITEM=(operator_equals OPERAND1=1 OPERAND2=1) LIST=flags))) OPERAND2=(data_listcontainsitem ITEM="dog" LIST=names)) VARIABLE=found
+  data_deletealloflist LIST=local
+  data_addtolist ITEM=$i LIST=local
+  data_addtolist ITEM=(operator_add NUM1=$i NUM2=1) LIST=local
+event_whenstageclicked
+  data_deletealloflist LIST=clicked.local
+  data_addtolist ITEM="a" LIST=clicked.local
+  data_addtolist ITEM=(data_itemoflist INDEX=1 LIST=names) LIST=clicked.local

@@ -256,8 +256,19 @@ impl Generator<'_> {
             Block::Stop => Contents::new("control_stop")
                 .field("STOP_OPTION", json!(["this script", null]))
                 .mutation(json!({ "hasnext": "false" })),
-            Block::Push(list, variable) => Contents::new("data_addtolist")
-                .input("ITEM", self.input(&Value::Variable(variable.clone()), id, Type::Str))
+            Block::Append(list, value) => Contents::new("data_addtolist")
+                .input("ITEM", self.input(value, id, Type::Str))
+                .field("LIST", reference(list)),
+            Block::Insert(list, position, value) => Contents::new("data_insertatlist")
+                .input("INDEX", self.position(position, id))
+                .input("ITEM", self.input(value, id, Type::Str))
+                .field("LIST", reference(list)),
+            Block::Replace(list, position, value) => Contents::new("data_replaceitemoflist")
+                .input("INDEX", self.position(position, id))
+                .input("ITEM", self.input(value, id, Type::Str))
+                .field("LIST", reference(list)),
+            Block::Remove(list, position) => Contents::new("data_deleteoflist")
+                .input("INDEX", self.position(position, id))
                 .field("LIST", reference(list)),
             Block::Restore(list, variable) => {
                 let item = self.reporter(id, |_, _| {
@@ -272,7 +283,7 @@ impl Generator<'_> {
             Block::RemoveLast(list) => Contents::new("data_deleteoflist")
                 .input("INDEX", json!([1, [INTEGER, "last"]]))
                 .field("LIST", reference(list)),
-            Block::ClearStack(list) => Contents::new("data_deletealloflist").field("LIST", reference(list)),
+            Block::Clear(list) => Contents::new("data_deletealloflist").field("LIST", reference(list)),
         }
     }
 
@@ -325,8 +336,8 @@ impl Generator<'_> {
 
     /// Writes a value into an input of the block `parent`. `ty` decides what the slot shows when emptied.
     fn input(&mut self, value: &Value, parent: &str, ty: Type) -> Json {
-        if ty == Type::Bool && matches!(value, Value::Variable(_) | Value::Param(_)) {
-            // Only blocks with pointed ends fit into these slots, and variables and arguments have round ones.
+        if ty == Type::Bool && matches!(value, Value::Variable(_) | Value::Param(_) | Value::Item(..)) {
+            // Only blocks with pointed ends fit into these slots, and variables, arguments and items have round ones.
             let text = Value::Text("true".into());
             let is_true = Value::Operator(Operator::Equal, Box::new(value.clone()), Box::new(text));
             return self.input(&is_true, parent, ty);
@@ -337,6 +348,23 @@ impl Generator<'_> {
             Value::Variable(variable) => json!([VARIABLE, variable.name, variable.id]),
             Value::Param(name) => self.reporter(parent, |_, _| param_reporter(name)),
             Value::Hook(hook) => self.reporter(parent, |generator, id| generator.hook(hook, id)),
+            Value::Item(list, position) => self.reporter(parent, |generator, id| {
+                Contents::new("data_itemoflist")
+                    .input("INDEX", generator.position(position, id))
+                    .field("LIST", reference(list))
+            }),
+            Value::Length(list) => self
+                .reporter(parent, |_, _| Contents::new("data_lengthoflist").field("LIST", reference(list))),
+            Value::Contains(list, item) => self.reporter(parent, |generator, id| {
+                Contents::new("data_listcontainsitem")
+                    .input("ITEM", generator.input(item, id, Type::Str))
+                    .field("LIST", reference(list))
+            }),
+            Value::Position(list, item) => self.reporter(parent, |generator, id| {
+                Contents::new("data_itemnumoflist")
+                    .input("ITEM", generator.input(item, id, Type::Str))
+                    .field("LIST", reference(list))
+            }),
             Value::Not(operand) => self.reporter(parent, |generator, id| {
                 Contents::new("operator_not").input("OPERAND", generator.input(operand, id, Type::Bool))
             }),
@@ -352,6 +380,16 @@ impl Generator<'_> {
             Type::Num => json!([3, reporter, [NUMBER, "0"]]),
             Type::Str => json!([3, reporter, [TEXT, ""]]),
         }
+    }
+
+    /// Like `input`, for the position of an item in a list.
+    fn position(&mut self, value: &Value, parent: &str) -> Json {
+        let mut input = self.input(value, parent, Type::Num);
+        match value {
+            Value::Number(_) => input[1][0] = json!(INTEGER),
+            _ => input[2] = json!([INTEGER, "1"]),
+        }
+        input
     }
 
     fn reporter(&mut self, parent: &str, contents: impl FnOnce(&mut Self, &str) -> Contents) -> Json {
@@ -375,7 +413,11 @@ fn height(blocks: &[Block]) -> usize {
             ),
             Block::RepeatUntil(condition, body) => (size(condition).0, 60 + height(body)),
             Block::Restore(..) => (1, 0),
-            Block::Stop | Block::Push(..) | Block::RemoveLast(_) | Block::ClearStack(_) => (0, 0),
+            Block::Append(_, value) | Block::Remove(_, value) => (size(value).0, 0),
+            Block::Insert(_, position, value) | Block::Replace(_, position, value) => {
+                (size(position).0.max(size(value).0), 0)
+            }
+            Block::Stop | Block::RemoveLast(_) | Block::Clear(_) => (0, 0),
         };
         50 + 8 * nesting + body
     });

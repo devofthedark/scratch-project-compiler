@@ -116,6 +116,50 @@ Some things work differently from most languages, because of how Scratch runs pr
 A function that calls itself keeps its variables in a Scratch list, which holds 200,000 values. Going deeper than
 that gives wrong results without an error.
 
+## Lists
+
+```
+num[] scores = [];
+
+on started {
+    add(scores, 30);
+    add(scores, 50);
+    scores[0] = 35;
+
+    let i = 0;
+    while (i < length(scores)) {
+        say_for(scores[i], 1);
+        i = i + 1;
+    }
+}
+```
+
+`let names = ["Ann", "Bo"];` creates a list with items in it. All items have the same type. An empty list needs its type
+written down: `num[]`, `str[]` or `bool[]`.
+
+The first item is number 0, so the last one is `scores[length(scores) - 1]`. Scratch counts from 1, so in the editor
+every number is one higher. The letters of a text also start at 1, as in `letter_of(1, name)`.
+
+| Code | What it does |
+|---|---|
+| `scores[0]` | Get an item |
+| `scores[0] = 5;` | Change an item |
+| `add(scores, 5);` | Add an item to the end |
+| `insert(scores, 0, 5);` | Add an item before the one with this number |
+| `remove(scores, 0);` | Remove the item with this number |
+| `clear(scores);` | Remove every item |
+| `length(scores)` | How many items there are |
+| `contains(scores, 5)` | Whether an item is equal to this, as with `==` |
+| `index_of(scores, 5)` | The number of the first item that is equal to this, or -1 |
+
+- An item that does not exist is empty. It shows as nothing, and counts as 0 in calculations and as `false` in
+  conditions, but is not `==` to either. Changing or removing one does nothing.
+- Lists follow the same rules as variables for where they can be used and shared. One outside every `{ }` starts with
+  written-out items, and goes back to them each time the green flag is clicked.
+- A list cannot be copied, compared, or given to or returned by a function. Declare it above the functions that use it.
+- A function that calls itself cannot create a list, but can use one from outside.
+- A list holds at most 200,000 items. Adding more does nothing.
+
 ## Scratch blocks
 
 These functions are built in, so every script can use them. The types in brackets are what they need, and `->` shows what

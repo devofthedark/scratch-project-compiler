@@ -66,14 +66,22 @@ pub struct Stmt {
 
 #[derive(Debug)]
 pub enum StmtKind {
-    /// `ty` is missing after `let`, which takes the type of the value.
+    /// `ty` is missing after `let`, which takes the type of the value. For a list, it is the type of the items.
     Declare {
         name: Name,
         ty: Option<Type>,
+        /// Whether the type is written with `[]`.
+        is_list: bool,
         value: Expr,
     },
     Assign {
         name: Name,
+        value: Expr,
+    },
+    /// `list[index] = value;`
+    AssignItem {
+        list: Name,
+        index: Expr,
         value: Expr,
     },
     Call(Call),
@@ -110,6 +118,13 @@ pub enum ExprKind {
     Text(String),
     Bool(bool),
     Variable(String),
+    /// `[a, b, c]`, which is only allowed where a list is declared.
+    List(Vec<Expr>),
+    /// `list[index]`
+    Item {
+        list: Name,
+        index: Box<Expr>,
+    },
     /// Includes the conversions `num(...)` and `str(...)`, whose names are keywords.
     Call(Call),
     Negate(Box<Expr>),

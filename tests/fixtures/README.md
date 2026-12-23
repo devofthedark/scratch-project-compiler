@@ -7,6 +7,7 @@
 - `control/`: programs that use `else`, and calls on the right of `&&` and `||`. Checked by hand.
 - `library/`: programs that use the built-in functions. Checked by hand.
 - `events/`: programs with several `on` blocks. Checked by hand.
+- `lists/`: programs that use lists. Checked by hand.
 - `errors/`: programs that must be rejected. Each `.error` file holds `line:column: message`.
 
 A `.blocks` file is the project's block graph written as text, so block IDs do not matter but connections do.

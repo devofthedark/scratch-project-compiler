@@ -47,12 +47,13 @@ async function check(name) {
     for (const [what, value] of expected) {
         const [variable, sprite = 'Stage'] = what.split('.').reverse();
         const target = targets[sprite];
-        const found = variable in target.variables ? target.variables[variable] : target[variable];
+        const list = Object.hasOwn(target.lists, variable) && target.lists[variable];
+        const found = list ? list.join('|') : variable in target.variables ? target.variables[variable] : target[variable];
         if (String(found) !== value && !(Math.abs(Number(found) - Number(value)) < 1e-9)) problems.push(`${what} is ${found}, not ${value}`);
     }
     for (const [target, {lists}] of Object.entries(targets)) {
         for (const [list, items] of Object.entries(lists)) {
-            if (items.length > 0) problems.push(`${target}: ${items.length} values left in ${list}`);
+            if (list.startsWith('__scratch_compiler') && items.length > 0) problems.push(`${target}: ${items.length} values left in ${list}`);
         }
     }
     return problems;

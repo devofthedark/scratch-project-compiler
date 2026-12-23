@@ -21,7 +21,7 @@ pub fn compile_script(
     source: &str,
     name: &str,
     stage: Option<&lower::Stage>,
-) -> diagnostics::Result<(lower::Program, std::collections::BTreeMap<String, sema::Type>)> {
+) -> diagnostics::Result<(lower::Program, std::collections::BTreeMap<String, sema::Shared>)> {
     let items = syntax::parser::parse(source)?;
     let library = syntax::parser::parse(LIBRARY).expect("the library is valid");
     let script = sema::check(&items, &library, stage.map(|stage| &stage.shared))?;

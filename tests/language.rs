@@ -67,7 +67,7 @@ fn invalid_programs_are_rejected_at_the_right_place() {
 #[test]
 fn valid_programs_produce_the_expected_blocks() {
     let mut failures = Vec::new();
-    for (name, source, expected) in ["baseline", "fixed", "types", "control", "library", "events"]
+    for (name, source, expected) in ["baseline", "fixed", "types", "control", "library", "events", "lists"]
         .into_iter()
         .flat_map(|folder| fixtures(folder, "blocks"))
     {

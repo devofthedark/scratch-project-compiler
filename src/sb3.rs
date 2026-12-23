@@ -18,7 +18,7 @@ use crate::project::scaffold::write_atomic;
 use crate::project::{
     CONFIG_FILE, COSTUMES_DIR, OUTPUT_FILE, SCRIPT_FILE, is_own_folder, is_reserved_name, require_project,
 };
-use crate::sema::{STARTED_MESSAGE, Type};
+use crate::sema::{STARTED_MESSAGE, Shared, Type};
 use crate::syntax::lexer::decode;
 
 const ROTATION_STYLES: [&str; 3] = ["all around", "left-right", "don't rotate"];
@@ -128,7 +128,7 @@ fn compile(
     name: &str,
     shown_path: &str,
     stage: Option<&Stage>,
-) -> Result<(Compiled, BTreeMap<String, Type>), String> {
+) -> Result<(Compiled, BTreeMap<String, Shared>), String> {
     let source = fs::read(folder.join(SCRIPT_FILE)).map_err(|e| format!("cannot read {shown_path}: {e}"))?;
     let source = decode(&source);
     match crate::compile_script(&source, name, stage) {
@@ -236,9 +236,8 @@ impl Builder {
             }));
         }
         let initial = |variable: &VarRef| match (program.initial.get(&variable.id), variable.ty) {
-            (Some(Literal::Number(number)), _) => json_number(*number),
-            (Some(Literal::Text(text)), _) => json!(text),
-            (Some(Literal::Bool(value)), _) => json!(value),
+            (Some(literal), _) => literal_json(literal),
+            (None, _) if variable.is_list => json!([]),
             (None, Type::Num) => json!(0),
             (None, Type::Str) => json!(""),
             (None, Type::Bool) => json!(false),
@@ -246,7 +245,7 @@ impl Builder {
         let variables: Map<String, Json> =
             program.variables.iter().map(|v| (v.id.clone(), json!([v.name, initial(v)]))).collect();
         let lists: Map<String, Json> =
-            program.lists.iter().map(|list| (list.id.clone(), json!([list.name, []]))).collect();
+            program.lists.iter().map(|list| (list.id.clone(), json!([list.name, initial(list)]))).collect();
         Ok(object(json!({
             "variables": variables,
             "lists": lists,
@@ -307,6 +306,15 @@ fn find_costumes(dir: &Path, configured: &BTreeMap<String, CostumeConfig>) -> Re
     }
     costumes.append(&mut others);
     Ok(costumes)
+}
+
+fn literal_json(literal: &Literal) -> Json {
+    match literal {
+        Literal::Number(number) => json_number(*number),
+        Literal::Text(text) => json!(text),
+        Literal::Bool(value) => json!(value),
+        Literal::List(items) => items.iter().map(literal_json).collect(),
+    }
 }
 
 /// Whole numbers are written without a decimal point, as Scratch does.

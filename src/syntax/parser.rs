@@ -93,6 +93,12 @@ impl Parser {
             let ty = self
                 .accept_type()
                 .ok_or_else(|| self.expected("a parameter type (`num`, `str` or `bool`)"))?;
+            if self.at("[") {
+                return fail(
+                    self.peek().span,
+                    "a function cannot take a list; declare the list above the function, which can then use it",
+                );
+            }
             params.push(Param { name: self.expect_name("a parameter name")?, ty });
             if !self.at(")") {
                 self.accept(",");
@@ -104,8 +110,12 @@ impl Parser {
             ),
             None => None,
         };
-        let stdcall = self.accept("[").is_some();
-        if stdcall {
+        let bracket = self.accept("[");
+        let stdcall = bracket.is_some();
+        if let Some(bracket) = bracket {
+            if self.at("]") {
+                return fail(bracket, "a function cannot return a list");
+            }
             self.expect("stdcall")?;
             self.expect("]")?;
         }
@@ -190,9 +200,13 @@ impl Parser {
         let is_let = self.accept("let").is_some();
         let ty = if is_let { None } else { self.accept_type() };
         if is_let || ty.is_some() {
+            let is_list = ty.is_some() && self.accept("[").is_some();
+            if is_list {
+                self.expect("]")?;
+            }
             let name = self.expect_name("a variable name")?;
             self.expect("=")?;
-            return Ok(StmtKind::Declare { name, ty, value: self.expression()? });
+            return Ok(StmtKind::Declare { name, ty, is_list, value: self.expression()? });
         }
         if self.accept("return").is_some() {
             let value = if self.at(";") { None } else { Some(self.expression()?) };
@@ -201,6 +215,11 @@ impl Parser {
         let name = self.expect_name("a statement")?;
         if self.at("(") {
             return Ok(StmtKind::Call(self.call(name)?));
+        }
+        if self.at("[") {
+            let index = self.index()?;
+            self.expect("=")?;
+            return Ok(StmtKind::AssignItem { list: name, index, value: self.expression()? });
         }
         if self.accept("=").is_none() {
             return Err(self.expected("`=` or `(`"));
@@ -219,6 +238,26 @@ impl Parser {
             error.span = Span { start: previous.end, end: previous.end };
         }
         Err(error)
+    }
+
+    /// The number of an item, with the brackets around it.
+    fn index(&mut self) -> Result<Expr> {
+        self.expect("[")?;
+        let index = self.expression()?;
+        self.expect("]")?;
+        Ok(index)
+    }
+
+    /// The items of a list after its `[`. A comma after the last one is fine.
+    fn items(&mut self) -> Result<Vec<Expr>> {
+        let mut items = Vec::new();
+        while self.accept("]").is_none() {
+            items.push(self.expression()?);
+            if !self.at("]") {
+                self.accept(",").ok_or_else(|| self.expected("`,` or `]`"))?;
+            }
+        }
+        Ok(items)
     }
 
     fn call(&mut self, name: Name) -> Result<Call> {
@@ -290,6 +329,10 @@ impl Parser {
                     let call = self.call(Name { text, span })?;
                     depth = call.args.iter().map(|arg| arg.depth).max().unwrap_or(0);
                     ExprKind::Call(call)
+                } else if self.at("[") {
+                    let index = self.index()?;
+                    depth = index.depth;
+                    ExprKind::Item { list: Name { text, span }, index: Box::new(index) }
                 } else {
                     ExprKind::Variable(text)
                 }
@@ -303,6 +346,12 @@ impl Parser {
                 let call = self.call(Name { text: word.into(), span })?;
                 depth = call.args.iter().map(|arg| arg.depth).max().unwrap_or(0);
                 ExprKind::Call(call)
+            }
+            TokenKind::Symbol("[") => {
+                self.advance();
+                let items = self.items()?;
+                depth = items.iter().map(|item| item.depth).max().unwrap_or(0);
+                ExprKind::List(items)
             }
             TokenKind::Symbol("(") => {
                 self.advance();
@@ -338,6 +387,8 @@ mod tests {
             ExprKind::Text(value) => format!("{value:?}"),
             ExprKind::Bool(value) => value.to_string(),
             ExprKind::Variable(name) => name.clone(),
+            ExprKind::List(items) => format!("[{}]", items.iter().map(show).collect::<Vec<_>>().join(" ")),
+            ExprKind::Item { list, index } => format!("{}@{}", list.text, show(index)),
             ExprKind::Call(call) => {
                 format!("{}[{}]", call.name.text, call.args.iter().map(show).collect::<Vec<_>>().join(" "))
             }
@@ -370,6 +421,8 @@ mod tests {
         assert_eq!(expr("a*-3--b"), "(Subtract (Multiply a -3) (neg b))");
         assert_eq!(expr("-a * b"), "(Multiply (neg a) b)");
         assert_eq!(expr("f(a, g(), (b))"), "f[a g[] b]");
+        assert_eq!(expr("a[b + 1] * c[d[0]]"), "(Multiply a@(Add b 1) c@d@0)");
+        assert_eq!(expr("[a, -1, f(b),]"), "[a -1 f[b]]");
         assert_eq!(expr("!true || num(a) == 1"), "(Or (not true) (Equal num[a] 1))");
     }
 
@@ -386,6 +439,13 @@ mod tests {
         assert!(error("a + 1;").starts_with("expected `=` or `(`"));
         assert!(error(";").starts_with("expected a statement"));
         assert!(error("}").starts_with("expected a statement"));
+        assert!(parse("num[] a = []; a[1] = 2;").is_ok());
+        assert!(error("x = [,];").starts_with("expected a value"));
+        assert!(error("x = [1 2];").starts_with("expected `,` or `]`"));
+        assert!(error("x = a[];").starts_with("expected a value"));
+        assert!(error("a[1];").starts_with("expected `=`"));
+        assert!(error("fn f(num[] a) { }").contains("cannot take a list"));
+        assert!(error("fn f() -> num[] { }").contains("cannot return a list"));
     }
 
     #[test]
@@ -397,6 +457,8 @@ mod tests {
         let deep = 100_000;
         assert!(error(&format!("x = {}1;", "(".repeat(deep))).contains("nested too deeply"));
         assert!(error(&format!("x = {}1;", "!".repeat(deep))).contains("nested too deeply"));
+        assert!(error(&format!("x = {}1;", "[".repeat(deep))).contains("nested too deeply"));
+        assert!(error(&format!("x = {}1;", "a[".repeat(deep))).contains("nested too deeply"));
         assert!(error(&"if (a) {".repeat(deep)).contains("nested too deeply"));
         assert!(error(&"if (a) { } else ".repeat(deep)).contains("nested too deeply"));
         assert!(error(&format!("x = 1{};", "+1".repeat(deep))).contains("too long"));

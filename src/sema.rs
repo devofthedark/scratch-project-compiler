@@ -16,6 +16,17 @@ pub const STARTED_MESSAGE: &str = "on started";
 /// Functions that are part of the language, besides the conversions `num` and `str`, which are keywords.
 const BUILT_IN: [&str; 2] = ["join", "is_num"];
 
+/// Functions whose first argument is a list, and examples of the other arguments.
+const LIST_FUNCTIONS: [(&str, &[&str]); 7] = [
+    ("add", &["value"]),
+    ("clear", &[]),
+    ("contains", &["value"]),
+    ("index_of", &["value"]),
+    ("insert", &["0", "value"]),
+    ("length", &[]),
+    ("remove", &["0"]),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct VarId(pub usize);
 
@@ -40,7 +51,9 @@ pub enum Scope {
 #[derive(Debug)]
 pub struct Variable {
     pub name: String,
+    /// For a list, the type of its items.
     pub ty: Type,
+    pub is_list: bool,
     pub scope: Scope,
 }
 
@@ -50,11 +63,24 @@ pub struct Script {
     pub variables: Vec<Variable>,
     pub functions: Vec<Function>,
     /// What the top-level variables start from. Always written out.
-    pub initial: Vec<(VarId, Expr)>,
+    pub initial: Vec<(VarId, Initial)>,
     pub events: Vec<EventScript>,
     /// The messages that the script sends and receives, and where.
     pub sent: Vec<(String, Span)>,
     pub received: Vec<(String, Span)>,
+}
+
+#[derive(Debug)]
+pub enum Initial {
+    Value(Expr),
+    List(Vec<Expr>),
+}
+
+/// A variable that sprites can see if the stage's script declares it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shared {
+    pub ty: Type,
+    pub is_list: bool,
 }
 
 /// An `on` block.
@@ -78,8 +104,9 @@ pub enum Event {
 
 impl Script {
     /// The variables other targets can see if this is the stage's script.
-    pub fn top_level_variables(&self) -> BTreeMap<String, Type> {
-        self.variables.iter().filter(|v| v.scope == Scope::TopLevel).map(|v| (v.name.clone(), v.ty)).collect()
+    pub fn top_level_variables(&self) -> BTreeMap<String, Shared> {
+        let shared = self.variables.iter().filter(|v| v.scope == Scope::TopLevel);
+        shared.map(|v| (v.name.clone(), Shared { ty: v.ty, is_list: v.is_list })).collect()
     }
 }
 
@@ -152,6 +179,13 @@ pub struct Call {
 #[derive(Debug)]
 pub enum Stmt {
     Set(VarId, Expr),
+    /// Replaces everything in a list.
+    Fill(VarId, Vec<Expr>),
+    Add(VarId, Expr),
+    /// List, index, value.
+    Insert(VarId, Expr, Expr),
+    Replace(VarId, Expr, Expr),
+    Remove(VarId, Expr),
     Call(Call),
     Hook(Hook),
     Return(Option<Expr>),
@@ -173,10 +207,25 @@ pub enum Expr {
     Not(Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
     Join(Box<Expr>, Box<Expr>),
+    /// The first item of a list is number 0.
+    Item(VarId, Box<Expr>),
+    Length(VarId),
+    Contains(VarId, Box<Expr>, Search),
+    /// The index of the first equal item, or -1.
+    IndexOf(VarId, Box<Expr>, Search),
     /// Whether a text can be read as a number.
     IsNum(Box<Expr>),
     /// `==` between different types. Always false, but any calls in the two sides still run.
     Mismatch(Box<Expr>, Box<Expr>),
+}
+
+/// How to look for a value in a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Search {
+    /// Scratch's own way gives the right answer.
+    Scratch,
+    /// Scratch would take different texts for the same number, such as "07" and "7".
+    Exact,
 }
 
 /// Checks one script. `library` declares the functions it can use without declaring them. `stage` holds the variables
@@ -184,12 +233,17 @@ pub enum Expr {
 pub fn check(
     items: &[ast::Item],
     library: &[ast::Item],
-    stage: Option<&BTreeMap<String, Type>>,
+    stage: Option<&BTreeMap<String, Shared>>,
 ) -> Result<Script> {
     let variables: Vec<Variable> = stage
         .into_iter()
         .flatten()
-        .map(|(name, ty)| Variable { name: name.clone(), ty: *ty, scope: Scope::Stage })
+        .map(|(name, shared)| Variable {
+            name: name.clone(),
+            ty: shared.ty,
+            is_list: shared.is_list,
+            scope: Scope::Stage,
+        })
         .collect();
     let declared = items.iter().filter_map(|item| match item {
         ast::Item::Function(function) => Some(function.name.text.as_str()),
@@ -269,6 +323,8 @@ struct Current {
     is_binding: bool,
     calls_itself: bool,
     sprite_only: bool,
+    /// The first list it declares.
+    list: Option<ast::Name>,
 }
 
 /// What a call refers to.
@@ -315,6 +371,7 @@ impl Checker<'_> {
             is_binding: function.stdcall,
             calls_itself: false,
             sprite_only: false,
+            list: None,
         });
         self.calls.clear();
         self.pauses = false;
@@ -345,6 +402,16 @@ impl Checker<'_> {
                 );
             }
             let calls_itself = self.current.as_ref().is_some_and(|current| current.calls_itself);
+            if let Some(list) = self.current.as_ref().and_then(|current| current.list.as_ref())
+                && calls_itself
+            {
+                let message = format!(
+                    "`{}` calls itself, and every call would use the same `{}`; declare the list outside the \
+                     function",
+                    name.text, list.text
+                );
+                return fail(list.span, message);
+            }
             FunctionBody::Block { statements, calls_itself }
         };
         let sprite_only = self.current.take().is_some_and(|current| current.sprite_only);
@@ -354,14 +421,26 @@ impl Checker<'_> {
     }
 
     /// A statement outside every function and `on` block, which has to declare a variable.
-    fn top_level(&mut self, statement: &ast::Stmt) -> Result<(VarId, Expr)> {
+    fn top_level(&mut self, statement: &ast::Stmt) -> Result<(VarId, Initial)> {
         let ast::StmtKind::Declare { value, .. } = &statement.kind else {
             let message = "this has to go inside `on started { }` or another `on` block";
             return fail(statement.span, message);
         };
+        // These values are part of the project, and are there before anything runs.
+        let is_literal = |value: &Expr| matches!(value, Expr::Number(_) | Expr::Text(_) | Expr::Bool(_));
         match self.statement(statement)? {
-            // These values are part of the project, and are there before anything runs.
-            Stmt::Set(id, checked @ (Expr::Number(_) | Expr::Text(_) | Expr::Bool(_))) => Ok((id, checked)),
+            Stmt::Set(id, checked) if is_literal(&checked) => Ok((id, Initial::Value(checked))),
+            Stmt::Fill(id, items) => {
+                let ast::ExprKind::List(written) = &value.kind else { unreachable!("only a list fills one") };
+                match items.iter().position(|item| !is_literal(item)) {
+                    None => Ok((id, Initial::List(items))),
+                    Some(index) => fail(
+                        written[index].span,
+                        "the items of a list outside an `on` block have to be written out, such as 0 or \"\"; \
+                         add this one in `on started { }`",
+                    ),
+                }
+            }
             _ => fail(
                 value.span,
                 "a variable outside an `on` block has to start from a written-out value, such as 0 or \"\"; \
@@ -504,7 +583,7 @@ impl Checker<'_> {
     fn statement(&mut self, statement: &ast::Stmt) -> Result<Stmt> {
         use ast::StmtKind;
         Ok(match &statement.kind {
-            StmtKind::Declare { name, ty, value } => {
+            StmtKind::Declare { name, ty, is_list, value } => {
                 check_reserved(name, &["__", "id_"])?;
                 if self.find_param(&name.text).is_some() {
                     return fail(name.span, format!("variable `{}` already exists", name.text));
@@ -520,11 +599,23 @@ impl Checker<'_> {
                     return fail(name.span, message);
                 }
                 // Checked before the name exists, so that a variable cannot be used in its own declaration.
+                if let ast::ExprKind::List(items) = &value.kind {
+                    let (items, ty) = self.list(name, *ty, *is_list, items, value.span)?;
+                    if let Some(function) = &mut self.current {
+                        function.list.get_or_insert_with(|| name.clone());
+                    }
+                    return Ok(Stmt::Fill(self.declare(&name.text, ty, true, scope), items));
+                }
+                if *is_list {
+                    let message =
+                        "expected a list, such as `[]` or `[1, 2]`; to copy a list, add its items one by one";
+                    return fail(value.span, message);
+                }
                 let (value, ty) = match ty {
                     Some(ty) => (self.declared_value(name, *ty, value)?, *ty),
                     None => self.expr(value)?,
                 };
-                Stmt::Set(self.declare(&name.text, ty, scope), value)
+                Stmt::Set(self.declare(&name.text, ty, false, scope), value)
             }
             StmtKind::Assign { name, value } => {
                 if self.find_param(&name.text).is_some() {
@@ -533,8 +624,20 @@ impl Checker<'_> {
                 let Some(variable) = self.find_variable(&name.text) else {
                     return fail(name.span, self.missing_variable(&name.text));
                 };
+                if self.variables[variable.0].is_list {
+                    let message = format!(
+                        "`{0}` is a list; change one item with `{0}[0] = ...`, or use `clear({0})` and `add({0}, ...)`",
+                        name.text
+                    );
+                    return fail(name.span, message);
+                }
                 Stmt::Set(variable, self.expect(value, self.variables[variable.0].ty)?)
             }
+            StmtKind::AssignItem { list, index, value } => {
+                let (id, ty) = self.list_variable(list)?;
+                Stmt::Replace(id, self.list_index(list, index)?, self.expect(value, ty)?)
+            }
+            StmtKind::Call(call) if self.is_list_call(call) => self.list_command(call)?,
             StmtKind::Call(call) if self.built_in(call)?.is_some() => {
                 return fail(call.name.span, format!("the value of `{}` is not used", call.name.text));
             }
@@ -580,6 +683,135 @@ impl Checker<'_> {
         }
     }
 
+    /// The items of a new list, and their type.
+    fn list(
+        &mut self,
+        name: &ast::Name,
+        ty: Option<Type>,
+        is_list: bool,
+        items: &[ast::Expr],
+        span: Span,
+    ) -> Result<(Vec<Expr>, Type)> {
+        if let Some(ty) = ty.filter(|_| !is_list) {
+            return fail(
+                span,
+                format!("expected {ty}, found a list; write `{ty}[] {}` to store it", name.text),
+            );
+        }
+        let mut checked = Vec::new();
+        let mut ty = ty;
+        for item in items {
+            let (value, found) = self.expr(item)?;
+            let expected = *ty.get_or_insert(found);
+            if found != expected && matches!(value, Expr::Number(_) | Expr::Text(_) | Expr::Bool(_)) {
+                return fail(
+                    item.span,
+                    format!("expected {expected}, found {found}; all items need the same type"),
+                );
+            }
+            checked.push(Self::has_type(item, (value, found), expected)?);
+        }
+        match ty {
+            Some(ty) => Ok((checked, ty)),
+            None => fail(
+                span,
+                format!(
+                    "write down what an empty list is for, as in `num[] {0} = [];` or `str[] {0} = [];`",
+                    name.text
+                ),
+            ),
+        }
+    }
+
+    /// The list with this name, and the type of its items.
+    fn list_variable(&self, name: &ast::Name) -> Result<(VarId, Type)> {
+        let param = self.find_param(&name.text).map(|(_, ty)| ty);
+        let variable = self.find_variable(&name.text);
+        let ty = match (param, variable) {
+            (Some(ty), _) => ty,
+            (None, Some(id)) if self.variables[id.0].is_list => return Ok((id, self.variables[id.0].ty)),
+            (None, Some(id)) => self.variables[id.0].ty,
+            (None, None) => return fail(name.span, self.missing_variable(&name.text)),
+        };
+        let hint = if ty == Type::Str { "; use `letter_of(1, ...)` to get a letter of a text" } else { "" };
+        fail(name.span, format!("`{}` is not a list{hint}", name.text))
+    }
+
+    fn list_index(&mut self, list: &ast::Name, index: &ast::Expr) -> Result<Expr> {
+        let checked = self.expect(index, Type::Num)?;
+        if matches!(checked, Expr::Number(number) if number < 0.0) {
+            let message =
+                format!("the first item is number 0, and the last one is `{0}[length({0}) - 1]`", list.text);
+            return fail(index.span, message);
+        }
+        Ok(checked)
+    }
+
+    /// Whether this is one of the functions for lists. They only count as that if they are given one, so scripts can
+    /// have their own functions with these names.
+    fn is_list_call(&self, call: &ast::Call) -> bool {
+        let is_list = |arg: &ast::Expr| match &arg.kind {
+            ast::ExprKind::Variable(name) if self.find_param(name).is_none() => {
+                self.find_variable(name).is_some_and(|id| self.variables[id.0].is_list)
+            }
+            _ => false,
+        };
+        LIST_FUNCTIONS.iter().any(|(name, _)| *name == call.name.text)
+            && call.args.first().is_some_and(is_list)
+    }
+
+    /// The list that a call is about, the type of its items, and the other arguments.
+    fn list_call<'c>(&self, call: &'c ast::Call) -> Result<(ast::Name, VarId, Type, &'c [ast::Expr])> {
+        let (list, args) = call.args.split_first().expect("`is_list_call` found a list");
+        let ast::ExprKind::Variable(text) = &list.kind else { unreachable!("`is_list_call` found a list") };
+        let list = ast::Name { text: text.clone(), span: list.span };
+        let (id, ty) = self.list_variable(&list)?;
+        let (_, params) = LIST_FUNCTIONS.iter().find(|(name, _)| *name == call.name.text).expect("checked");
+        if args.len() != params.len() {
+            let params: String = params.iter().map(|param| format!(", {param}")).collect();
+            let message = format!("write this as `{}({}{params})`", call.name.text, list.text);
+            return fail(call.name.span, message);
+        }
+        Ok((list, id, ty, args))
+    }
+
+    /// A call that changes a list.
+    fn list_command(&mut self, call: &ast::Call) -> Result<Stmt> {
+        let (list, id, ty, args) = self.list_call(call)?;
+        Ok(match (call.name.text.as_str(), args) {
+            ("add", [value]) => Stmt::Add(id, self.expect(value, ty)?),
+            ("insert", [index, value]) => {
+                Stmt::Insert(id, self.list_index(&list, index)?, self.expect(value, ty)?)
+            }
+            ("remove", [index]) => Stmt::Remove(id, self.list_index(&list, index)?),
+            ("clear", []) => Stmt::Fill(id, Vec::new()),
+            _ => return fail(call.name.span, format!("the value of `{}` is not used", call.name.text)),
+        })
+    }
+
+    /// A call that finds something out about a list.
+    fn list_value(&mut self, call: &ast::Call) -> Result<(Expr, Type)> {
+        let (_, id, ty, args) = self.list_call(call)?;
+        Ok(match (call.name.text.as_str(), args) {
+            ("length", []) => (Expr::Length(id), Type::Num),
+            (name @ ("contains" | "index_of"), [value]) => {
+                let value = self.expect(value, ty)?;
+                let search = if ty == Type::Str && may_be_number(&value) {
+                    // This takes a loop.
+                    self.pauses = true;
+                    Search::Exact
+                } else {
+                    Search::Scratch
+                };
+                match name {
+                    "contains" => (Expr::Contains(id, Box::new(value), search), Type::Bool),
+                    _ => (Expr::IndexOf(id, Box::new(value), search), Type::Num),
+                }
+            }
+            _ => return fail(call.name.span, format!("`{}` does not return a value", call.name.text)),
+        })
+    }
+
     /// The value of a variable whose type is written out.
     fn declared_value(&mut self, name: &ast::Name, ty: Type, value: &ast::Expr) -> Result<Expr> {
         use ast::ExprKind::{Bool, Number, Text};
@@ -618,11 +850,27 @@ impl Checker<'_> {
                 if let Some((index, ty)) = self.find_param(name) {
                     (Expr::Param(index), ty)
                 } else if let Some(variable) = self.find_variable(name) {
+                    if self.variables[variable.0].is_list {
+                        let message = format!(
+                            "`{name}` is a list, which cannot be used as a value; use one of its items, as in `{name}[0]`"
+                        );
+                        return fail(expr.span, message);
+                    }
                     (Expr::Variable(variable), self.variables[variable.0].ty)
                 } else {
                     return fail(expr.span, self.missing_variable(name));
                 }
             }
+            ExprKind::List(_) => {
+                let message =
+                    "a list can only be written where it gets its name, as in `let scores = [1, 2];`";
+                return fail(expr.span, message);
+            }
+            ExprKind::Item { list, index } => {
+                let (id, ty) = self.list_variable(list)?;
+                (Expr::Item(id, Box::new(self.list_index(list, index)?)), ty)
+            }
+            ExprKind::Call(call) if self.is_list_call(call) => self.list_value(call)?,
             ExprKind::Call(call) => {
                 if let Some(value) = self.built_in(call)? {
                     return Ok(value);
@@ -775,6 +1023,11 @@ impl Checker<'_> {
                 message += self.argument_hint(&name.text, &types);
             } else if self.declared.contains(name.text.as_str()) {
                 message = format!("`{0}` is declared further down; move `fn {0}` above this line", name.text);
+            } else if let Some((_, params)) =
+                LIST_FUNCTIONS.iter().find(|(list_function, _)| *list_function == name.text)
+            {
+                let params: String = params.iter().map(|param| format!(", {param}")).collect();
+                message = format!("`{0}` needs a list first, as in `{0}(my_list{params})`", name.text);
             }
             return fail(name.span, message);
         };
@@ -925,16 +1178,17 @@ impl Checker<'_> {
     }
 
     /// Makes a variable visible until the end of the current block.
-    fn declare(&mut self, name: &str, ty: Type, scope: Scope) -> VarId {
+    fn declare(&mut self, name: &str, ty: Type, is_list: bool, scope: Scope) -> VarId {
         // One from a block that has ended is not needed any more, unless other scripts can see it.
         let ended = self.variables.iter().enumerate().position(|(index, variable)| {
             !matches!(scope, Scope::Stage | Scope::TopLevel)
-                && (variable.name.as_str(), variable.ty, variable.scope) == (name, ty, scope)
+                && (variable.name.as_str(), variable.ty, variable.is_list, variable.scope)
+                    == (name, ty, is_list, scope)
                 && !self.visible.contains(&VarId(index))
         });
         let id = VarId(ended.unwrap_or(self.variables.len()));
         if ended.is_none() {
-            self.variables.push(Variable { name: name.into(), ty, scope });
+            self.variables.push(Variable { name: name.into(), ty, is_list, scope });
         }
         self.visible.push(id);
         id
