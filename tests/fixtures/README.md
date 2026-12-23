@@ -1,0 +1,8 @@
+# Fixtures
+
+- `baseline/`: programs the original C++ compiler handled correctly. Each `.blocks` file was generated from its output.
+- `fixed/`: programs it got wrong or crashed on. The `.blocks` files were written by hand.
+- `errors/`: programs that must be rejected. Each `.error` file holds `line:column: message`.
+
+A `.blocks` file is the project's block graph written as text, so block IDs do not matter but connections do.
+`$name` is a variable or list, `@name` is a function argument, and brackets are nested reporter blocks.

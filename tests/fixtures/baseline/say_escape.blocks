@@ -1,0 +1,2 @@
+event_whenflagclicked
+  looks_say MESSAGE="a\"b\\ \né é"

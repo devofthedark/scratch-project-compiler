@@ -1,0 +1,8 @@
+define "f" ()
+  data_setvariableto VALUE=1 VARIABLE=f.t
+define "g" ()
+  data_setvariableto VALUE=2 VARIABLE=g.t
+event_whenflagclicked
+  data_setvariableto VALUE=3 VARIABLE=t
+  procedures_call "f"
+  procedures_call "g"

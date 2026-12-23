@@ -1,0 +1,3 @@
+event_whenflagclicked
+  data_setvariableto VALUE=9 VARIABLE=a
+  data_setvariableto VALUE=(operator_subtract NUM1=(operator_subtract NUM1=$a NUM2=3) NUM2=2) VARIABLE=b

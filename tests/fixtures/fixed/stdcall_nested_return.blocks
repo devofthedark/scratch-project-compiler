@@ -1,0 +1,2 @@
+event_whenflagclicked
+  data_setvariableto VALUE=(operator_round NUM=(operator_add NUM1=(operator_round NUM=1.5) NUM2=0.25)) VARIABLE=a

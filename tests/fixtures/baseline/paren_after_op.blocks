@@ -1,0 +1,2 @@
+event_whenflagclicked
+  data_setvariableto VALUE=(operator_multiply NUM1=2 NUM2=(operator_add NUM1=3 NUM2=4)) VARIABLE=a

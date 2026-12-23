@@ -1,0 +1,3 @@
+event_whenflagclicked
+  motion_movesteps STEPS=1
+  motion_movesteps STEPS=2

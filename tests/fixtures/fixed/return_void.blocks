@@ -1,0 +1,7 @@
+define "f %s" (a)
+  control_if CONDITION=(operator_gt OPERAND1=@a OPERAND2=1)
+    control_stop STOP_OPTION="this script"
+  data_setvariableto VALUE=@a VARIABLE=g
+event_whenflagclicked
+  data_setvariableto VALUE=0 VARIABLE=g
+  procedures_call "f %s" arg_0=1

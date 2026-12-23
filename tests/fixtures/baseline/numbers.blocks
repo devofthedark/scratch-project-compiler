@@ -1,0 +1,6 @@
+event_whenflagclicked
+  data_setvariableto VALUE=0.1 VARIABLE=a
+  data_setvariableto VALUE=100000000000000000000 VARIABLE=b
+  data_setvariableto VALUE=1 VARIABLE=c
+  data_setvariableto VALUE=-0.5 VARIABLE=d
+  data_setvariableto VALUE=1.1 VARIABLE=e

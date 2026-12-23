@@ -1,0 +1,48 @@
+event_whenflagclicked
+  motion_movesteps STEPS=2
+  motion_turnright DEGREES=3
+  motion_turnleft DEGREES=4
+  motion_goto TO=(motion_goto_menu TO="_random_")
+  motion_gotoxy X=6 Y=7
+  motion_glideto SECS=8 TO=(motion_glideto_menu TO="_random_")
+  motion_glidesecstoxy SECS=10 X=8 Y=9
+  motion_pointindirection DIRECTION=9
+  motion_changexby DX=10
+  motion_changeyby DY=11
+  motion_setx X=12
+  motion_sety Y=13
+  motion_ifonedgebounce
+  motion_setrotationstyle STYLE="left-right"
+  data_setvariableto VALUE=(motion_xposition) VARIABLE=r14
+  data_setvariableto VALUE=(motion_yposition) VARIABLE=r15
+  data_setvariableto VALUE=(motion_direction) VARIABLE=r16
+  looks_nextcostume
+  looks_nextbackdrop
+  looks_changesizeby CHANGE=21
+  looks_setsizeto SIZE=22
+  looks_changeeffectby CHANGE=24 EFFECT="COLOR"
+  looks_seteffectto EFFECT="COLOR" VALUE=25
+  looks_show
+  looks_hide
+  data_setvariableto VALUE=(looks_size) VARIABLE=r25
+  sound_stopallsounds
+  sound_changeeffectby EFFECT="PITCH" VALUE=30
+  sound_seteffectto EFFECT="PITCH" VALUE=31
+  sound_cleareffects
+  sound_changevolumeby VOLUME=32
+  sound_setvolumeto VOLUME=33
+  data_setvariableto VALUE=(sound_volume) VARIABLE=r32
+  control_wait DURATION=35
+  sensing_askandwait QUESTION=36
+  sensing_setdragmode DRAG_MODE="draggable"
+  data_setvariableto VALUE=(sensing_mousex) VARIABLE=r36
+  data_setvariableto VALUE=(sensing_mousey) VARIABLE=r37
+  data_setvariableto VALUE=(sensing_loudness) VARIABLE=r38
+  data_setvariableto VALUE=(sensing_timer) VARIABLE=r39
+  sensing_resettimer
+  data_setvariableto VALUE=(sensing_current CURRENTMENU="YEAR") VARIABLE=r41
+  data_setvariableto VALUE=(sensing_dayssince2000) VARIABLE=r42
+  data_setvariableto VALUE=(sensing_username) VARIABLE=r43
+  data_setvariableto VALUE=(operator_random FROM=46 TO=47) VARIABLE=r44
+  data_setvariableto VALUE=(operator_round NUM=47) VARIABLE=r45
+  data_setvariableto VALUE=(operator_mathop NUM=49 OPERATOR="abs") VARIABLE=r46

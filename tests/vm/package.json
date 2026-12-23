@@ -1,0 +1,7 @@
+{
+  "name": "spc-vm-tests",
+  "private": true,
+  "description": "Runs compiled projects in Scratch's own VM. Development only.",
+  "scripts": { "test": "node run.js" },
+  "devDependencies": { "scratch-vm": "5.0.300" }
+}

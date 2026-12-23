@@ -1,0 +1,3 @@
+fn add(num a, num b) -> num { return a + b; }
+num a = 0;
+while (add(a, 1) < 10) { a = a + 1; }

@@ -1,0 +1,4 @@
+event_whenflagclicked
+  data_setvariableto VALUE=0 VARIABLE=a
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$a OPERAND2=10))
+    data_setvariableto VALUE=(operator_add NUM1=$a NUM2=1) VARIABLE=a

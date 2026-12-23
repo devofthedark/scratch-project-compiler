@@ -1,0 +1,3 @@
+event_whenflagclicked
+  data_setvariableto VALUE=1 VARIABLE=a
+  control_if CONDITION=(operator_equals OPERAND1=$a OPERAND2=1)

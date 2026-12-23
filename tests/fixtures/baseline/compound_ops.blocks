@@ -1,0 +1,8 @@
+event_whenflagclicked
+  data_setvariableto VALUE=1 VARIABLE=a
+  control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$a OPERAND2=2))
+    data_setvariableto VALUE=1 VARIABLE=a
+  control_if CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$a OPERAND2=2))
+    data_setvariableto VALUE=1 VARIABLE=a
+  control_if CONDITION=(operator_not OPERAND=(operator_gt OPERAND1=$a OPERAND2=2))
+    data_setvariableto VALUE=1 VARIABLE=a

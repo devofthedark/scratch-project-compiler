@@ -1,0 +1,18 @@
+define "fib %s" (n)
+  control_if CONDITION=(operator_lt OPERAND1=@n OPERAND2=2)
+    data_setvariableto VALUE=@n VARIABLE=__scratch_compiler_function_return_value_.
+    control_stop STOP_OPTION="this script"
+  procedures_call "fib %s" arg_0=(operator_subtract NUM1=@n NUM2=1)
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_._fib
+  data_addtolist ITEM=$__scratch_compiler_tmp_var_0_._fib LIST=__scratch_compiler_stack_.
+  procedures_call "fib %s" arg_0=(operator_subtract NUM1=@n NUM2=2)
+  data_setvariableto VALUE=(data_itemoflist INDEX=last LIST=__scratch_compiler_stack_.) VARIABLE=__scratch_compiler_tmp_var_0_._fib
+  data_deleteoflist INDEX=last LIST=__scratch_compiler_stack_.
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_1_._fib
+  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_tmp_var_0_._fib NUM2=$__scratch_compiler_tmp_var_1_._fib) VARIABLE=__scratch_compiler_function_return_value_.
+  control_stop STOP_OPTION="this script"
+event_whenflagclicked
+  data_deletealloflist LIST=__scratch_compiler_stack_.
+  procedures_call "fib %s" arg_0=10
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+  data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_. VARIABLE=a

@@ -1,0 +1,7 @@
+define "f %s %s" (p, s)
+  control_if CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=@p OPERAND2=$g))
+    data_setvariableto VALUE=@p VARIABLE=g
+  data_setvariableto VALUE=(operator_add NUM1=$g NUM2=@p) VARIABLE=g
+event_whenflagclicked
+  data_setvariableto VALUE=3 VARIABLE=g
+  procedures_call "f %s %s" arg_0=4 arg_1="x"

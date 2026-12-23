@@ -1,0 +1,5 @@
+define "count %s" (n)
+  control_if CONDITION=(operator_gt OPERAND1=@n OPERAND2=0)
+    procedures_call "count %s" arg_0=(operator_subtract NUM1=@n NUM2=1)
+event_whenflagclicked
+  procedures_call "count %s" arg_0=3

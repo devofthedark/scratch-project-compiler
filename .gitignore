@@ -1,22 +1,18 @@
-#Ignore VS Code config
+# Rust
+/target/
+
+# Compiled Scratch projects
+*.sb3
+
+# Scratch VM test dependencies
+node_modules/
+
+# Editors and OS files
 .vscode/
-
-#Other CMake things
-build/
-*.ninja
-.ninja_*
-*.cmake
-CMakeCache.txt
-compile_commands.json
-_deps/
-CMakeFiles/
-
-#built binary
-scratchc
-spc
-
-#clangd cache
 .cache/
+.DS_Store
 
-#specific version header
-src/version.h
+# Original C++ compiler
+/cpp/build/
+/cpp/compile_commands.json
+/cpp/src/version.h

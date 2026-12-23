@@ -1,0 +1,9 @@
+define "f %s" (a)
+  data_setvariableto VALUE=1 VARIABLE=x
+define "f(str) %s" (a)
+  data_setvariableto VALUE=2 VARIABLE=y
+event_whenflagclicked
+  data_setvariableto VALUE=0 VARIABLE=x
+  data_setvariableto VALUE=0 VARIABLE=y
+  procedures_call "f %s" arg_0=1
+  procedures_call "f(str) %s" arg_0="s"

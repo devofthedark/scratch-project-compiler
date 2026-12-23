@@ -1,0 +1,12 @@
+define "pick %s" (a)
+  control_if CONDITION=(operator_gt OPERAND1=@a OPERAND2=1)
+    data_setvariableto VALUE=@a VARIABLE=__scratch_compiler_function_return_value_.
+    control_stop STOP_OPTION="this script"
+  data_setvariableto VALUE=(operator_subtract NUM1=0 NUM2=@a) VARIABLE=__scratch_compiler_function_return_value_.
+  control_stop STOP_OPTION="this script"
+event_whenflagclicked
+  procedures_call "pick %s" arg_0=1
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+  procedures_call "pick %s" arg_0=2
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_1_.
+  data_setvariableto VALUE=(operator_multiply NUM1=$__scratch_compiler_tmp_var_0_. NUM2=$__scratch_compiler_tmp_var_1_.) VARIABLE=x

@@ -1,0 +1,2 @@
+event_whenflagclicked
+  data_setvariableto VALUE=(operator_random FROM=2 TO=1) VARIABLE=x
