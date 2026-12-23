@@ -116,9 +116,17 @@ pub enum SlotKind {
 }
 
 #[derive(Debug)]
+pub struct Call {
+    pub function: FunctionId,
+    pub args: Vec<Expr>,
+    /// The name at the call.
+    pub span: Span,
+}
+
+#[derive(Debug)]
 pub enum Stmt {
     Set(VarId, Expr),
-    Call(FunctionId, Vec<Expr>),
+    Call(Call),
     Hook(Hook),
     Return(Option<Expr>),
     If(Expr, Vec<Stmt>),
@@ -131,7 +139,7 @@ pub enum Expr {
     Text(String),
     Variable(VarId),
     Param(usize),
-    Call(FunctionId, Vec<Expr>),
+    Call(Call),
     Hook(Hook),
     Negate(Box<Expr>),
     Not(Box<Expr>),
@@ -141,7 +149,12 @@ pub enum Expr {
 /// Checks one script. `stage` holds the variables shared by the stage; it is empty for the stage itself.
 pub fn check(items: &[ast::Item], stage: &BTreeSet<String>) -> Result<Script> {
     let variables = stage.iter().map(|name| Variable { name: name.clone(), scope: Scope::Stage }).collect();
-    let mut checker = Checker { variables, functions: Vec::new(), current: None };
+    let declared = items.iter().filter_map(|item| match item {
+        ast::Item::Function(function) => Some(function.name.text.as_str()),
+        ast::Item::Statement(_) => None,
+    });
+    let mut checker =
+        Checker { variables, functions: Vec::new(), current: None, declared: declared.collect() };
     let mut main = Vec::new();
     for item in items {
         match item {
@@ -152,10 +165,12 @@ pub fn check(items: &[ast::Item], stage: &BTreeSet<String>) -> Result<Script> {
     Ok(Script { variables: checker.variables, functions: checker.functions, main })
 }
 
-struct Checker {
+struct Checker<'a> {
     variables: Vec<Variable>,
     functions: Vec<Function>,
     current: Option<Current>,
+    /// Every function name in the script, including the ones that have not been checked yet.
+    declared: BTreeSet<&'a str>,
 }
 
 /// The function being checked.
@@ -174,12 +189,16 @@ enum Callee {
     Hook(Hook),
 }
 
-impl Checker {
+impl Checker<'_> {
     fn function(&mut self, function: &ast::Function) -> Result<()> {
         let name = &function.name;
         check_reserved(name, &["__"])?;
         let mut params: Vec<(String, Type)> = Vec::new();
         for param in &function.params {
+            // Scratch keeps arguments in a JavaScript object, which treats this name specially.
+            if param.name.text == "__proto__" {
+                return fail(param.name.span, "a parameter cannot be called `__proto__`");
+            }
             if params.iter().any(|(other, _)| *other == param.name.text) {
                 return fail(param.name.span, format!("parameter `{}` already exists", param.name.text));
             }
@@ -252,7 +271,8 @@ impl Checker {
         fail(
             function.name.span,
             format!(
-                "`{}` is a [stdcall] function, so its body must be a single `{statement}(...);`",
+                "`{}` is a [stdcall] function, so its body must be a single `{statement}(...);` (remove \
+                 `[stdcall]` to make it a normal function)",
                 function.name.text
             ),
         )
@@ -267,8 +287,15 @@ impl Checker {
         Ok(match &statement.kind {
             StmtKind::Declare { name, value } => {
                 check_reserved(name, &["__", "id_"])?;
-                if self.find_param(&name.text).is_some() || self.find_variable(&name.text).is_some() {
+                if self.find_param(&name.text).is_some() {
                     return fail(name.span, format!("variable `{}` already exists", name.text));
+                }
+                if let Some(VarId(other)) = self.find_variable(&name.text) {
+                    let mut message = format!("variable `{}` already exists", name.text);
+                    if self.variables[other].scope == Scope::Stage {
+                        message += ": the stage's script declares it, and shares it with every sprite";
+                    }
+                    return fail(name.span, message);
                 }
                 // Checked before the name exists, so that a variable cannot be used in its own declaration.
                 let value = self.expect(value, Type::Num)?;
@@ -294,7 +321,7 @@ impl Checker {
                             format!("the value of `{}` is not used", call.name.text),
                         );
                     }
-                    Stmt::Call(id, args)
+                    Stmt::Call(Call { function: id, args, span: call.name.span })
                 }
                 (Callee::Hook(_), _) if call.name.text == HOOK_RETURN => {
                     return fail(call.name.span, format!("the value of `{HOOK_RETURN}` is not used"));
@@ -357,7 +384,7 @@ impl Checker {
                     return fail(expr.span, format!("`{}` does not return a value", call.name.text));
                 }
                 let value = match callee {
-                    Callee::Function(id) => Expr::Call(id, args),
+                    Callee::Function(id) => Expr::Call(Call { function: id, args, span: call.name.span }),
                     Callee::Hook(hook) => Expr::Hook(hook),
                 };
                 (value, Type::Num)
@@ -403,6 +430,8 @@ impl Checker {
                 .collect();
             if !similar.is_empty() {
                 message += &format!("; there is {}", similar.join(" and "));
+            } else if self.declared.contains(name.text.as_str()) {
+                message = format!("`{0}` is declared further down; move `fn {0}` above this line", name.text);
             }
             return fail(name.span, message);
         };

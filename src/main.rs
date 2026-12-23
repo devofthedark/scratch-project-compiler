@@ -3,7 +3,8 @@ use std::process::ExitCode;
 use clap::Parser;
 
 fn main() -> ExitCode {
-    match spc::cli::run(spc::cli::Cli::parse()) {
+    let cli = spc::cli::Cli::parse();
+    match spc::with_large_stack(|| spc::cli::run(cli)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("error: {message}");

@@ -8,7 +8,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 fn spc(dir: &Path, args: &[&str]) -> Output {
@@ -60,7 +60,9 @@ fn unsafe_sprite_names_are_refused() {
     for name in ["", ".", "..", "../x", "a/b", "a\\b", "/tmp/x", " a", "costumes", "Sounds", "config.json"] {
         fails(dir.path(), &["sprite", "new", name], "invalid sprite name");
     }
-    fails(dir.path(), &["sprite", "new", "_mouse_"], "reserves");
+    for name in ["_mouse_", "_stage_"] {
+        fails(dir.path(), &["sprite", "new", name], "reserves");
+    }
     assert_eq!(fs::read(dir.path().join("config.json")).unwrap(), before);
 }
 
@@ -137,7 +139,7 @@ fn a_new_project_with_sprites_compiles() {
         common::references(&target["blocks"], &mut used);
         let own = variables(target);
         assert!(used.iter().all(|v| own.contains(v) || stage.contains(v)), "{used:?}");
-        assert!(target["isStage"] == true || used.contains(&("g".into(), "g".into())));
+        assert!(target["isStage"] == true || used.contains(&(".:g".into(), "g".into())));
         let stage_names: BTreeSet<_> = stage.iter().map(|(_, name)| name).collect();
         assert!(target["isStage"] == true || own.iter().all(|(_, name)| !stage_names.contains(name)));
     }
@@ -191,7 +193,7 @@ fn a_failed_build_keeps_the_last_output() {
     fs::write(path.join("cat/script.spc"), "num a = 1;\nnum b = \"x\";\n").unwrap();
     fails_to_build("error: cat/script.spc:2:9: expected num, found str");
     fs::write(path.join("cat/script.spc"), [b'"', 0xff, b'"']).unwrap();
-    fails_to_build("cannot read cat/script.spc");
+    fails_to_build("error: cat/script.spc:1:2: this character cannot be read; save the file as UTF-8");
     fs::write(path.join("cat/script.spc"), "").unwrap();
 
     let config = fs::read_to_string(path.join("cat/config.json")).unwrap();
@@ -225,6 +227,127 @@ fn unusual_sprite_lists() {
     fails(path, &[], "not a sprite folder");
     list("\"missing\"");
     fails(path, &[], "cannot read");
+    ok(path, &["sprite", "delete", "missing"]);
+    ok(path, &["sprite", "new", "cat"]);
+    list("\"cat\", \"cat\"");
+    fails(path, &[], "more than once");
+}
+
+#[test]
+fn sprite_settings_reach_the_output() {
+    let dir = project();
+    let path = dir.path();
+    ok(path, &["sprite", "new", "cat"]);
+    // With a byte order mark, as some editors write it.
+    let config = "\u{feff}{\"default_costume\": \"costume1\", \"starting_x\": 1.5, \"starting_y\": -2, \
+        \"starting_rotation\": 45, \"layer\": 3.0, \"volume\": 40, \"size\": 60, \"visible\": false, \
+        \"draggable\": true, \"rotation_style\": \"don't rotate\"}";
+    fs::write(path.join("cat/config.json"), config).unwrap();
+    ok(path, &[]);
+    let (json, _) = read_sb3(path);
+    let expected = json!({
+        "name": "cat", "isStage": false, "x": 1.5, "y": -2.0, "direction": 45.0, "layerOrder": 3, "volume": 40.0,
+        "size": 60.0, "visible": false, "draggable": true, "rotationStyle": "don't rotate", "currentCostume": 0,
+    });
+    for (key, value) in expected.as_object().unwrap() {
+        assert_eq!(json["targets"][1][key], *value, "{key}");
+    }
+    assert_eq!(json["meta"]["semver"], "3.0.0");
+    assert_eq!(json["targets"][0]["volume"], 100);
+    assert_eq!(json["targets"][0]["layerOrder"], 0);
+    fs::write(path.join("cat/config.json"), config.replace("3.0", "3.5")).unwrap();
+    fails(path, &[], "whole number");
+}
+
+#[test]
+fn only_needed_variables_are_created() {
+    let dir = project();
+    let path = dir.path();
+    fs::write(path.join("script.spc"), "num a = 1;\nfn f() { a = 2; }\nf();\n").unwrap();
+    ok(path, &[]);
+    let stage = &read_sb3(path).0["targets"][0];
+    assert_eq!(stage["variables"], json!({ ".:a": ["a", 0] }));
+    assert_eq!(stage["lists"], json!({}));
+}
+
+#[test]
+fn new_does_not_take_over_an_existing_output() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("project.sb3"), "mine").unwrap();
+    fails(dir.path(), &["new"], "already contains project.sb3");
+}
+
+#[test]
+fn deleting_another_spelling_of_a_sprite_keeps_its_files() {
+    let dir = project();
+    let path = dir.path();
+    ok(path, &["sprite", "new", "cat"]);
+    if !path.join("CAT").exists() {
+        return; // This file system tells them apart.
+    }
+    let config = fs::read_to_string(path.join("config.json")).unwrap();
+    fs::write(path.join("config.json"), config.replace("\"cat\"", "\"cat\", \"Cat\"")).unwrap();
+    ok(path, &["sprite", "delete", "Cat"]);
+    assert!(path.join("cat/script.spc").is_file());
+    assert_eq!(fs::read_to_string(path.join("config.json")).unwrap(), config);
+}
+
+#[test]
+fn costumes_with_another_spelling() {
+    let dir = project();
+    let path = dir.path();
+    fs::rename(path.join("costumes/backdrop1.svg"), path.join("costumes/backdrop1.SVG")).unwrap();
+    ok(path, &[]);
+    assert_eq!(read_sb3(path).0["targets"][0]["costumes"].as_array().unwrap().len(), 1);
+    let config = fs::read_to_string(path.join("config.json")).unwrap();
+    let default = "\"default_costume\": \"backdrop1\"";
+    fs::write(path.join("config.json"), config.replace(default, "\"default_costume\": \"\"")).unwrap();
+    fails(path, &[], "default_costume is not set; choose one of: \"backdrop1\"");
+    fs::write(path.join("config.json"), config.replace("\"backdrop1\": {", "\"gone\": {")).unwrap();
+    fails(path, &[], "lists costume \"gone\"");
+}
+
+#[cfg(unix)]
+#[test]
+fn writing_follows_links_and_keeps_permissions() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let outer = TempDir::new().unwrap();
+    ok(outer.path(), &["new", "p"]);
+    let path = outer.path().join("p");
+    fs::rename(path.join("config.json"), outer.path().join("shared.json")).unwrap();
+    fs::set_permissions(outer.path().join("shared.json"), fs::Permissions::from_mode(0o600)).unwrap();
+    symlink("../shared.json", path.join("config.json")).unwrap();
+    symlink("../out.sb3", path.join("project.sb3")).unwrap();
+    ok(&path, &[]);
+    ok(&path, &["sprite", "new", "cat"]);
+    assert!(fs::read(outer.path().join("out.sb3")).unwrap().starts_with(b"PK"));
+    assert!(path.join("project.sb3").is_symlink() && path.join("config.json").is_symlink());
+    let shared = outer.path().join("shared.json");
+    assert!(fs::read_to_string(&shared).unwrap().contains("\"cat\""));
+    assert_eq!(shared.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+
+    // A new file takes the old one's place, so there is never a half-written one.
+    fs::hard_link(outer.path().join("out.sb3"), outer.path().join("old.sb3")).unwrap();
+    let before = fs::read(outer.path().join("old.sb3")).unwrap();
+    ok(&path, &[]);
+    assert_eq!(fs::read(outer.path().join("old.sb3")).unwrap(), before);
+    assert_ne!(fs::read(outer.path().join("out.sb3")).unwrap(), before);
+
+    // A config that cannot be written: nothing is left half done.
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o400)).unwrap();
+    fails(&path, &["sprite", "new", "dog"], "cannot write");
+    assert!(!path.join("dog").exists());
+    fails(&path, &["sprite", "delete", "cat"], "cannot write");
+    assert!(path.join("cat/script.spc").is_file());
+}
+
+#[test]
+fn a_closed_output_is_not_an_error() {
+    let dir = project();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spc"));
+    assert!(command.current_dir(dir.path()).stdout(writer).status().unwrap().success());
 }
 
 #[test]

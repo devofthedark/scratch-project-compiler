@@ -19,5 +19,17 @@ pub fn compile_script(
 ) -> diagnostics::Result<(lower::Program, std::collections::BTreeSet<String>)> {
     let items = syntax::parser::parse(source)?;
     let script = sema::check(&items, &stage.shared)?;
-    Ok((lower::lower(&script, name, stage), script.top_level_names()))
+    Ok((lower::lower(&script, name, stage)?, script.top_level_names()))
+}
+
+/// Runs `work` with enough stack for the deepest program the parser accepts.
+pub fn with_large_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    const STACK: usize = 256 << 20;
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, work);
+        match thread.expect("the system can start a thread").join() {
+            Ok(result) => result,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
 }

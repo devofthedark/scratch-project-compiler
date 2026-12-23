@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Cursor, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use md5::{Digest, Md5};
 use serde_json::{Map, Value as Json, json};
@@ -17,6 +17,7 @@ use crate::project::scaffold::write_atomic;
 use crate::project::{
     CONFIG_FILE, COSTUMES_DIR, OUTPUT_FILE, SCRIPT_FILE, is_own_folder, is_reserved_name, require_project,
 };
+use crate::syntax::lexer::decode;
 
 const ROTATION_STYLES: [&str; 3] = ["all around", "left-right", "don't rotate"];
 
@@ -70,8 +71,8 @@ fn compile(
     shown_path: &str,
     stage: &Stage,
 ) -> Result<(Program, BTreeSet<String>), String> {
-    let source =
-        fs::read_to_string(folder.join(SCRIPT_FILE)).map_err(|e| format!("cannot read {shown_path}: {e}"))?;
+    let source = fs::read(folder.join(SCRIPT_FILE)).map_err(|e| format!("cannot read {shown_path}: {e}"))?;
+    let source = decode(&source);
     crate::compile_script(&source, name, stage).map_err(|e| e.render(shown_path, &source))
 }
 
@@ -138,16 +139,23 @@ impl Builder {
         default_costume: &str,
     ) -> Result<Map<String, Json>, String> {
         let costumes = find_costumes(&dir.join(COSTUMES_DIR), configured)?;
-        let Some(current) = costumes.iter().position(|(name, _)| name == default_costume) else {
-            return Err(format!(
-                "{owner}: default_costume is \"{default_costume}\", but {COSTUMES_DIR}/{default_costume}.svg \
-                 does not exist"
-            ));
+        let folder = dir.join(COSTUMES_DIR);
+        let Some(current) = costumes.iter().position(|costume| costume.is_called(default_costume, &folder))
+        else {
+            let problem = if default_costume.is_empty() {
+                "default_costume is not set".into()
+            } else {
+                format!("default_costume is \"{default_costume}\", but there is no such costume")
+            };
+            let names: Vec<_> = costumes.iter().map(|costume| format!("\"{}\"", costume.name)).collect();
+            return Err(match names.is_empty() {
+                true => format!("{owner}: {problem}; add an SVG picture to {}", folder.display()),
+                false => format!("{owner}: {problem}; choose one of: {}", names.join(", ")),
+            });
         };
         let mut entries = Vec::new();
-        for (name, config) in &costumes {
-            let path = dir.join(COSTUMES_DIR).join(format!("{name}.svg"));
-            let data = fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        for Costume { name, path, config } in &costumes {
+            let data = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
             let id = self.assets.add(data, "svg");
             entries.push(json!({
                 "assetId": id,
@@ -175,25 +183,53 @@ impl Builder {
     }
 }
 
+struct Costume {
+    name: String,
+    path: PathBuf,
+    config: CostumeConfig,
+}
+
+impl Costume {
+    /// Lets the file system decide whether two spellings are the same file. Some ignore case, for example.
+    fn is_called(&self, name: &str, dir: &Path) -> bool {
+        let is_same_file = || {
+            let named = fs::canonicalize(dir.join(format!("{name}.svg")));
+            named.is_ok_and(|named| fs::canonicalize(&self.path).is_ok_and(|own| own == named))
+        };
+        self.name == name || is_same_file()
+    }
+}
+
 /// Configured costumes first, then any other SVG in the folder. Both are in alphabetical order.
-fn find_costumes(
-    dir: &Path,
-    configured: &BTreeMap<String, CostumeConfig>,
-) -> Result<Vec<(String, CostumeConfig)>, String> {
+fn find_costumes(dir: &Path, configured: &BTreeMap<String, CostumeConfig>) -> Result<Vec<Costume>, String> {
     let problem = |e: std::io::Error| format!("cannot read {}: {e}", dir.display());
-    let mut others = BTreeSet::new();
+    let mut others = Vec::new();
     for entry in fs::read_dir(dir).map_err(problem)? {
         let path = entry.map_err(problem)?.path();
-        if path.extension().is_some_and(|extension| extension == "svg") && path.is_file() {
+        let is_svg = path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("svg"));
+        if is_svg && path.is_file() {
             let name = path.file_stem().and_then(|name| name.to_str());
-            let name = name.ok_or_else(|| format!("{} is not valid UTF-8", path.display()))?;
-            if !configured.contains_key(name) {
-                others.insert(name.to_owned());
-            }
+            let name = name.ok_or_else(|| format!("{} is not valid UTF-8", path.display()))?.to_owned();
+            others.push(Costume { name, path, config: CostumeConfig::default() });
         }
     }
-    let configured = configured.iter().map(|(name, config)| (name.clone(), config.clone()));
-    Ok(configured.chain(others.into_iter().map(|name| (name, CostumeConfig::default()))).collect())
+    others.sort_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));
+
+    let mut costumes = Vec::new();
+    for (name, config) in configured {
+        let exact = others.iter().position(|costume| costume.name == *name);
+        let Some(index) = exact.or_else(|| others.iter().position(|costume| costume.is_called(name, dir)))
+        else {
+            let path = dir.join(format!("{name}.svg"));
+            return Err(format!(
+                "{CONFIG_FILE} lists costume \"{name}\", but {} does not exist",
+                path.display()
+            ));
+        };
+        costumes.push(Costume { name: name.clone(), config: config.clone(), ..others.remove(index) });
+    }
+    costumes.append(&mut others);
+    Ok(costumes)
 }
 
 fn object(json: Json) -> Map<String, Json> {

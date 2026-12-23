@@ -2,7 +2,9 @@
 
 use serde_json::{Map, Value as Json, json};
 
-use crate::lower::{Block, HookBlock, HookInput, Operator, Procedure, Program, Value, VarRef};
+use crate::lower::{
+    Block, HookBlock, HookInput, Operator, Procedure, Program, Value, VarRef, hook_size, size,
+};
 use crate::sema::Type;
 use crate::syntax::ast::number_text;
 
@@ -24,10 +26,10 @@ impl BlockIds {
 }
 
 pub fn generate(program: &Program, ids: &mut BlockIds) -> Map<String, Json> {
-    let mut generator = Generator { ids, blocks: Map::new(), stack: program.stack.as_ref() };
+    let mut generator = Generator { ids, blocks: Map::new(), stack: program.stack.as_ref(), y: 0 };
     let start = generator.ids.next();
     let first = generator.stack(&program.main, &start);
-    generator.script(start, "event_whenflagclicked", json!({}), first);
+    generator.script(start, "event_whenflagclicked", json!({}), first, &program.main);
     for procedure in &program.procedures {
         generator.procedure(procedure);
     }
@@ -38,6 +40,8 @@ struct Generator<'a> {
     ids: &'a mut BlockIds,
     blocks: Map<String, Json>,
     stack: Option<&'a VarRef>,
+    /// Where the next script goes in the editor.
+    y: usize,
 }
 
 /// The parts of a block that differ between opcodes.
@@ -89,7 +93,7 @@ impl Generator<'_> {
     }
 
     /// A block that starts a script.
-    fn script(&mut self, id: String, opcode: &str, inputs: Json, next: Option<String>) {
+    fn script(&mut self, id: String, opcode: &str, inputs: Json, next: Option<String>, body: &[Block]) {
         let block = json!({
             "opcode": opcode,
             "inputs": inputs,
@@ -99,9 +103,10 @@ impl Generator<'_> {
             "shadow": false,
             "topLevel": true,
             "x": 0,
-            "y": 0,
+            "y": self.y,
         });
         self.blocks.insert(id, block);
+        self.y += 200 + height(body);
     }
 
     fn procedure(&mut self, procedure: &Procedure) {
@@ -122,7 +127,13 @@ impl Generator<'_> {
         }
         self.insert(prototype.clone(), &definition, None, true, contents);
         let first = self.stack(&procedure.body, &definition);
-        self.script(definition, "procedures_definition", json!({ "custom_block": [1, prototype] }), first);
+        self.script(
+            definition,
+            "procedures_definition",
+            json!({ "custom_block": [1, prototype] }),
+            first,
+            &procedure.body,
+        );
     }
 
     /// Writes blocks that run one after the other. Returns the first one's identifier.
@@ -240,6 +251,24 @@ impl Generator<'_> {
     fn stack_reference(&self) -> Json {
         reference(self.stack.expect("lowering creates the list when it is used"))
     }
+}
+
+/// Roughly how tall blocks are in the editor, so that scripts do not cover each other.
+fn height(blocks: &[Block]) -> usize {
+    let heights = blocks.iter().map(|block| {
+        let (nesting, body) = match block {
+            Block::Set(_, value) => (size(value).0, 0),
+            Block::Call { args, .. } => (args.iter().map(|arg| size(arg).0).max().unwrap_or(0), 0),
+            Block::Hook(hook) => (hook_size(hook).0, 0),
+            Block::If(condition, body) | Block::RepeatUntil(condition, body) => {
+                (size(condition).0, 60 + height(body))
+            }
+            Block::Restore(_) => (1, 0),
+            Block::Stop | Block::Push(_) | Block::RemoveLast | Block::ClearStack => (0, 0),
+        };
+        50 + 8 * nesting + body
+    });
+    heights.sum()
 }
 
 fn argument_ids(count: usize) -> Vec<String> {

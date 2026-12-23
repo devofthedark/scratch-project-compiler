@@ -1,0 +1,14 @@
+define "toString()" ()
+  data_setvariableto VALUE=7 VARIABLE=isPrototypeOf
+  data_setvariableto VALUE=$isPrototypeOf VARIABLE=__scratch_compiler_function_return_value_.
+  control_stop STOP_OPTION="this script"
+define "valueOf()" ()
+  procedures_call "toString()"
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_._valueOf
+  data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_._valueOf VARIABLE=a
+event_whenflagclicked
+  data_setvariableto VALUE=1 VARIABLE=constructor
+  data_setvariableto VALUE=2 VARIABLE=valueOf
+  data_setvariableto VALUE=3 VARIABLE=hasOwnProperty
+  data_setvariableto VALUE=0 VARIABLE=a
+  procedures_call "valueOf()"

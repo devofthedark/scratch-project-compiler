@@ -5,9 +5,9 @@ use super::lexer::tokenize;
 use super::token::{Token, TokenKind};
 use crate::diagnostics::{Diagnostic, Result, Span, fail};
 
-/// Limits that keep recursion in every stage well inside the stack.
-const MAX_NESTING: usize = 100;
-const MAX_EXPR_DEPTH: usize = 500;
+/// Limits that keep recursion in every stage well inside the stack that `crate::with_large_stack` provides.
+const MAX_NESTING: usize = 500;
+pub const MAX_EXPR_DEPTH: usize = 3000;
 
 pub fn parse(source: &str) -> Result<Vec<Item>> {
     let mut parser = Parser { tokens: tokenize(source)?, pos: 0, nesting: 0 };
@@ -349,12 +349,16 @@ mod tests {
 
     #[test]
     fn deep_input_is_an_error_not_a_crash() {
+        crate::with_large_stack(check_deep_input);
+    }
+
+    fn check_deep_input() {
         let deep = 100_000;
         assert!(error(&format!("x = {}1;", "(".repeat(deep))).contains("nested too deeply"));
         assert!(error(&format!("x = {}1;", "!".repeat(deep))).contains("nested too deeply"));
         assert!(error(&"if (a) {".repeat(deep)).contains("nested too deeply"));
         assert!(error(&format!("x = 1{};", "+1".repeat(deep))).contains("too long"));
-        assert!(parse(&format!("x = 1{};", "+1".repeat(400))).is_ok());
+        assert!(parse(&format!("x = 1{};", "+1".repeat(2900))).is_ok());
     }
 
     #[test]

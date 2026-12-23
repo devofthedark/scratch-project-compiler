@@ -1,6 +1,7 @@
 //! Command-line interface.
 
 use std::env;
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 use clap::{ArgAction, Parser, Subcommand};
@@ -56,12 +57,12 @@ pub fn run(cli: Cli) -> Result<(), String> {
     match cli.command {
         None | Some(Command::Build) => {
             sb3::build(&here)?;
-            println!("Wrote {OUTPUT_FILE}");
+            say(format_args!("Wrote {OUTPUT_FILE}"));
             Ok(())
         }
         Some(Command::New { directory }) => {
             scaffold::new_project(&here.join(&directory))?;
-            println!("Created a project in {}", directory.display());
+            say(format_args!("Created a project in {}", directory.display()));
             Ok(())
         }
         Some(Command::Sprite { command }) => {
@@ -69,14 +70,19 @@ pub fn run(cli: Cli) -> Result<(), String> {
             match command {
                 SpriteCommand::New { name } => {
                     scaffold::new_sprite(&here, &name)?;
-                    println!("Created sprite {name}");
+                    say(format_args!("Created sprite {name}"));
                 }
                 SpriteCommand::Delete { name } => {
                     scaffold::delete_sprite(&here, &name)?;
-                    println!("Deleted sprite {name}");
+                    say(format_args!("Deleted sprite {name}"));
                 }
             }
             Ok(())
         }
     }
+}
+
+/// Unlike `println!`, does not panic when nobody is reading the output. The work is done by then.
+fn say(message: std::fmt::Arguments) {
+    let _ = writeln!(io::stdout(), "{message}");
 }

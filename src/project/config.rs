@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::de::{DeserializeOwned, Error};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -13,6 +13,9 @@ use serde_json::{Map, Value};
 pub struct CostumeConfig {
     pub pivot_x: f64,
     pub pivot_y: f64,
+    /// See `ProjectConfig::other`.
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -29,12 +32,15 @@ pub struct ProjectConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SpriteConfig {
+    /// Has no effect: the name comes from the project's list of sprites.
     pub name: String,
     pub default_costume: String,
     pub starting_x: f64,
     pub starting_y: f64,
     pub starting_rotation: f64,
+    /// Has no effect. `size` is the one that counts.
     pub starting_scale: f64,
+    #[serde(deserialize_with = "whole_number")]
     pub layer: i32,
     pub volume: f64,
     pub size: f64,
@@ -64,9 +70,18 @@ impl Default for SpriteConfig {
     }
 }
 
+/// Accepts `2.0` for `2`, because the other numbers in these files are written that way.
+fn whole_number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i32, D::Error> {
+    let number = f64::deserialize(deserializer)?;
+    let whole = number as i32;
+    if f64::from(whole) == number { Ok(whole) } else { Err(D::Error::custom("expected a whole number")) }
+}
+
 pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("invalid config {}: {e}", path.display()))
+    // Some Windows editors start files with a byte order mark.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    serde_json::from_str(text).map_err(|e| format!("invalid config {}: {e}", path.display()))
 }
 
 pub fn write<T: Serialize>(path: &Path, config: &T) -> Result<(), String> {
@@ -97,6 +112,7 @@ mod tests {
         let project = r#"{
     "costumes": {
         "c": {
+            "notes": "mine",
             "pivot_x": 1.5,
             "pivot_y": 0.0
         }

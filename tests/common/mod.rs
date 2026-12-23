@@ -8,9 +8,12 @@ use serde_json::{Map, Value};
 pub fn dump(blocks: &Map<String, Value>) -> String {
     let mut graph = Graph { blocks, seen: BTreeSet::new() };
     let mut scripts = Vec::new();
+    let mut positions = BTreeSet::new();
     for (id, block) in blocks {
         if block["topLevel"] == true {
             assert!(block["parent"].is_null(), "{id} starts a script but has a parent");
+            assert!(block["x"].is_number(), "{id} has no position");
+            assert!(positions.insert(block["y"].as_u64().unwrap()), "{id} covers another script");
             scripts.push(graph.script(id, block));
         }
     }
@@ -65,6 +68,7 @@ impl<'a> Graph<'a> {
             let (ids, names) = (list("argumentids"), list("argumentnames"));
             assert_eq!(ids.len(), names.len());
             assert_eq!(ids.len(), list("argumentdefaults").len());
+            assert_eq!(mutation["warp"], "false");
             assert_eq!(ids.len(), prototype["inputs"].as_object().unwrap().len());
             for (id, name) in ids.iter().zip(&names) {
                 let reporter = prototype["inputs"][id][1].as_str().unwrap();
@@ -105,9 +109,29 @@ impl<'a> Graph<'a> {
     }
 
     fn block(&mut self, id: &str, block: &'a Value) -> String {
+        if block["opcode"] == "control_stop" {
+            assert_eq!(block["mutation"]["hasnext"], "false");
+        }
+        if block["opcode"] == "procedures_call" {
+            let ids: BTreeSet<String> =
+                serde_json::from_str(block["mutation"]["argumentids"].as_str().unwrap()).unwrap();
+            assert!(ids.iter().eq(block["inputs"].as_object().unwrap().keys()), "{id}: wrong argument ids");
+        }
         let mut parts = Vec::new();
         for (key, input) in block["inputs"].as_object().unwrap() {
             if key != "SUBSTACK" {
+                // These slots hold a condition, which has nothing to show when it is taken out.
+                let is_condition = key == "CONDITION"
+                    || (key.starts_with("OPERAND")
+                        && ["operator_not", "operator_and", "operator_or"]
+                            .contains(&&*text(&block["opcode"])));
+                let expected = if is_condition { &[2][..] } else { &[1, 3] };
+                assert!(expected.iter().any(|kind| input[0] == *kind), "{id}: wrong input kind for {key}");
+                assert_eq!(
+                    input[2].is_array(),
+                    input[0] == 3,
+                    "{id}: {key} needs a default only under a block"
+                );
                 parts.push(format!("{key}={}", self.input(input, id)));
             }
         }

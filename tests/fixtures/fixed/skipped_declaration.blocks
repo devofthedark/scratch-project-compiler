@@ -1,0 +1,34 @@
+define "f %s" (set)
+  data_setvariableto VALUE=0 VARIABLE=x
+  control_if CONDITION=(operator_equals OPERAND1=@set OPERAND2=1)
+    data_setvariableto VALUE=5 VARIABLE=x
+  data_setvariableto VALUE=$x VARIABLE=__scratch_compiler_function_return_value_.
+  control_stop STOP_OPTION="this script"
+define "g %s" (n)
+  data_setvariableto VALUE=0 VARIABLE=y
+  control_if CONDITION=(operator_gt OPERAND1=@n OPERAND2=0)
+    data_setvariableto VALUE=5 VARIABLE=y
+    procedures_call "g %s" arg_0=(operator_subtract NUM1=@n NUM2=1)
+    data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_._g
+    data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_._g VARIABLE=z
+    data_setvariableto VALUE=$z VARIABLE=__scratch_compiler_function_return_value_.
+    control_stop STOP_OPTION="this script"
+  data_setvariableto VALUE=$y VARIABLE=__scratch_compiler_function_return_value_.
+  control_stop STOP_OPTION="this script"
+event_whenflagclicked
+  data_setvariableto VALUE=0 VARIABLE=m
+  procedures_call "f %s" arg_0=0
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+  data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_. VARIABLE=a
+  procedures_call "f %s" arg_0=1
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+  data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_. VARIABLE=b
+  procedures_call "f %s" arg_0=0
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+  data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_. VARIABLE=c
+  procedures_call "g %s" arg_0=1
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+  data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_. VARIABLE=d
+  control_if CONDITION=(operator_equals OPERAND1=$a OPERAND2=1)
+    data_setvariableto VALUE=5 VARIABLE=m
+  data_setvariableto VALUE=$m VARIABLE=e

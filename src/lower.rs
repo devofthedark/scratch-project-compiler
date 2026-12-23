@@ -2,12 +2,18 @@
 //!
 //! Scratch custom blocks cannot be used as values, so every call to one is moved in front of the statement that
 //! needs it, and its result is kept in a temporary variable. A consequence is that calls run before the rest of
-//! their statement, left to right, even on the right of `&&` and `||`.
+//! their statement, left to right, even on the right of `&&` and `||`. Everything else is read after them.
 
 use std::collections::BTreeSet;
 
-use crate::sema::{self, Expr, FunctionBody, FunctionId, Hook, Scope, Script, SlotKind, Stmt, Type};
+use crate::diagnostics::{Diagnostic, Result, Span};
+use crate::sema::{self, Call, Expr, FunctionBody, FunctionId, Hook, Scope, Script, SlotKind, Stmt, Type};
 use crate::syntax::ast::BinaryOp;
+use crate::syntax::parser::MAX_EXPR_DEPTH;
+
+/// Bindings are copied into each other, so a short script could ask for an enormous number of blocks.
+const MAX_BINDING_BLOCKS: usize = 10_000;
+const MAX_BINDING_NESTING: usize = 500;
 
 /// A Scratch variable or list.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -101,15 +107,16 @@ pub struct Stage {
 }
 
 /// `target` is the sprite's name, or `.` for the stage.
-pub fn lower(script: &Script, target: &str, stage: &Stage) -> Program {
+pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
     let mut names = Names { target, taken: stage.taken.clone(), created: Vec::new() };
     // Top-level variables choose first, so that they keep the names they have in the source.
     let mut variables: Vec<Option<VarRef>> = vec![None; script.variables.len()];
     for top_level in [true, false] {
         for (variable, slot) in script.variables.iter().zip(&mut variables) {
             *slot = slot.take().or_else(|| match variable.scope {
-                // The stage's own identifiers are the names, see `Names::id`.
-                Scope::Stage => Some(VarRef { name: variable.name.clone(), id: variable.name.clone() }),
+                Scope::Stage => {
+                    Some(VarRef { name: variable.name.clone(), id: variable_id(".", &variable.name) })
+                }
                 Scope::TopLevel if top_level => Some(names.create(&variable.name, target)),
                 Scope::Function(id) if !top_level => {
                     Some(names.create(&variable.name, &script.functions[id.0].name))
@@ -127,18 +134,29 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Program {
         names,
         function: None,
         next_temporary: 0,
+        delayed: Vec::new(),
+        binding_nesting: 0,
+        has_calls: Vec::new(),
+        too_large: None,
     };
+    for function in &script.functions {
+        // Bindings can only use functions that come before them.
+        let has_calls = match &function.body {
+            FunctionBody::Block { .. } => true,
+            FunctionBody::Binding(hook) => hook.slots.iter().any(|slot| lowerer.contains_call(&slot.value)),
+        };
+        lowerer.has_calls.push(has_calls);
+    }
     let mut procedures = Vec::new();
     let mut needs_stack = false;
     for (index, function) in script.functions.iter().enumerate() {
         let FunctionBody::Block { statements, calls_itself } = &function.body else { continue };
         lowerer.function = Some(FunctionId(index));
         let mut body = lowerer.statements(statements, &Params::Own(function));
+        let owned = lowerer.owned_variables(FunctionId(index));
+        clear_unset(&mut body, &owned);
         if *calls_itself {
-            let recursion = Recursion {
-                proccode: &lowerer.proccodes[index],
-                owned: lowerer.owned_variables(FunctionId(index)),
-            };
+            let recursion = Recursion { proccode: &lowerer.proccodes[index], owned };
             needs_stack |= recursion.protect(&mut body, BTreeSet::new());
         }
         procedures.push(Procedure {
@@ -149,6 +167,12 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Program {
     }
     lowerer.function = None;
     let mut main = lowerer.statements(&script.main, &Params::Filled(Vec::new()));
+    if let Some(error) = lowerer.too_large {
+        return Err(error);
+    }
+    let top_level = script.variables.iter().zip(&lowerer.variables);
+    let top_level = top_level.filter(|(v, _)| v.scope == Scope::TopLevel).map(|(_, v)| v.clone()).collect();
+    clear_unset(&mut main, &top_level);
     if needs_stack {
         // Stopping the project mid-call leaves values behind.
         main.insert(0, Block::ClearStack);
@@ -157,7 +181,7 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Program {
     let mut variables = lowerer.names.created;
     let used = used_variables(&procedures, &main);
     variables.retain(|variable| !variable.name.starts_with(COMPILER_PREFIX) || used.contains(variable));
-    Program { variables, stack, procedures, main }
+    Ok(Program { variables, stack, procedures, main })
 }
 
 const COMPILER_PREFIX: &str = "__scratch_compiler_";
@@ -193,17 +217,28 @@ impl Names<'_> {
 
     fn insert(&mut self, name: String) -> VarRef {
         self.taken.insert(name.clone());
-        let variable = VarRef { id: self.id(&name), name };
+        let variable = VarRef { id: variable_id(self.target, &name), name };
         self.created.push(variable.clone());
         variable
     }
-
-    /// Sprites refer to the stage's variables by name, so those identifiers must be predictable. Sprites get a
-    /// prefix, because two of them can use the same name.
-    fn id(&self, name: &str) -> String {
-        if self.target == "." { name.to_owned() } else { format!("{}:{name}", self.target) }
-    }
 }
+
+/// Predictable, so that sprites can refer to the stage's variables. The prefix keeps the variables of different
+/// sprites apart, and keeps Scratch from confusing names such as `toString` with its own.
+fn variable_id(target: &str, name: &str) -> String {
+    format!("{target}:{name}")
+}
+
+/// Scratch looks up custom blocks by label in a JavaScript object, where these names already mean something.
+const JAVASCRIPT_NAMES: [&str; 7] = [
+    "constructor",
+    "hasOwnProperty",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+    "toLocaleString",
+    "toString",
+    "valueOf",
+];
 
 /// Labels for custom blocks. Scratch ignores argument types, so overloads that only differ there need another name.
 fn proccodes(script: &Script) -> Vec<String> {
@@ -214,7 +249,7 @@ fn proccodes(script: &Script) -> Vec<String> {
         // Bindings never become custom blocks, so they cannot clash.
         if matches!(function.body, FunctionBody::Binding(_)) {
             proccode.clear();
-        } else if result.contains(&proccode) {
+        } else if result.contains(&proccode) || JAVASCRIPT_NAMES.contains(&proccode.as_str()) {
             proccode = format!("{}{slots}", function.signature());
         }
         result.push(proccode);
@@ -239,6 +274,13 @@ struct Lowerer<'a> {
     names: Names<'a>,
     function: Option<FunctionId>,
     next_temporary: usize,
+    /// Copies of binding arguments, held back so that they are read after the calls of the statement.
+    delayed: Vec<(VarRef, Value)>,
+    binding_nesting: usize,
+    /// Whether a call to each function runs a custom block.
+    has_calls: Vec<bool>,
+    /// Set when bindings expand to too many blocks. The result is then thrown away.
+    too_large: Option<Diagnostic>,
 }
 
 impl Lowerer<'_> {
@@ -259,40 +301,43 @@ impl Lowerer<'_> {
     fn statement(&mut self, statement: &Stmt, params: &Params, out: &mut Vec<Block>) {
         match statement {
             Stmt::Set(variable, value) => {
-                let value = self.expr(value, params, out);
+                let value = self.last_expr(value, params, out);
                 out.push(Block::Set(self.variables[variable.0].clone(), value));
             }
-            Stmt::Call(id, args) => {
-                let args = self.exprs(args, params, out);
-                match &self.script.functions[id.0].body {
+            Stmt::Call(call) => {
+                let args = self.exprs(&call.args, params, out);
+                match &self.script.functions[call.function.0].body {
                     FunctionBody::Binding(hook) => {
-                        let hook = self.binding(hook, args, out);
+                        let hook = self.binding(hook, args, call.span, out);
+                        self.release_all(out);
                         out.push(Block::Hook(hook));
                     }
                     FunctionBody::Block { .. } => {
-                        out.push(Block::Call { proccode: self.proccodes[id.0].clone(), args });
+                        self.release_all(out);
+                        out.push(Block::Call { proccode: self.proccodes[call.function.0].clone(), args });
                     }
                 }
             }
             Stmt::Hook(hook) => {
                 let hook = self.hook(hook, params, out);
+                self.release_all(out);
                 out.push(Block::Hook(hook));
             }
             Stmt::Return(value) => {
                 if let Some(value) = value {
-                    let value = self.expr(value, params, out);
+                    let value = self.last_expr(value, params, out);
                     out.push(Block::Set(self.return_value.clone(), value));
                 }
                 out.push(Block::Stop);
             }
             Stmt::If(condition, body) => {
-                let condition = self.expr(condition, params, out);
+                let condition = self.last_expr(condition, params, out);
                 let body = self.statements(body, params);
                 out.push(Block::If(condition, body));
             }
             Stmt::While(condition, body) => {
                 let mut calls = Vec::new();
-                let condition = self.expr(condition, params, &mut calls);
+                let condition = self.last_expr(condition, params, &mut calls);
                 let mut body = self.statements(body, params);
                 if !matches!(body.last(), Some(Block::Stop)) {
                     // The calls in the condition have to run again before each check.
@@ -300,6 +345,36 @@ impl Lowerer<'_> {
                 }
                 out.append(&mut calls);
                 out.push(Block::RepeatUntil(not(condition), body));
+            }
+        }
+    }
+
+    /// Like `expr`, for the last value a statement needs before its own block.
+    fn last_expr(&mut self, expr: &Expr, params: &Params, out: &mut Vec<Block>) -> Value {
+        let value = self.expr(expr, params, out);
+        self.release_all(out);
+        value
+    }
+
+    fn release_all(&mut self, out: &mut Vec<Block>) {
+        out.extend(self.delayed.drain(..).map(|(variable, value)| Block::Set(variable, value)));
+    }
+
+    /// Adds the held back copies that a call with these arguments needs.
+    fn release_for(&mut self, args: &[Value], out: &mut Vec<Block>) {
+        let mut reads = BTreeSet::new();
+        args.iter().for_each(|arg| collect_reads(arg, &mut reads));
+        // A copy can only use the ones before it.
+        for (variable, value) in self.delayed.iter().rev() {
+            if reads.contains(variable) {
+                collect_reads(value, &mut reads);
+            }
+        }
+        for (variable, value) in std::mem::take(&mut self.delayed) {
+            if reads.contains(&variable) {
+                out.push(Block::Set(variable, value));
+            } else {
+                self.delayed.push((variable, value));
             }
         }
     }
@@ -318,13 +393,16 @@ impl Lowerer<'_> {
                 Params::Own(function) => Value::Param(function.params[*index].0.clone()),
                 Params::Filled(values) => values[*index].clone(),
             },
-            Expr::Call(id, args) => {
-                let args = self.exprs(args, params, out);
-                match &self.script.functions[id.0].body {
-                    FunctionBody::Binding(hook) => Value::Hook(self.binding(hook, args, out)),
+            Expr::Call(call) => {
+                let args = self.exprs(&call.args, params, out);
+                match &self.script.functions[call.function.0].body {
+                    FunctionBody::Binding(hook) => Value::Hook(self.binding(hook, args, call.span, out)),
                     FunctionBody::Block { .. } => {
-                        out.push(Block::Call { proccode: self.proccodes[id.0].clone(), args });
-                        self.keep(Value::Variable(self.return_value.clone()), out)
+                        self.release_for(&args, out);
+                        out.push(Block::Call { proccode: self.proccodes[call.function.0].clone(), args });
+                        let temporary = self.temporary();
+                        out.push(Block::Set(temporary.clone(), Value::Variable(self.return_value.clone())));
+                        Value::Variable(temporary)
                     }
                 }
             }
@@ -343,15 +421,51 @@ impl Lowerer<'_> {
     }
 
     /// The block for a call to a `[stdcall]` function.
-    fn binding(&mut self, hook: &Hook, mut args: Vec<Value>, out: &mut Vec<Block>) -> HookBlock {
+    fn binding(&mut self, hook: &Hook, mut args: Vec<Value>, call: Span, out: &mut Vec<Block>) -> HookBlock {
+        let nothing = HookBlock { opcode: String::new(), inputs: Vec::new() };
+        if self.too_large.is_some() {
+            return nothing;
+        }
+        let has_calls = hook.slots.iter().any(|slot| self.contains_call(&slot.value));
         for (index, arg) in args.iter_mut().enumerate() {
-            // Copying a reporter such as `random` would run it more than once.
-            if contains_hook(arg) && hook.slots.iter().map(|slot| uses(&slot.value, index)).sum::<usize>() > 1
-            {
-                *arg = self.keep(arg.clone(), out);
+            if hook.slots.iter().map(|slot| uses(&slot.value, index)).sum::<usize>() < 2 {
+                continue;
+            }
+            // A reporter such as `random` can differ each time it runs, and a call between two uses can change a
+            // variable, but a parameter has one value.
+            let mut reads = BTreeSet::new();
+            collect_reads(arg, &mut reads);
+            if contains_hook(arg) || (has_calls && !reads.is_empty()) {
+                let temporary = self.temporary();
+                self.delayed.push((temporary.clone(), std::mem::replace(arg, Value::Variable(temporary))));
             }
         }
-        self.hook(hook, &Params::Filled(args), out)
+        if self.binding_nesting < MAX_BINDING_NESTING {
+            self.binding_nesting += 1;
+            let hook = self.hook(hook, &Params::Filled(args), out);
+            self.binding_nesting -= 1;
+            let (depth, blocks) = hook_size(&hook);
+            if self.too_large.is_none() && depth <= MAX_EXPR_DEPTH && blocks <= MAX_BINDING_BLOCKS {
+                return hook;
+            }
+        }
+        // Each enclosing binding replaces this, which leaves the call that is not inside a binding.
+        let message = "the [stdcall] functions used here expand to too many blocks".into();
+        self.too_large = Some(Diagnostic { span: call, message });
+        nothing
+    }
+
+    /// Whether evaluating an expression runs a custom block.
+    fn contains_call(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Number(_) | Expr::Text(_) | Expr::Variable(_) | Expr::Param(_) => false,
+            Expr::Call(Call { function, args, .. }) => {
+                self.has_calls[function.0] || args.iter().any(|arg| self.contains_call(arg))
+            }
+            Expr::Hook(hook) => hook.slots.iter().any(|slot| self.contains_call(&slot.value)),
+            Expr::Negate(operand) | Expr::Not(operand) => self.contains_call(operand),
+            Expr::Binary(_, left, right) => self.contains_call(left) || self.contains_call(right),
+        }
     }
 
     fn hook(&mut self, hook: &Hook, params: &Params, out: &mut Vec<Block>) -> HookBlock {
@@ -371,8 +485,7 @@ impl Lowerer<'_> {
         HookBlock { opcode: hook.opcode.clone(), inputs }
     }
 
-    /// Copies a value into a new temporary variable.
-    fn keep(&mut self, value: Value, out: &mut Vec<Block>) -> Value {
+    fn temporary(&mut self) -> VarRef {
         let target = self.names.target;
         // Each function has its own, so that a call cannot overwrite what its caller is still using.
         let owner = match self.function {
@@ -381,8 +494,7 @@ impl Lowerer<'_> {
         };
         let temporary = self.names.compiler(&format!("tmp_var_{}", self.next_temporary), &owner);
         self.next_temporary += 1;
-        out.push(Block::Set(temporary.clone(), value));
-        Value::Variable(temporary)
+        temporary
     }
 
     /// The function's name, with its signature if it is overloaded.
@@ -447,11 +559,35 @@ fn uses(expr: &Expr, param: usize) -> usize {
     match expr {
         Expr::Param(index) => usize::from(*index == param),
         Expr::Number(_) | Expr::Text(_) | Expr::Variable(_) => 0,
-        Expr::Call(_, args) => args.iter().map(|arg| uses(arg, param)).sum(),
+        Expr::Call(call) => call.args.iter().map(|arg| uses(arg, param)).sum(),
         Expr::Hook(hook) => hook.slots.iter().map(|slot| uses(&slot.value, param)).sum(),
         Expr::Negate(operand) | Expr::Not(operand) => uses(operand, param),
         Expr::Binary(_, left, right) => uses(left, param) + uses(right, param),
     }
+}
+
+/// The height of the tree of blocks, and how many there are.
+pub fn size(value: &Value) -> (usize, usize) {
+    let (depth, blocks) = match value {
+        Value::Number(_) | Value::Text(_) | Value::Variable(_) | Value::Param(_) => (0, 0),
+        Value::Not(operand) => size(operand),
+        Value::Operator(_, left, right) => {
+            let (left, right) = (size(left), size(right));
+            (left.0.max(right.0), left.1 + right.1)
+        }
+        Value::Hook(hook) => return hook_size(hook),
+    };
+    (depth + 1, blocks + 1)
+}
+
+pub fn hook_size(hook: &HookBlock) -> (usize, usize) {
+    let mut total = (0, 0);
+    for (_, input) in &hook.inputs {
+        let (HookInput::Value(_, value) | HookInput::Field(value) | HookInput::Menu(_, value)) = input;
+        let (depth, blocks) = size(value);
+        total = (total.0.max(depth), total.1 + blocks);
+    }
+    (total.0 + 1, total.1 + 1)
 }
 
 fn contains_hook(value: &Value) -> bool {
@@ -521,6 +657,14 @@ struct Recursion<'a> {
 }
 
 type Live = BTreeSet<VarRef>;
+
+/// Scratch variables keep their values between calls and between runs. One that may be read before it is set,
+/// because its declaration was skipped, starts at 0 instead.
+fn clear_unset(blocks: &mut Vec<Block>, owned: &Live) {
+    let unset = Recursion::before_all(blocks, Live::new());
+    let clear = unset.intersection(owned).map(|variable| Block::Set(variable.clone(), Value::Number(0.0)));
+    blocks.splice(0..0, clear.collect::<Vec<_>>());
+}
 
 impl Recursion<'_> {
     /// Adds the saving and restoring. `live` is what is still needed after `blocks`. Returns whether any was added.

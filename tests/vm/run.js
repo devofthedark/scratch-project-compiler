@@ -17,7 +17,7 @@ const root = path.join(__dirname, '..', '..');
 const spc = path.join(root, 'target', 'debug', 'spc');
 const programs = path.join(__dirname, 'programs');
 const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
-const bindings = readme.split('```').find(block => block.includes('[stdcall]')).replace(/^\w*\n/, '');
+const bindings = readme.split('```').filter((_, i) => i % 2).find(code => code.includes('[stdcall]')).replace(/^\w*\n/, '');
 
 function compile(source) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spc-vm-'));

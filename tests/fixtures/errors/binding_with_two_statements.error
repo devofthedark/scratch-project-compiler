@@ -1,0 +1,1 @@
+1:4: `m` is a [stdcall] function, so its body must be a single `__scratch_stdcall_hook_void(...);` (remove `[stdcall]` to make it a normal function)

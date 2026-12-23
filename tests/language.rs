@@ -29,6 +29,10 @@ fn fixtures(folder: &str, expected: &str) -> Vec<(String, String, String)> {
 
 /// Compiles a stage script, and checks that it only uses variables it creates.
 fn compile(source: &str) -> Result<Map<String, Value>, String> {
+    spc::with_large_stack(|| compile_here(source))
+}
+
+fn compile_here(source: &str) -> Result<Map<String, Value>, String> {
     let (program, _) = spc::compile_script(source, ".", &Stage::default()).map_err(|e| {
         let (line, column) = e.position(source);
         format!("{line}:{column}: {}", e.message)

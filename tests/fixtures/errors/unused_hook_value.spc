@@ -1,0 +1,1 @@
+__scratch_stdcall_hook_return("operator_random", "FROM", 1, "TO", 2);

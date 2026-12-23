@@ -7,14 +7,15 @@ use std::path::Path;
 
 use super::config::{self, CostumeConfig, ProjectConfig, SpriteConfig};
 use super::{
-    CONFIG_FILE, COSTUMES_DIR, SCRIPT_FILE, SOUNDS_DIR, check_sprite_name, is_own_folder, is_reserved_name,
+    CONFIG_FILE, COSTUMES_DIR, OUTPUT_FILE, SCRIPT_FILE, SOUNDS_DIR, check_sprite_name, is_own_folder,
+    is_reserved_name,
 };
 
 /// An empty picture, so a new project compiles before anyone has drawn a costume.
 const BLANK_COSTUME: &str = "<svg version=\"1.1\" width=\"2\" height=\"2\" viewBox=\"-1 -1 2 2\" xmlns=\"http://www.w3.org/2000/svg\"></svg>\n";
 
 pub fn new_project(dir: &Path) -> Result<(), String> {
-    for name in [CONFIG_FILE, SCRIPT_FILE, COSTUMES_DIR, SOUNDS_DIR] {
+    for name in [CONFIG_FILE, SCRIPT_FILE, COSTUMES_DIR, SOUNDS_DIR, OUTPUT_FILE] {
         if exists(&dir.join(name)) {
             return Err(format!("{} already contains {name}", dir.display()));
         }
@@ -41,9 +42,13 @@ pub fn new_sprite(project: &Path, name: &str) -> Result<(), String> {
 
     let (costumes, default_costume) = blank_costume("costume1");
     let config = SpriteConfig { name: name.into(), costumes, default_costume, ..Default::default() };
-    create_folder(&dir, &config.default_costume, config::to_text(&config))?;
     project_config.sprites.push(name.into());
-    config::write(&config_path, &project_config)
+    create_folder(&dir, &config.default_costume, config::to_text(&config))
+        .and_then(|()| config::write(&config_path, &project_config))
+        .inspect_err(|_| {
+            // Checked above: the folder was not there before. Leaving it would make a second attempt fail.
+            let _ = fs::remove_dir_all(&dir);
+        })
 }
 
 pub fn delete_sprite(project: &Path, name: &str) -> Result<(), String> {
@@ -59,21 +64,48 @@ pub fn delete_sprite(project: &Path, name: &str) -> Result<(), String> {
         eprintln!("warning: \"{name}\" is not a sprite folder; only removing it from {CONFIG_FILE}");
         return config::write(&config_path, &project_config);
     }
+    // They could also register "Cat" next to "cat", which are the same folder on most Macs and Windows PCs.
     let dir = project.join(name);
+    let real = fs::canonicalize(&dir).ok();
+    let is_same = |other: &&String| real.is_some() && fs::canonicalize(project.join(other)).ok() == real;
+    if let Some(other) = project_config.sprites.iter().find(is_same) {
+        eprintln!(
+            "warning: \"{name}\" and \"{other}\" are the same folder; only removing \"{name}\" from {CONFIG_FILE}"
+        );
+        return config::write(&config_path, &project_config);
+    }
+    // The files go last, so that a failure before that loses nothing.
+    config::write(&config_path, &project_config)?;
     match fs::remove_dir_all(&dir) {
-        Err(e) if e.kind() != ErrorKind::NotFound => Err(format!("cannot delete {}: {e}", dir.display())),
-        _ => config::write(&config_path, &project_config),
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            Err(format!("removed \"{name}\" from {CONFIG_FILE}, but cannot delete {}: {e}", dir.display()))
+        }
+        _ => Ok(()),
     }
 }
 
-/// Writes through a temporary file, so a failure never leaves a half-written or missing file behind.
+/// Writes through a temporary file, so a failure never leaves a half-written or missing file behind. Links are
+/// followed, and the file keeps its permissions.
 pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
-    let name = path.file_name().expect("callers pass a file path").to_string_lossy();
-    let temporary = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    fs::write(&temporary, contents).and_then(|()| fs::rename(&temporary, path)).map_err(|e| {
-        let _ = fs::remove_file(&temporary);
-        format!("cannot write {}: {e}", path.display())
-    })
+    let problem = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
+    let target = match fs::read_link(path) {
+        // The link may point to a file that does not exist yet.
+        Ok(link) => fs::canonicalize(path).unwrap_or_else(|_| path.with_file_name("").join(link)),
+        Err(_) => path.to_path_buf(),
+    };
+    let permissions = fs::metadata(&target).ok().map(|metadata| metadata.permissions());
+    if permissions.as_ref().is_some_and(|permissions| permissions.readonly()) {
+        return Err(problem(ErrorKind::PermissionDenied.into()));
+    }
+    let name = target.file_name().ok_or_else(|| problem(ErrorKind::InvalidInput.into()))?.to_string_lossy();
+    let temporary = target.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    fs::write(&temporary, contents)
+        .and_then(|()| permissions.map_or(Ok(()), |permissions| fs::set_permissions(&temporary, permissions)))
+        .and_then(|()| fs::rename(&temporary, &target))
+        .map_err(|e| {
+            let _ = fs::remove_file(&temporary);
+            problem(e)
+        })
 }
 
 fn blank_costume(name: &str) -> (BTreeMap<String, CostumeConfig>, String) {

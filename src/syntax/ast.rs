@@ -61,7 +61,7 @@ pub struct Call {
 pub struct Expr {
     pub kind: ExprKind,
     pub span: Span,
-    /// Height of the tree below this node. The parser limits it, so later stages can recurse safely.
+    /// Height of the tree below this node. The parser limits it, because later stages use recursion.
     pub depth: usize,
 }
 

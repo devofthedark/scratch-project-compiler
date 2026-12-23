@@ -55,7 +55,7 @@ impl<'a> Lexer<'a> {
             if !self.rest().starts_with("//") {
                 return;
             }
-            self.take_while(|c| c != '\n');
+            self.take_while(|c| !matches!(c, '\n' | '\r'));
         }
     }
 
@@ -81,7 +81,20 @@ impl<'a> Lexer<'a> {
         }
         let start = self.pos;
         self.pos += first.len_utf8();
-        fail(self.span_from(start), format!("unknown character `{first}`"))
+        let code = u32::from(first);
+        let message = if first == NOT_UTF8 {
+            NOT_UTF8_MESSAGE.into()
+        } else if first.is_whitespace()
+            || first.is_control()
+            || matches!(code, 0x200B..=0x200F | 0x2060 | 0xFEFF)
+        {
+            format!(
+                "unknown invisible character U+{code:04X}; delete it, and use an ordinary space if needed"
+            )
+        } else {
+            format!("unknown character `{first}`")
+        };
+        fail(self.span_from(start), message)
     }
 
     fn number(&mut self) -> Result<TokenKind> {
@@ -102,9 +115,15 @@ impl<'a> Lexer<'a> {
         self.pos += 1;
         let mut value = String::new();
         loop {
-            value += self.take_while(|c| !matches!(c, '"' | '\\' | '\n'));
+            value += self.take_while(|c| !matches!(c, '"' | '\\' | '\n') && is_allowed_in_text(c));
             if self.accept("\"") {
                 return Ok(TokenKind::Text(value));
+            }
+            let start = self.pos;
+            if let Some(c) = self.rest().chars().next().filter(|c| !is_allowed_in_text(*c)) {
+                self.pos += c.len_utf8();
+                let message = if c == NOT_UTF8 { NOT_UTF8_MESSAGE } else { CONTROL_CHARACTER_MESSAGE };
+                return fail(self.span_from(start), message);
             }
             if self.rest().starts_with('\\') && !self.rest()[1..].trim_start_matches('\r').is_empty() {
                 value.push(self.escape()?);
@@ -125,8 +144,6 @@ impl<'a> Lexer<'a> {
         self.pos += letter.len_utf8();
         let value = match letter {
             '"' | '\\' | '/' => Some(letter),
-            'b' => Some('\u{8}'),
-            'f' => Some('\u{c}'),
             'n' => Some('\n'),
             'r' => Some('\r'),
             't' => Some('\t'),
@@ -134,6 +151,7 @@ impl<'a> Lexer<'a> {
             _ => None,
         };
         match value {
+            Some(c) if !is_allowed_in_text(c) => fail(self.span_from(start), CONTROL_CHARACTER_MESSAGE),
             Some(c) => Ok(c),
             None => fail(self.span_from(start), "unknown escape sequence"),
         }
@@ -163,6 +181,30 @@ impl<'a> Lexer<'a> {
         self.pos += 4;
         u32::from_str_radix(digits, 16).ok()
     }
+}
+
+const CONTROL_CHARACTER_MESSAGE: &str = "text cannot contain this control character";
+const NOT_UTF8_MESSAGE: &str = "this character cannot be read; save the file as UTF-8";
+
+/// Stands for bytes that are not UTF-8. It is never valid in a script, except in a comment.
+const NOT_UTF8: char = '\u{ffff}';
+
+/// Reads a script file. Errors about its encoding come later, from `tokenize`, which knows where they matter.
+pub fn decode(bytes: &[u8]) -> String {
+    let mut source = String::new();
+    for chunk in bytes.utf8_chunks() {
+        source += chunk.valid();
+        if !chunk.invalid().is_empty() {
+            source.push(NOT_UTF8);
+        }
+    }
+    source
+}
+
+/// The Scratch editor handles blocks as XML, which has no way to write the other control characters.
+fn is_allowed_in_text(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r')
+        || !(c.is_ascii_control() && c != '\u{7f}' || matches!(c, '\u{fffe}' | '\u{ffff}'))
 }
 
 #[cfg(test)]
@@ -197,6 +239,12 @@ mod tests {
         assert!(message("1.2.3").contains("more than one"));
         assert!(message(&"9".repeat(400)).contains("too large"));
         assert!(message("a . b").contains("unknown character `.`"));
+        assert_eq!(kinds(&decode(b"1 // caf\xe9\n")), [TokenKind::Number(1.0), TokenKind::EndOfFile]);
+        for bad in [&b"caf\xe9"[..], b"\"caf\xe9\""] {
+            assert!(message(&decode(bad)).contains("UTF-8"));
+        }
+        assert!(message("num\u{a0}a").contains("invisible character U+00A0"));
+        assert_eq!(kinds("\u{feff}//x\r1"), [TokenKind::Number(1.0), TokenKind::EndOfFile]);
     }
 
     #[test]
@@ -207,6 +255,9 @@ mod tests {
         );
         for bad in [r#""\q""#, r#""\u12""#, r#""\ud83d""#, r#""\ud83dA""#, r#""\u12é4""#, "\"\\é\""] {
             assert_eq!(message(bad), "unknown escape sequence", "{bad}");
+        }
+        for bad in [r#""\u0000""#, "\"\u{1}\"", r#""\uffff""#] {
+            assert!(message(bad).contains("control character"), "{bad:?}");
         }
         for bad in ["\"", "\"abc", "\"abc\\", "\"abc\\\"", "\"a\nb\"", "\"abc\r\n"] {
             assert!(message(bad).contains("closing"), "{bad:?}");
