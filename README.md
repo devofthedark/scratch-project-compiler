@@ -58,6 +58,7 @@ The project folder is the stage, and each sprite has a folder of its own. Every 
 
 - `script.spc`: the code.
 - `costumes/`: SVG pictures. `default_costume` in `config.json` names the one to start with, without `.svg`.
+- `sounds/`: WAV and MP3 files, which `play_sound` plays by their names without `.wav` or `.mp3`.
 - `config.json`: settings such as the starting position, size and layer.
 
 ## The language
@@ -203,10 +204,15 @@ Where a function takes the name of a sprite, costume or backdrop, a name that do
 
 ### Sound
 
-Projects cannot contain sounds yet, so there is no function to play one.
+To play `sounds/pop.wav`, write `play_sound("pop")`. A sprite only has the sounds in its own `sounds/` folder, and the
+stage the ones in the `sounds/` folder of the project. Upper and lower case matter. Sounds can also be played by number,
+in alphabetical order from 1. `spc` warns about files that Scratch cannot play, and about written-out names that do not
+exist.
 
 | Function | What it does |
 |---|---|
+| `play_sound(str)`, `play_sound(num)` | Start a sound, and go on while it plays |
+| `play_sound_and_wait(str)`, `play_sound_and_wait(num)` | Play a sound, and wait until it is over |
 | `set_volume(num)`, `change_volume_by(num)`, `volume() -> num` | Set, change or get the volume |
 | `set_sound_effect_to(str, num)`, `change_sound_effect_by(str, num)` | `"PITCH"` or `"PAN"` |
 | `clear_sound_effects()`, `stop_all_sounds()` | Remove all effects, or stop all sounds |

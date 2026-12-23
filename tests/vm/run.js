@@ -5,6 +5,8 @@
 // Comments in a program say what to expect:
 //   // expect: name = value, sprite.name = value     (also sprite.x and sprite.y)
 //                                                    text and bool variables are compared as text
+//                                                    `played` lists the sounds: a name when it starts, /name at its end
+//   // sounds: a.wav, sprite/b.mp3                  sound files to create
 //   // answers: "a", "b"                            typed in when a sprite asks something
 //   // actions: flag, wait, key a                   what to do instead of only clicking the green flag (see vm.js)
 //   //// sprite NAME                                 the rest of the file is this sprite's script
@@ -30,6 +32,11 @@ function compile(source) {
         const name = sprite.slice(0, end).trim();
         run('sprite', 'new', name);
         fs.writeFileSync(path.join(dir, name, 'script.spc'), sprite.slice(end));
+    }
+    for (const file of (source.match(/^\/\/ sounds: (.*)$/m) || ['', ''])[1].split(',').map(s => s.trim()).filter(Boolean)) {
+        // Different contents for each, because Scratch keeps equal files once.
+        const data = file.endsWith('.mp3') ? `ID3${file}` : `RIFF    WAVE${file}`;
+        fs.writeFileSync(path.join(dir, path.dirname(file), 'sounds', path.basename(file)), data);
     }
     run('build');
     return dir;

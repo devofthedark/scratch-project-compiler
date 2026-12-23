@@ -16,10 +16,17 @@ use crate::lower::{Literal, Program, Stage, VarRef};
 use crate::project::config::{self, CostumeConfig, ProjectConfig, SpriteConfig};
 use crate::project::scaffold::write_atomic;
 use crate::project::{
-    CONFIG_FILE, COSTUMES_DIR, OUTPUT_FILE, SCRIPT_FILE, is_own_folder, is_reserved_name, require_project,
+    CONFIG_FILE, COSTUMES_DIR, OUTPUT_FILE, SCRIPT_FILE, SOUNDS_DIR, is_own_folder, is_reserved_name,
+    require_project,
 };
 use crate::sema::{STARTED_MESSAGE, Shared, Type};
 use crate::syntax::lexer::decode;
+
+/// The sound files that Scratch can play.
+const SOUND_FORMATS: [&str; 2] = ["wav", "mp3"];
+
+/// Other common sound files, which people may expect to work.
+const OTHER_SOUND_FORMATS: [&str; 9] = ["aac", "aif", "aiff", "caf", "flac", "m4a", "ogg", "opus", "wma"];
 
 const ROTATION_STYLES: [&str; 3] = ["all around", "left-right", "don't rotate"];
 
@@ -60,6 +67,7 @@ pub fn build(dir: &Path) -> Result<(), String> {
         assets: Assets::default(),
         start: Start::choose(&programs),
         messages: messages(&programs),
+        sounds: Vec::new(),
     };
     let mut targets = vec![builder.stage(dir, &project, programs[0])?];
     for ((folder, name, sprite), program) in sprites.iter().zip(&programs[1..]) {
@@ -79,6 +87,9 @@ pub fn build(dir: &Path) -> Result<(), String> {
     let archive = builder.assets.archive(&json).map_err(|e| format!("cannot create {OUTPUT_FILE}: {e}"))?;
     write_atomic(&dir.join(OUTPUT_FILE), &archive)?;
     warn_about_messages(&scripts);
+    for (script, sounds) in scripts.iter().zip(&builder.sounds) {
+        warn_about_sounds(script, sounds);
+    }
     Ok(())
 }
 
@@ -123,6 +134,18 @@ fn warn_about_messages(scripts: &[Compiled]) {
     }
 }
 
+/// Scratch plays nothing if there is no sound with the name, or another one if the name starts with a number.
+fn warn_about_sounds(script: &Compiled, sounds: &[String]) {
+    let folder = Path::new(&script.shown_path).with_file_name(SOUNDS_DIR);
+    let known: Vec<String> = sounds.iter().map(|name| format!("\"{name}\"")).collect();
+    let known = if known.is_empty() { "no WAV or MP3 files".into() } else { known.join(", ") };
+    for (name, span) in script.program.sounds.iter().filter(|(name, _)| !sounds.contains(name)) {
+        let message = format!("there is no sound \"{name}\"; {} has {known}", folder.display());
+        let warning = Diagnostic { span: *span, message };
+        eprintln!("warning: {}", warning.render(&script.shown_path, &script.source));
+    }
+}
+
 fn compile(
     folder: &Path,
     name: &str,
@@ -142,6 +165,8 @@ struct Builder {
     assets: Assets,
     start: Start,
     messages: BTreeMap<String, String>,
+    /// The names of the sounds of each target so far.
+    sounds: Vec<Vec<String>>,
 }
 
 impl Builder {
@@ -235,6 +260,29 @@ impl Builder {
                 "rotationCenterY": config.pivot_y,
             }));
         }
+        let mut sounds = Vec::new();
+        let mut sound_names = Vec::new();
+        for File { name, extension, path } in find_sounds(&dir.join(SOUNDS_DIR))? {
+            let data = fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            if !is_sound(&data, &extension) {
+                eprintln!(
+                    "warning: {} is not a real {} file, so Scratch may not play it; convert it with a sound editor",
+                    path.display(),
+                    extension.to_uppercase()
+                );
+            }
+            // Scratch measures the length itself when it loads the project.
+            let id = self.assets.add(data, &extension);
+            sounds.push(json!({
+                "assetId": id,
+                "name": name,
+                "md5ext": format!("{id}.{extension}"),
+                "dataFormat": extension,
+                "format": "",
+            }));
+            sound_names.push(name);
+        }
+        self.sounds.push(sound_names);
         let initial = |variable: &VarRef| match (program.initial.get(&variable.id), variable.ty) {
             (Some(literal), _) => literal_json(literal),
             (None, _) if variable.is_list => json!([]),
@@ -254,7 +302,7 @@ impl Builder {
             "comments": {},
             "currentCostume": current,
             "costumes": entries,
-            "sounds": [],
+            "sounds": sounds,
         })))
     }
 }
@@ -278,18 +326,10 @@ impl Costume {
 
 /// Configured costumes first, then any other SVG in the folder. Both are in alphabetical order.
 fn find_costumes(dir: &Path, configured: &BTreeMap<String, CostumeConfig>) -> Result<Vec<Costume>, String> {
-    let problem = |e: std::io::Error| format!("cannot read {}: {e}", dir.display());
-    let mut others = Vec::new();
-    for entry in fs::read_dir(dir).map_err(problem)? {
-        let path = entry.map_err(problem)?.path();
-        let is_svg = path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("svg"));
-        if is_svg && path.is_file() {
-            let name = path.file_stem().and_then(|name| name.to_str());
-            let name = name.ok_or_else(|| format!("{} is not valid UTF-8", path.display()))?.to_owned();
-            others.push(Costume { name, path, config: CostumeConfig::default() });
-        }
-    }
-    others.sort_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));
+    let mut others: Vec<Costume> = find_files(dir, &["svg"])?
+        .into_iter()
+        .map(|File { name, path, .. }| Costume { name, path, config: CostumeConfig::default() })
+        .collect();
 
     let mut costumes = Vec::new();
     for (name, config) in configured {
@@ -306,6 +346,74 @@ fn find_costumes(dir: &Path, configured: &BTreeMap<String, CostumeConfig>) -> Re
     }
     costumes.append(&mut others);
     Ok(costumes)
+}
+
+/// The sounds in a folder, in alphabetical order.
+fn find_sounds(dir: &Path) -> Result<Vec<File>, String> {
+    // Git does not keep empty folders, so it may be missing.
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    for File { path, .. } in find_files(dir, &OTHER_SOUND_FORMATS)? {
+        eprintln!(
+            "warning: {} is left out, because Scratch only plays WAV and MP3 files; convert it with a sound editor",
+            path.display()
+        );
+    }
+    let sounds = find_files(dir, &SOUND_FORMATS)?;
+    match sounds.windows(2).find(|pair| pair[0].name == pair[1].name) {
+        Some([one, other]) => Err(format!(
+            "{} and {} would both be called \"{}\"; rename one of them",
+            one.path.display(),
+            other.path.display(),
+            one.name
+        )),
+        _ => Ok(sounds),
+    }
+}
+
+/// Whether a file starts like one of this format. Scratch replaces a sound that it cannot read with silence.
+fn is_sound(data: &[u8], extension: &str) -> bool {
+    if extension == "wav" {
+        return data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WAVE");
+    }
+    // Some programs put zeros before the sound. It starts with information about it, or with eleven bits that are
+    // set and then the version and layer. `01` is layer 3.
+    let start = data.iter().position(|byte| *byte != 0).unwrap_or(0);
+    let data = &data[start..];
+    data.starts_with(b"ID3") || matches!(data, [0xff, second, ..] if second & 0b1110_0110 == 0b1110_0010)
+}
+
+struct File {
+    /// Without the extension.
+    name: String,
+    /// In lower case.
+    extension: String,
+    path: PathBuf,
+}
+
+/// The files in a folder with one of these extensions, in alphabetical order.
+fn find_files(dir: &Path, extensions: &[&str]) -> Result<Vec<File>, String> {
+    let problem = |e: std::io::Error| format!("cannot read {}: {e}", dir.display());
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).map_err(problem)? {
+        let path = entry.map_err(problem)?.path();
+        let extension =
+            path.extension().and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase);
+        let Some(extension) = extension.filter(|extension| extensions.contains(&extension.as_str())) else {
+            continue;
+        };
+        // Macs put these next to the real files on some disks.
+        let is_mac_data = path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b"._"));
+        if is_mac_data || !path.is_file() {
+            continue;
+        }
+        let name = path.file_stem().and_then(|name| name.to_str());
+        let name = name.ok_or_else(|| format!("{} is not valid UTF-8", path.display()))?.to_owned();
+        files.push(File { name, extension, path });
+    }
+    files.sort_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));
+    Ok(files)
 }
 
 fn literal_json(literal: &Literal) -> Json {

@@ -221,6 +221,22 @@ fn go_backward(num layers) [stdcall] {
 
 // Sound
 
+fn play_sound(str name) [stdcall] {
+    __scratch_stdcall_hook_void("sound_play", "FIELD_BEGIN", "FIELD_END", "inputs", "sound_sounds_menu", "SOUND_MENU", name);
+}
+
+fn play_sound(num number) [stdcall] {
+    __scratch_stdcall_hook_void("sound_play", "FIELD_BEGIN", "FIELD_END", "inputs", "sound_sounds_menu", "SOUND_MENU", number);
+}
+
+fn play_sound_and_wait(str name) [stdcall] {
+    __scratch_stdcall_hook_void("sound_playuntildone", "FIELD_BEGIN", "FIELD_END", "inputs", "sound_sounds_menu", "SOUND_MENU", name);
+}
+
+fn play_sound_and_wait(num number) [stdcall] {
+    __scratch_stdcall_hook_void("sound_playuntildone", "FIELD_BEGIN", "FIELD_END", "inputs", "sound_sounds_menu", "SOUND_MENU", number);
+}
+
 fn stop_all_sounds() [stdcall] {
     __scratch_stdcall_hook_void("sound_stopallsounds");
 }

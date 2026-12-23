@@ -397,3 +397,75 @@ fn misspelled_messages_are_reported() {
     let sent = "warning: cat/script.spc:2:10: \"game over\" is sent, but no `on received(...)` waits for it";
     assert!(warnings.contains(sent), "{warnings}");
 }
+
+#[test]
+fn sounds_are_packaged() {
+    let dir = project();
+    let path = dir.path();
+    ok(path, &["sprite", "new", "cat"]);
+    let wav = b"RIFF\x04\0\0\0WAVE";
+    fs::write(path.join("sounds/pop.WAV"), wav).unwrap();
+    fs::write(path.join("sounds/again.wav"), wav).unwrap();
+    fs::write(path.join("sounds/._pop.wav"), "").unwrap();
+    fs::write(path.join("sounds/license.txt"), "").unwrap();
+    fs::write(path.join("cat/sounds/meow.mp3"), b"\0\0\xff\xfb\x90").unwrap();
+    fs::write(path.join("cat/sounds/purr.mp3"), b"ID3").unwrap();
+    fs::write(path.join("script.spc"), "on started { play_sound(\"pop\"); play_sound(1); }\n").unwrap();
+    let script = "fn play(str name) { play_sound(name); }\non started { play(\"x\"); play_sound_and_wait(\"meow\"); }\n";
+    fs::write(path.join("cat/script.spc"), script).unwrap();
+    let out = spc(path, &[]);
+    assert!(out.status.success() && out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let (json, files) = read_sb3(path);
+    let sounds = |target: usize| -> Vec<(String, String)> {
+        let sounds = json["targets"][target]["sounds"].as_array().unwrap();
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        for sound in sounds {
+            let file = format!("{}.{}", text(&sound["assetId"]), text(&sound["dataFormat"]));
+            assert_eq!(sound["md5ext"], file);
+            assert!(files.contains(&file), "{file} is missing");
+        }
+        sounds.iter().map(|sound| (text(&sound["name"]), text(&sound["dataFormat"]))).collect()
+    };
+    let named = |name: &str, format: &str| (name.to_owned(), format.to_owned());
+    assert_eq!(sounds(0), [named("again", "wav"), named("pop", "wav")]);
+    assert_eq!(sounds(1), [named("meow", "mp3"), named("purr", "mp3")]);
+    // The project, one empty costume, one file for both WAVs, and the two MP3s.
+    assert_eq!(files.len(), 5);
+
+    // Git does not keep empty folders.
+    fs::remove_dir_all(path.join("cat/sounds")).unwrap();
+    ok(path, &[]);
+    assert_eq!(read_sb3(path).0["targets"][1]["sounds"], json!([]));
+}
+
+#[test]
+fn sounds_that_would_not_play_are_reported() {
+    let dir = project();
+    let path = dir.path();
+    ok(path, &["sprite", "new", "cat"]);
+    fs::write(path.join("cat/sounds/meow.wav"), b"RIFF\x04\0\0\0WAVE").unwrap();
+    // The start of an AAC file and of an M4A file.
+    fs::write(path.join("cat/sounds/aac.mp3"), b"\xff\xf1\x50").unwrap();
+    fs::write(path.join("cat/sounds/m4a.wav"), b"\0\0\0\x1cftypM4A ").unwrap();
+    fs::write(path.join("cat/sounds/purr.ogg"), "OggS").unwrap();
+    fs::write(path.join("script.spc"), "on started { play_sound(\"meow\"); }\n").unwrap();
+    fs::write(path.join("cat/script.spc"), "on started {\n    play_sound_and_wait(\"Meow\");\n}\n").unwrap();
+    let out = spc(path, &[]);
+    assert!(out.status.success());
+    let warnings = String::from_utf8_lossy(&out.stderr);
+    for expected in [
+        "aac.mp3 is not a real MP3 file",
+        "m4a.wav is not a real WAV file",
+        "purr.ogg is left out, because Scratch only plays WAV and MP3 files",
+        "warning: script.spc:1:25: there is no sound \"meow\"; sounds has no WAV or MP3 files",
+        "warning: cat/script.spc:2:25: there is no sound \"Meow\"; ",
+        " has \"aac\", \"m4a\", \"meow\"",
+    ] {
+        assert!(warnings.contains(expected), "{expected}\n{warnings}");
+    }
+    assert_eq!(warnings.matches("warning: ").count(), 5, "{warnings}");
+
+    fs::write(path.join("cat/sounds/meow.mp3"), "ID3").unwrap();
+    fails(path, &[], "would both be called \"meow\"; rename one of them");
+}

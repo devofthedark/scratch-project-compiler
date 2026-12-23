@@ -3,11 +3,40 @@
 const fs = require('fs');
 
 const VirtualMachine = require('scratch-vm');
-// There is no renderer, audio or asset storage here, and the VM warns about that. It turns logging on when loaded.
+const {ScratchStorage} = require('scratch-storage');
+// There is no renderer here, and the VM warns about that. It turns logging on when loaded.
 require('minilog').disable();
 
 const MAX_STEPS = 200000;
 const PROMISE_WAIT = 1;
+
+/**
+ * Stands in for Scratch's audio engine, which needs a browser. Each sound takes a few turns to play. `log` gets the
+ * name of a sound when it starts, and `/name` when it is over.
+ */
+function audioEngine(log) {
+    let count = 0;
+    return {
+        decodeSoundPlayer: async sound => {
+            if (!sound.data || sound.data.length === 0) throw new Error(`${sound.name} has no data`);
+            return {id: ++count, name: sound.name, buffer: {sampleRate: 48000, length: sound.data.length}};
+        },
+        createBank: () => {
+            const players = {};
+            return {
+                addSoundPlayer: player => { players[player.id] = player; },
+                playSound: async (target, id) => {
+                    log.push(players[id].name);
+                    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+                    log.push(`/${players[id].name}`);
+                },
+                setEffects: () => {},
+                stopAllSounds: () => {},
+                stop: () => {}
+            };
+        }
+    };
+}
 
 /**
  * `answers` are typed in, one for each question a sprite asks. `actions` are done in order:
@@ -22,6 +51,9 @@ async function runProject(path, answers = [], actions = ['flag']) {
     vm.setTurboMode(true);
     vm.setCompatibilityMode(false);
     vm.runtime.currentStepTime = 1000 / 30;
+    const played = [];
+    vm.attachStorage(new ScratchStorage());
+    vm.attachAudioEngine(audioEngine(played));
     await vm.loadProject(fs.readFileSync(path));
     let asked = 0;
     let answered = 0;
@@ -74,6 +106,7 @@ async function runProject(path, answers = [], actions = ['flag']) {
         const {x, y} = target;
         targets[target.isStage ? 'Stage' : target.getName()] = {variables, lists, x, y};
     }
+    targets.Stage.lists.played = played;
     vm.quit();
     return targets;
 }

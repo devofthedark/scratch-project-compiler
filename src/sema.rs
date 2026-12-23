@@ -14,6 +14,9 @@ const HOOK_RETURN: &str = "__scratch_stdcall_hook_return";
 pub const STARTED_MESSAGE: &str = "on started";
 
 /// Functions that are part of the language, besides the conversions `num` and `str`, which are keywords.
+/// The block that holds the name of a sound.
+const SOUNDS_MENU: &str = "sound_sounds_menu";
+
 const BUILT_IN: [&str; 2] = ["join", "is_num"];
 
 /// Functions whose first argument is a list, and examples of the other arguments.
@@ -68,6 +71,8 @@ pub struct Script {
     /// The messages that the script sends and receives, and where.
     pub sent: Vec<(String, Span)>,
     pub received: Vec<(String, Span)>,
+    /// The sounds that the script plays by a written-out name, and where.
+    pub sounds: Vec<(String, Span)>,
 }
 
 #[derive(Debug)]
@@ -269,6 +274,7 @@ pub fn check(
         pauses: false,
         sent: Vec::new(),
         received: Vec::new(),
+        sounds: Vec::new(),
     };
     for item in library {
         match item {
@@ -287,8 +293,8 @@ pub fn check(
         }
     }
     checker.mark_used(&events);
-    let Checker { variables, functions, sent, received, .. } = checker;
-    Ok(Script { variables, functions, initial, events, sent, received })
+    let Checker { variables, functions, sent, received, sounds, .. } = checker;
+    Ok(Script { variables, functions, initial, events, sent, received, sounds })
 }
 
 struct Checker<'a> {
@@ -312,6 +318,7 @@ struct Checker<'a> {
     pauses: bool,
     sent: Vec<(String, Span)>,
     received: Vec<(String, Span)>,
+    sounds: Vec<(String, Span)>,
 }
 
 /// The function being checked.
@@ -1048,8 +1055,13 @@ impl Checker<'_> {
                 if let Expr::Param(index) = &slot.value {
                     let span = call.args[*index].span;
                     check_slot(&args[*index], &slot.kind, span)?;
-                    if let (SlotKind::Message, Expr::Text(message)) = (&slot.kind, &args[*index]) {
-                        self.sent.push((message.clone(), span));
+                    let list = match &slot.kind {
+                        SlotKind::Message => &mut self.sent,
+                        SlotKind::Menu(menu, _) if menu == SOUNDS_MENU => &mut self.sounds,
+                        _ => continue,
+                    };
+                    if let Expr::Text(name) = &args[*index] {
+                        list.push((name.clone(), span));
                     }
                 }
             }
@@ -1153,8 +1165,12 @@ impl Checker<'_> {
                 && matches!(checked, Expr::Param(_));
             if !filled_in_later {
                 check_slot(&checked, &kind, value.span)?;
-                if let (SlotKind::Message, Expr::Text(message)) = (&kind, &checked) {
-                    self.sent.push((message.clone(), value.span));
+                match (&kind, &checked) {
+                    (SlotKind::Message, Expr::Text(name)) => self.sent.push((name.clone(), value.span)),
+                    (SlotKind::Menu(menu, _), Expr::Text(name)) if menu == SOUNDS_MENU => {
+                        self.sounds.push((name.clone(), value.span));
+                    }
+                    _ => {}
                 }
             }
             slots.push(Slot { key, kind, value: checked });

@@ -1,0 +1,8 @@
+define "play %s" (name)
+  sound_play SOUND_MENU=@name
+event_whenflagclicked
+  sound_play SOUND_MENU=(sound_sounds_menu SOUND_MENU="pop")
+  sound_play SOUND_MENU=(operator_random FROM=1 TO=3)
+  sound_playuntildone SOUND_MENU=(sound_sounds_menu SOUND_MENU="pop")
+  sound_playuntildone SOUND_MENU=(sound_sounds_menu SOUND_MENU="2")
+  procedures_call "play %s" arg_0="pop"
