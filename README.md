@@ -125,7 +125,8 @@ Some things work differently from most languages, because of how Scratch runs pr
 
 - Function calls run before the rest of their statement, from left to right. In `a + next()`, `a` is read after `next`
   has run. Only `&&` and `||` finish their left side before a call on their right. `[stdcall]` functions are part of the
-  statement itself, so they do not run early.
+  statement itself, so they do not run early. Calls in the condition of a loop or `wait_until` run again before each
+  check.
 - Several `on` blocks can run at the same time, taking turns after each round of a loop and whenever one waits. If two of
   them change the same variable, check that it still makes sense when they do so in between. A function's own variables
   are safe: `spc` makes a copy of the function for each `on` block if it needs one, which you can see in the editor.
@@ -240,6 +241,7 @@ stage the ones in the `sounds/` folder of the project. Sounds can also be played
 | Function | What it does |
 |---|---|
 | `sleep(num)` | Wait for some seconds |
+| `wait_until(bool)` | Wait until a condition is true, as in `wait_until(touching("cat"))` |
 | `create_clone_of(str)` | Make a copy of a sprite, which runs its `on cloned` |
 | `create_clone()` | * Make a copy of this sprite |
 | `delete_clone()` | * Remove this copy and stop its scripts. Does nothing in the sprite itself |

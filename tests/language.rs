@@ -126,4 +126,7 @@ fn scripts_can_replace_library_functions() {
         let source = format!("fn {function}");
         compile(&source).unwrap_or_else(|e| panic!("{source}: {e}"));
     }
+    // This one is not in the library, but works the same way.
+    let source = "fn wait_until(num a, num b) -> num { return a; } on started { let c = wait_until(1, 2); }";
+    compile(source).unwrap();
 }

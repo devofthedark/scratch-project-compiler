@@ -654,6 +654,18 @@ impl Lowerer<'_> {
                 out.push(Block::If(condition, body, otherwise));
             }
             Stmt::While(condition, body) => self.repeat(condition, body, None, params, out),
+            Stmt::WaitUntil(condition) => {
+                let mut calls = Vec::new();
+                let condition = self.last_expr(condition, params, &mut calls);
+                if calls.is_empty() {
+                    let inputs = vec![("CONDITION".into(), HookInput::Value(Type::Bool, condition))];
+                    out.push(Block::Hook(HookBlock { opcode: "control_wait_until".into(), inputs }));
+                } else {
+                    // The block for waiting has no room for these, and they have to run before each check.
+                    out.extend(calls.iter().cloned());
+                    out.push(Block::RepeatUntil(condition, calls));
+                }
+            }
             Stmt::For { start, condition, step, body } => {
                 self.statement(start, params, out);
                 self.next_temporary = 0;

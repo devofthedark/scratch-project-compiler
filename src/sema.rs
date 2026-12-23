@@ -13,6 +13,9 @@ const HOOK_RETURN: &str = "__scratch_stdcall_hook_return";
 /// Sent by the compiler to start the `on started` blocks when they have to wait for something.
 pub const STARTED_MESSAGE: &str = "on started";
 
+/// Waits for a condition. It is not in the library, because a call in the condition has to run again for each check.
+const WAIT_UNTIL: &str = "wait_until";
+
 /// Functions that are part of the language, besides the conversions `num` and `str`, which are keywords.
 const BUILT_IN: [&str; 2] = ["join", "is_num"];
 
@@ -239,6 +242,7 @@ pub enum Stmt {
     /// The second list runs if the condition is false.
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     While(Expr, Vec<Stmt>),
+    WaitUntil(Expr),
     For {
         start: Box<Stmt>,
         condition: Expr,
@@ -718,6 +722,14 @@ impl Checker<'_> {
                 }
             }
             StmtKind::Call(call) if self.is_list_call(call) => self.list_command(call)?,
+            StmtKind::Call(call) if self.is_wait(call) => {
+                let [condition] = &call.args[..] else {
+                    let message = format!("`{WAIT_UNTIL}` needs exactly one condition");
+                    return fail(call.name.span, message);
+                };
+                self.pauses = true;
+                Stmt::WaitUntil(self.expect(condition, Type::Bool)?)
+            }
             StmtKind::Call(call) if self.built_in(call)?.is_some() => {
                 return fail(call.name.span, format!("the value of `{}` is not used", call.name.text));
             }
@@ -844,6 +856,11 @@ impl Checker<'_> {
 
     /// Whether this is one of the functions for lists. They only count as that if they are given one, so scripts can
     /// have their own functions with these names.
+    fn is_wait(&self, call: &ast::Call) -> bool {
+        // As with the library, a function of the script itself is used instead.
+        call.name.text == WAIT_UNTIL && !self.declared.contains(WAIT_UNTIL)
+    }
+
     fn is_list_call(&self, call: &ast::Call) -> bool {
         let is_list = |arg: &ast::Expr| match &arg.kind {
             ast::ExprKind::Variable(name) if self.find_param(name).is_none() => {
@@ -1068,6 +1085,9 @@ impl Checker<'_> {
             }
             let parts = call.args.iter().map(|arg| Ok(self.expr(arg)?.0)).collect::<Result<_>>()?;
             return Ok(Some((join(parts), Type::Str)));
+        }
+        if self.is_wait(call) {
+            return fail(call.name.span, format!("`{name}` does not return a value"));
         }
         if !matches!(name, "num" | "str" | "is_num") {
             return Ok(None);
