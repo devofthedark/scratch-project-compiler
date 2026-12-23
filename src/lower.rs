@@ -116,6 +116,7 @@ pub struct Stage {
 /// `target` is the sprite's name, or `.` for the stage.
 pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
     let mut names = Names { target, taken: stage.taken.clone(), created: Vec::new() };
+    let block_owner = if target == "." { "Stage" } else { target };
     // Top-level variables choose first, so that they keep the names they have in the source.
     let mut variables: Vec<Option<VarRef>> = vec![None; script.variables.len()];
     for top_level in [true, false] {
@@ -127,6 +128,7 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
                     ty: variable.ty,
                 }),
                 Scope::TopLevel if top_level => Some(names.create(&variable.name, target, variable.ty)),
+                Scope::Block if !top_level => Some(names.create(&variable.name, block_owner, variable.ty)),
                 Scope::Function(id) if !top_level => {
                     Some(names.create(&variable.name, &script.functions[id.0].name, variable.ty))
                 }
@@ -163,7 +165,6 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
         lowerer.function = Some(FunctionId(index));
         let mut body = lowerer.statements(statements, &Params::Own(function));
         let owned = lowerer.owned_variables(FunctionId(index));
-        clear_unset(&mut body, &owned);
         if *calls_itself {
             let recursion = Recursion { proccode: &lowerer.proccodes[index], owned };
             needs_stack |= recursion.protect(&mut body, BTreeSet::new());
@@ -179,9 +180,6 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
     if let Some(error) = lowerer.too_large {
         return Err(error);
     }
-    let top_level = script.variables.iter().zip(&lowerer.variables);
-    let top_level = top_level.filter(|(v, _)| v.scope == Scope::TopLevel).map(|(_, v)| v.clone()).collect();
-    clear_unset(&mut main, &top_level);
     if needs_stack {
         // Stopping the project mid-call leaves values behind.
         main.insert(0, Block::ClearStack);
@@ -746,21 +744,6 @@ struct Recursion<'a> {
 }
 
 type Live = BTreeSet<VarRef>;
-
-/// Scratch variables keep their values between calls and between runs. One that may be read before it is set,
-/// because its declaration was skipped, starts empty instead: at 0 if it holds a number.
-fn clear_unset(blocks: &mut Vec<Block>, owned: &Live) {
-    let unset = Recursion::before_all(blocks, Live::new());
-    let clear = unset.intersection(owned).map(|variable| {
-        let empty = match variable.ty {
-            Type::Num => Value::Number(0.0),
-            Type::Str => Value::Text(String::new()),
-            Type::Bool => literal_bool(false),
-        };
-        Block::Set(variable.clone(), empty)
-    });
-    blocks.splice(0..0, clear.collect::<Vec<_>>());
-}
 
 impl Recursion<'_> {
     /// Adds the saving and restoring. `live` is what is still needed after `blocks`. Returns whether any was added.

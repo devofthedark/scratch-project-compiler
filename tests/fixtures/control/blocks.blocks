@@ -1,0 +1,20 @@
+define "f" ()
+  data_setvariableto VALUE=4 VARIABLE=i
+  data_setvariableto VALUE=5 VARIABLE=f.i
+  control_if_else CONDITION=(operator_equals OPERAND1=$f.i OPERAND2=5)
+    data_setvariableto VALUE=6 VARIABLE=t
+  else
+    data_setvariableto VALUE=7 VARIABLE=t
+  data_setvariableto VALUE=$f.i VARIABLE=__scratch_compiler_function_return_value_.
+  control_stop STOP_OPTION="this script"
+event_whenflagclicked
+  data_setvariableto VALUE=0 VARIABLE=n
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$n OPERAND2=1))
+    data_setvariableto VALUE=1 VARIABLE=Stage.i
+    data_setvariableto VALUE=(operator_add NUM1=$n NUM2=$Stage.i) VARIABLE=n
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$n OPERAND2=2))
+    data_setvariableto VALUE=2 VARIABLE=Stage.i
+    data_setvariableto VALUE=(operator_add NUM1=$n NUM2=$Stage.i) VARIABLE=n
+  control_if CONDITION=(operator_gt OPERAND1=$n OPERAND2=5)
+    data_setvariableto VALUE="text" VARIABLE=Stage.i.2
+  data_setvariableto VALUE=3 VARIABLE=i

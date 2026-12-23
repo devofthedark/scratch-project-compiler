@@ -1,9 +1,0 @@
-event_whenflagclicked
-  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=flag
-  data_setvariableto VALUE="" VARIABLE=word
-  data_setvariableto VALUE=1 VARIABLE=x
-  control_if CONDITION=(operator_equals OPERAND1=$x OPERAND2=2)
-    data_setvariableto VALUE="a" VARIABLE=word
-    data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=flag
-  data_setvariableto VALUE=$word VARIABLE=copy
-  data_setvariableto VALUE=$flag VARIABLE=same

@@ -57,7 +57,10 @@ The project folder is the stage, and each sprite has a folder of its own. Every 
 - `&&` and `||` stop early: in `a > 0 && check(a)`, `check` only runs if `a > 0`.
 - `fn name(num a, str b) -> num { }` creates a function. Leave out `-> num` if it returns nothing. Functions have to
   come before the code that uses them, can call themselves, and can share a name if their parameter types differ.
-- Variables created in a function only exist there. Variables of the stage can be used by every sprite.
+- A variable only exists inside the `{ }` that creates it, so two loops can both have an `i`. To use a variable after an
+  `if` or `while`, create it before. A name cannot be used again while its variable still exists, except that a function
+  can have its own variable with the name of one outside it.
+- Variables that the stage creates outside every `{ }` can be used by every sprite.
 - `[stdcall]` functions stand for a single Scratch block, like the ones below.
 
 Two things work differently from most languages, because of how Scratch runs projects:

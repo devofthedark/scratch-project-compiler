@@ -23,10 +23,16 @@ pub struct FunctionId(pub usize);
 pub enum Scope {
     /// Declared by the stage's script and shared with every sprite.
     Stage,
+    /// Outside every function and block.
     TopLevel,
+    /// In a block outside every function.
+    Block,
+    /// Anywhere in a function.
     Function(FunctionId),
 }
 
+/// One variable in the project. Blocks that declare the same name and type can share one, as long as they are not
+/// inside each other.
 #[derive(Debug)]
 pub struct Variable {
     pub name: String,
@@ -133,7 +139,7 @@ pub enum Expr {
 
 /// Checks one script. `stage` holds the variables shared by the stage; it is empty for the stage itself.
 pub fn check(items: &[ast::Item], stage: &BTreeMap<String, Type>) -> Result<Script> {
-    let variables = stage
+    let variables: Vec<Variable> = stage
         .iter()
         .map(|(name, ty)| Variable { name: name.clone(), ty: *ty, scope: Scope::Stage })
         .collect();
@@ -141,8 +147,14 @@ pub fn check(items: &[ast::Item], stage: &BTreeMap<String, Type>) -> Result<Scri
         ast::Item::Function(function) => Some(function.name.text.as_str()),
         ast::Item::Statement(_) => None,
     });
-    let mut checker =
-        Checker { variables, functions: Vec::new(), current: None, declared: declared.collect() };
+    let mut checker = Checker {
+        visible: (0..variables.len()).map(VarId).collect(),
+        variables,
+        functions: Vec::new(),
+        current: None,
+        block_depth: 0,
+        declared: declared.collect(),
+    };
     let mut main = Vec::new();
     for item in items {
         match item {
@@ -155,8 +167,12 @@ pub fn check(items: &[ast::Item], stage: &BTreeMap<String, Type>) -> Result<Scri
 
 struct Checker<'a> {
     variables: Vec<Variable>,
+    /// The variables that exist at this point. Later ones hide earlier ones with the same name.
+    visible: Vec<VarId>,
     functions: Vec<Function>,
     current: Option<Current>,
+    /// How many blocks the current statement is in, including the body of a function.
+    block_depth: usize,
     /// Every function name in the script, including the ones that have not been checked yet.
     declared: BTreeSet<&'a str>,
 }
@@ -222,7 +238,7 @@ impl Checker<'_> {
                 returns: function.returns,
                 body: FunctionBody::Block { statements: Vec::new(), calls_itself: false },
             });
-            let statements = self.statements(&function.body)?;
+            let statements = self.block(&function.body)?;
             self.functions.pop();
             if let Some(ty) = function.returns
                 && !always_returns(&statements)
@@ -266,8 +282,14 @@ impl Checker<'_> {
         )
     }
 
-    fn statements(&mut self, statements: &[ast::Stmt]) -> Result<Vec<Stmt>> {
-        statements.iter().map(|statement| self.statement(statement)).collect()
+    /// The statements of a block. Variables declared in it stop existing at its end.
+    fn block(&mut self, statements: &[ast::Stmt]) -> Result<Vec<Stmt>> {
+        let outside = self.visible.len();
+        self.block_depth += 1;
+        let checked = statements.iter().map(|statement| self.statement(statement)).collect();
+        self.block_depth -= 1;
+        self.visible.truncate(outside);
+        checked
     }
 
     fn statement(&mut self, statement: &ast::Stmt) -> Result<Stmt> {
@@ -278,9 +300,16 @@ impl Checker<'_> {
                 if self.find_param(&name.text).is_some() {
                     return fail(name.span, format!("variable `{}` already exists", name.text));
                 }
-                if let Some(VarId(other)) = self.find_variable(&name.text) {
+                let scope = match &self.current {
+                    Some(function) => Scope::Function(function.id),
+                    None if self.block_depth > 0 => Scope::Block,
+                    None => Scope::TopLevel,
+                };
+                // A function can hide variables from outside it, so that it does not have to know about them.
+                let other = self.find_variable(&name.text).map(|id| self.variables[id.0].scope);
+                if let Some(other) = other.filter(|other| self.current.is_none() || *other == scope) {
                     let mut message = format!("variable `{}` already exists", name.text);
-                    if self.variables[other].scope == Scope::Stage {
+                    if other == Scope::Stage {
                         message += ": the stage's script declares it, and shares it with every sprite";
                     }
                     return fail(name.span, message);
@@ -290,16 +319,14 @@ impl Checker<'_> {
                     Some(ty) => (self.declared_value(name, *ty, value)?, *ty),
                     None => self.expr(value)?,
                 };
-                let scope = self.current.as_ref().map_or(Scope::TopLevel, |f| Scope::Function(f.id));
-                self.variables.push(Variable { name: name.text.clone(), ty, scope });
-                Stmt::Set(VarId(self.variables.len() - 1), value)
+                Stmt::Set(self.declare(&name.text, ty, scope), value)
             }
             StmtKind::Assign { name, value } => {
                 if self.find_param(&name.text).is_some() {
                     return fail(name.span, format!("cannot assign to parameter `{}`", name.text));
                 }
                 let Some(variable) = self.find_variable(&name.text) else {
-                    return fail(name.span, format!("variable `{}` does not exist", name.text));
+                    return fail(name.span, self.missing_variable(&name.text));
                 };
                 Stmt::Set(variable, self.expect(value, self.variables[variable.0].ty)?)
             }
@@ -323,13 +350,11 @@ impl Checker<'_> {
                 (Callee::Hook(hook), _) => Stmt::Hook(hook),
             },
             StmtKind::Return(value) => Stmt::Return(self.return_value(value.as_ref(), statement.span)?),
-            StmtKind::If { condition, body, otherwise } => Stmt::If(
-                self.expect(condition, Type::Bool)?,
-                self.statements(body)?,
-                self.statements(otherwise)?,
-            ),
+            StmtKind::If { condition, body, otherwise } => {
+                Stmt::If(self.expect(condition, Type::Bool)?, self.block(body)?, self.block(otherwise)?)
+            }
             StmtKind::While { condition, body } => {
-                Stmt::While(self.expect(condition, Type::Bool)?, self.statements(body)?)
+                Stmt::While(self.expect(condition, Type::Bool)?, self.block(body)?)
             }
         })
     }
@@ -389,7 +414,7 @@ impl Checker<'_> {
                 } else if let Some(variable) = self.find_variable(name) {
                     (Expr::Variable(variable), self.variables[variable.0].ty)
                 } else {
-                    return fail(expr.span, format!("variable `{name}` does not exist"));
+                    return fail(expr.span, self.missing_variable(name));
                 }
             }
             ExprKind::Call(call) => {
@@ -628,17 +653,35 @@ impl Checker<'_> {
     }
 
     fn find_variable(&self, name: &str) -> Option<VarId> {
-        let here = self.current.as_ref().map(|function| function.id);
-        self.variables
-            .iter()
-            .position(|variable| {
-                variable.name == name
-                    && match variable.scope {
-                        Scope::Stage | Scope::TopLevel => true,
-                        Scope::Function(id) => Some(id) == here,
-                    }
-            })
-            .map(VarId)
+        self.visible.iter().rev().copied().find(|id| self.variables[id.0].name == name)
+    }
+
+    /// Makes a variable visible until the end of the current block.
+    fn declare(&mut self, name: &str, ty: Type, scope: Scope) -> VarId {
+        // One from a block that has ended is not needed any more, unless other scripts can see it.
+        let ended = self.variables.iter().enumerate().position(|(index, variable)| {
+            !matches!(scope, Scope::Stage | Scope::TopLevel)
+                && (variable.name.as_str(), variable.ty, variable.scope) == (name, ty, scope)
+                && !self.visible.contains(&VarId(index))
+        });
+        let id = VarId(ended.unwrap_or(self.variables.len()));
+        if ended.is_none() {
+            self.variables.push(Variable { name: name.into(), ty, scope });
+        }
+        self.visible.push(id);
+        id
+    }
+
+    /// The error for a variable that does not exist here.
+    fn missing_variable(&self, name: &str) -> String {
+        let here = self.current.as_ref().map_or(Scope::Block, |function| Scope::Function(function.id));
+        if self.variables.iter().any(|variable| variable.name == name && variable.scope == here) {
+            format!(
+                "variable `{name}` only exists inside the `{{ }}` that declares it; to use it here, declare it before the `{{`"
+            )
+        } else {
+            format!("variable `{name}` does not exist")
+        }
     }
 
     fn find_function(&self, name: &str, args: &[Type]) -> Option<FunctionId> {
