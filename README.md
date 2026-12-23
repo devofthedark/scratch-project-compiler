@@ -50,7 +50,9 @@ The project folder is the stage, and each sprite has a folder of its own. Every 
 - `+` only adds numbers. `join("Score: ", score)` makes text out of two or more values.
 - `num(...)` turns text into a number, but gives 0 if it is not one, so check it with `is_num(...)` first. `str(...)` turns
   a number into text.
-- `if (...) { }` and `while (...) { }` need a `bool`, such as a comparison. There is no `else` yet.
+- `if (...) { }` and `while (...) { }` need a `bool`, such as a comparison. After an `if` you can add
+  `else if (...) { }` and `else { }`.
+- `&&` and `||` stop early: in `a > 0 && check(a)`, `check` only runs if `a > 0`.
 - `fn name(num a, str b) -> num { }` creates a function. Leave out `-> num` if it returns nothing. Functions have to
   come before the code that uses them, can call themselves, and can share a name if their parameter types differ.
 - Variables created in a function only exist there. Variables of the stage can be used by every sprite.
@@ -58,9 +60,9 @@ The project folder is the stage, and each sprite has a folder of its own. Every 
 
 Two things work differently from most languages, because of how Scratch runs projects:
 
-- Function calls run before the rest of their statement, from left to right. In `a > 0 && check(a)`, `check` always
-  runs. In `a + next()`, `a` is read after `next` has run. `[stdcall]` functions are part of the statement itself, so
-  they do not run early.
+- Function calls run before the rest of their statement, from left to right. In `a + next()`, `a` is read after `next`
+  has run. Only `&&` and `||` finish their left side before a call on their right. `[stdcall]` functions are part of the
+  statement itself, so they do not run early.
 - Scratch starts the scripts of the sprites before the stage's, and variables keep their values from the last run. If a
   sprite needs a stage variable right away, end the stage's script with `num ready = 1;` and start the sprite's with
   `ready = 0; while (ready == 0) { }`. Without `ready = 0;`, the sprite only waits the first time the project runs.

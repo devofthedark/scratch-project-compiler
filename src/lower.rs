@@ -2,7 +2,10 @@
 //!
 //! Scratch custom blocks cannot be used as values, so every call to one is moved in front of the statement that
 //! needs it, and its result is kept in a temporary variable. A consequence is that calls run before the rest of
-//! their statement, left to right, even on the right of `&&` and `||`. Everything else is read after them.
+//! their statement, left to right. Everything else is read after them.
+//!
+//! The exception is a call on the right of `&&` or `||`. The left side is worked out first, and the call goes inside
+//! an `if` block, so that it only runs if the left side does not decide the result.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -50,7 +53,8 @@ pub enum Block {
         args: Vec<Value>,
     },
     Hook(HookBlock),
-    If(Value, Vec<Block>),
+    /// The second list runs if the condition is false.
+    If(Value, Vec<Block>, Vec<Block>),
     RepeatUntil(Value, Vec<Block>),
     Stop,
     /// Adds a variable's value to the end of the stack.
@@ -335,10 +339,11 @@ impl Lowerer<'_> {
                 }
                 out.push(Block::Stop);
             }
-            Stmt::If(condition, body) => {
+            Stmt::If(condition, body, otherwise) => {
                 let condition = self.last_expr(condition, params, out);
                 let body = self.statements(body, params);
-                out.push(Block::If(condition, body));
+                let otherwise = self.statements(otherwise, params);
+                out.push(Block::If(condition, body, otherwise));
             }
             Stmt::While(condition, body) => {
                 let mut calls = Vec::new();
@@ -369,6 +374,11 @@ impl Lowerer<'_> {
     fn release_for(&mut self, args: &[Value], out: &mut Vec<Block>) {
         let mut reads = BTreeSet::new();
         args.iter().for_each(|arg| collect_reads(arg, &mut reads));
+        self.release_read(reads, out);
+    }
+
+    /// Adds the held back copies that are among `reads`, and the ones those need.
+    fn release_read(&mut self, mut reads: BTreeSet<VarRef>, out: &mut Vec<Block>) {
         // A copy can only use the ones before it.
         for (variable, value) in self.delayed.iter().rev() {
             if reads.contains(variable) {
@@ -418,6 +428,9 @@ impl Lowerer<'_> {
                 operator(Operator::Subtract, Value::Number(0.0), operand)
             }
             Expr::Not(operand) => not(self.expr(operand, params, out)),
+            Expr::Binary(op @ (BinaryOp::And | BinaryOp::Or), left, right) if self.contains_call(right) => {
+                self.short_circuit(*op == BinaryOp::And, left, right, params, out)
+            }
             Expr::Binary(op, left, right) => {
                 let left = self.expr(left, params, out);
                 let right = self.expr(right, params, out);
@@ -441,6 +454,37 @@ impl Lowerer<'_> {
                 operator(Operator::Equal, number, value)
             }
         }
+    }
+
+    /// `left && right` if `is_and`, else `left || right`, where `right` has calls that may have to be skipped.
+    fn short_circuit(
+        &mut self,
+        is_and: bool,
+        left: &Expr,
+        right: &Expr,
+        params: &Params,
+        out: &mut Vec<Block>,
+    ) -> Value {
+        let left = self.expr(left, params, out);
+        self.release_for(std::slice::from_ref(&left), out);
+        let result = self.temporary();
+        out.push(Block::Set(result.clone(), left));
+
+        // Copies made on the right stay inside the `if`. Ones from before it may also be needed after it, so they
+        // cannot be made there.
+        let earlier = std::mem::take(&mut self.delayed);
+        let mut body = Vec::new();
+        let right = self.last_expr(right, params, &mut body);
+        body.push(Block::Set(result.clone(), right));
+        self.delayed = earlier;
+        let mut reads = BTreeSet::new();
+        collect_used(&body, &mut reads);
+        self.release_read(reads, out);
+
+        let result = Value::Variable(result);
+        let undecided = if is_and { result.clone() } else { not(result.clone()) };
+        out.push(Block::If(undecided, body, Vec::new()));
+        result
     }
 
     /// The block for a call to a `[stdcall]` function.
@@ -652,30 +696,37 @@ fn collect_hook_reads(hook: &HookBlock, reads: &mut BTreeSet<VarRef>) {
     }
 }
 
-fn used_variables(procedures: &[Procedure], main: &[Block]) -> BTreeSet<VarRef> {
-    fn visit(blocks: &[Block], used: &mut BTreeSet<VarRef>) {
-        for block in blocks {
-            match block {
-                Block::Set(variable, value) => {
-                    used.insert(variable.clone());
-                    collect_reads(value, used);
-                }
-                Block::If(condition, body) | Block::RepeatUntil(condition, body) => {
-                    collect_reads(condition, used);
-                    visit(body, used);
-                }
-                Block::Call { args, .. } => args.iter().for_each(|arg| collect_reads(arg, used)),
-                Block::Hook(hook) => collect_hook_reads(hook, used),
-                Block::Push(variable) | Block::Restore(variable) => {
-                    used.insert(variable.clone());
-                }
-                Block::Stop | Block::RemoveLast | Block::ClearStack => {}
+/// Adds every variable the blocks read or set to `used`.
+fn collect_used(blocks: &[Block], used: &mut BTreeSet<VarRef>) {
+    for block in blocks {
+        match block {
+            Block::Set(variable, value) => {
+                used.insert(variable.clone());
+                collect_reads(value, used);
             }
+            Block::If(condition, body, otherwise) => {
+                collect_reads(condition, used);
+                collect_used(body, used);
+                collect_used(otherwise, used);
+            }
+            Block::RepeatUntil(condition, body) => {
+                collect_reads(condition, used);
+                collect_used(body, used);
+            }
+            Block::Call { args, .. } => args.iter().for_each(|arg| collect_reads(arg, used)),
+            Block::Hook(hook) => collect_hook_reads(hook, used),
+            Block::Push(variable) | Block::Restore(variable) => {
+                used.insert(variable.clone());
+            }
+            Block::Stop | Block::RemoveLast | Block::ClearStack => {}
         }
     }
+}
+
+fn used_variables(procedures: &[Procedure], main: &[Block]) -> BTreeSet<VarRef> {
     let mut used = BTreeSet::new();
-    procedures.iter().for_each(|procedure| visit(&procedure.body, &mut used));
-    visit(main, &mut used);
+    procedures.iter().for_each(|procedure| collect_used(&procedure.body, &mut used));
+    collect_used(main, &mut used);
     used
 }
 
@@ -721,7 +772,10 @@ impl Recursion<'_> {
                     blocks.extend(saved.into_iter().rev().map(Block::Push));
                     continue;
                 }
-                Block::If(_, body) => changed |= self.protect(body, live.clone()),
+                Block::If(_, body, otherwise) => {
+                    changed |= self.protect(body, live.clone());
+                    changed |= self.protect(otherwise, live.clone());
+                }
                 Block::RepeatUntil(..) => {
                     let at_check = Self::before(&block, live.clone());
                     if let Block::RepeatUntil(_, body) = &mut block {
@@ -750,8 +804,10 @@ impl Recursion<'_> {
             }
             Block::Call { args, .. } => args.iter().for_each(|arg| collect_reads(arg, &mut live)),
             Block::Hook(hook) => collect_hook_reads(hook, &mut live),
-            Block::If(condition, body) => {
-                live.append(&mut Self::before_all(body, live.clone()));
+            Block::If(condition, body, otherwise) => {
+                let mut either = Self::before_all(body, live.clone());
+                live = Self::before_all(otherwise, live);
+                live.append(&mut either);
                 collect_reads(condition, &mut live);
             }
             Block::RepeatUntil(condition, body) => {

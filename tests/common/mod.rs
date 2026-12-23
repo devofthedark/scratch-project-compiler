@@ -101,6 +101,11 @@ impl<'a> Graph<'a> {
             if let Some(inner) = block["inputs"].get("SUBSTACK") {
                 self.stack(&inner[1], id, depth + 1, out);
             }
+            if let Some(inner) = block["inputs"].get("SUBSTACK2") {
+                assert_eq!(block["opcode"], "control_if_else");
+                *out += &format!("{}else\n", "  ".repeat(depth));
+                self.stack(&inner[1], id, depth + 1, out);
+            }
             next = &block["next"];
             assert!(next.is_null() || block["opcode"] != "control_stop", "a block follows a stop block");
             parent = id.to_owned();
@@ -119,7 +124,7 @@ impl<'a> Graph<'a> {
         }
         let mut parts = Vec::new();
         for (key, input) in block["inputs"].as_object().unwrap() {
-            if key != "SUBSTACK" {
+            if !key.starts_with("SUBSTACK") {
                 // These slots hold a condition, which has nothing to show when it is taken out.
                 let is_condition = key == "CONDITION"
                     || (key.starts_with("OPERAND")

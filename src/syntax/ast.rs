@@ -71,6 +71,8 @@ pub enum StmtKind {
     If {
         condition: Expr,
         body: Vec<Stmt>,
+        /// Empty without an `else`. An `else if` is another `If` in here.
+        otherwise: Vec<Stmt>,
     },
     While {
         condition: Expr,

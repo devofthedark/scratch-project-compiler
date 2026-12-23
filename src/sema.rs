@@ -107,7 +107,8 @@ pub enum Stmt {
     Call(Call),
     Hook(Hook),
     Return(Option<Expr>),
-    If(Expr, Vec<Stmt>),
+    /// The second list runs if the condition is false.
+    If(Expr, Vec<Stmt>, Vec<Stmt>),
     While(Expr, Vec<Stmt>),
 }
 
@@ -320,9 +321,11 @@ impl Checker<'_> {
                 (Callee::Hook(hook), _) => Stmt::Hook(hook),
             },
             StmtKind::Return(value) => Stmt::Return(self.return_value(value.as_ref(), statement.span)?),
-            StmtKind::If { condition, body } => {
-                Stmt::If(self.expect(condition, Type::Bool)?, self.statements(body)?)
-            }
+            StmtKind::If { condition, body, otherwise } => Stmt::If(
+                self.expect(condition, Type::Bool)?,
+                self.statements(body)?,
+                self.statements(otherwise)?,
+            ),
             StmtKind::While { condition, body } => {
                 Stmt::While(self.expect(condition, Type::Bool)?, self.statements(body)?)
             }
@@ -699,9 +702,13 @@ fn join(mut parts: Vec<Expr>) -> Expr {
     Expr::Join(Box::new(join(parts)), Box::new(join(right)))
 }
 
-/// `if` and `while` bodies may be skipped, so only a `return` directly in the list counts.
+/// A `while` body may be skipped, and so may one half of an `if`, so an `if` only counts if both halves return.
 fn always_returns(statements: &[Stmt]) -> bool {
-    statements.iter().any(|statement| matches!(statement, Stmt::Return(_)))
+    statements.iter().any(|statement| match statement {
+        Stmt::Return(_) => true,
+        Stmt::If(_, body, otherwise) => always_returns(body) && always_returns(otherwise),
+        _ => false,
+    })
 }
 
 fn signature(name: &str, params: impl IntoIterator<Item = Type>) -> String {

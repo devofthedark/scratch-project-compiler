@@ -166,7 +166,16 @@ impl Generator<'_> {
                 contents
             }
             Block::Hook(hook) => self.hook(hook, id),
-            Block::If(condition, body) => self.branch("control_if", condition, body, id),
+            Block::If(condition, body, otherwise) if otherwise.is_empty() => {
+                self.branch("control_if", condition, body, id)
+            }
+            Block::If(condition, body, otherwise) => {
+                let contents = self.branch("control_if_else", condition, body, id);
+                match self.stack(otherwise, id) {
+                    Some(first) => contents.input("SUBSTACK2", json!([2, first])),
+                    None => contents,
+                }
+            }
             Block::RepeatUntil(condition, body) => self.branch("control_repeat_until", condition, body, id),
             Block::Stop => Contents::new("control_stop")
                 .field("STOP_OPTION", json!(["this script", null]))
@@ -266,9 +275,11 @@ fn height(blocks: &[Block]) -> usize {
             Block::Set(_, value) => (size(value).0, 0),
             Block::Call { args, .. } => (args.iter().map(|arg| size(arg).0).max().unwrap_or(0), 0),
             Block::Hook(hook) => (hook_size(hook).0, 0),
-            Block::If(condition, body) | Block::RepeatUntil(condition, body) => {
-                (size(condition).0, 60 + height(body))
-            }
+            Block::If(condition, body, otherwise) => (
+                size(condition).0,
+                60 + height(body) + if otherwise.is_empty() { 0 } else { 40 + height(otherwise) },
+            ),
+            Block::RepeatUntil(condition, body) => (size(condition).0, 60 + height(body)),
             Block::Restore(_) => (1, 0),
             Block::Stop | Block::Push(_) | Block::RemoveLast | Block::ClearStack => (0, 0),
         };

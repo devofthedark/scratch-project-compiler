@@ -135,10 +135,8 @@ impl Parser {
         let kind = match self.peek().kind.clone() {
             TokenKind::Symbol("if") => {
                 let (condition, body) = self.condition_and_block()?;
-                if self.at("else") {
-                    return fail(self.peek().span, "`else` is not supported");
-                }
-                StmtKind::If { condition, body }
+                let otherwise = self.otherwise()?;
+                StmtKind::If { condition, body, otherwise }
             }
             TokenKind::Symbol("while") => {
                 let (condition, body) = self.condition_and_block()?;
@@ -154,6 +152,17 @@ impl Parser {
             }
         };
         Ok(Stmt { kind, span: start.to(self.previous_span()) })
+    }
+
+    /// The `else` part of an `if`, which may be missing.
+    fn otherwise(&mut self) -> Result<Vec<Stmt>> {
+        if self.accept("else").is_none() {
+            Ok(Vec::new())
+        } else if self.at("if") {
+            Ok(vec![self.nested(Self::statement)?])
+        } else {
+            self.block()
+        }
     }
 
     fn condition_and_block(&mut self) -> Result<(Expr, Vec<Stmt>)> {
@@ -376,6 +385,7 @@ mod tests {
         assert!(error(&format!("x = {}1;", "(".repeat(deep))).contains("nested too deeply"));
         assert!(error(&format!("x = {}1;", "!".repeat(deep))).contains("nested too deeply"));
         assert!(error(&"if (a) {".repeat(deep)).contains("nested too deeply"));
+        assert!(error(&"if (a) { } else ".repeat(deep)).contains("nested too deeply"));
         assert!(error(&format!("x = 1{};", "+1".repeat(deep))).contains("too long"));
         assert!(parse(&format!("x = 1{};", "+1".repeat(2900))).is_ok());
     }
