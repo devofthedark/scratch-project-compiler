@@ -1,10 +1,14 @@
 //! Runs every program in `tests/fixtures`.
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
-use spc::{sema, syntax::parser};
+use serde_json::{Map, Value};
+use spc::codegen::{self, BlockIds};
+use spc::lower::Stage;
 
 /// The `.spc` files of a fixture folder, with the text of the matching `.{expected}` file.
 fn fixtures(folder: &str, expected: &str) -> Vec<(String, String, String)> {
@@ -23,18 +27,26 @@ fn fixtures(folder: &str, expected: &str) -> Vec<(String, String, String)> {
     found
 }
 
-fn check(source: &str) -> Result<sema::Script, String> {
-    parser::parse(source).and_then(|items| sema::check(&items, &BTreeSet::new())).map_err(|e| {
+/// Compiles a stage script, and checks that it only uses variables it creates.
+fn compile(source: &str) -> Result<Map<String, Value>, String> {
+    let (program, _) = spc::compile_script(source, ".", &Stage::default()).map_err(|e| {
         let (line, column) = e.position(source);
         format!("{line}:{column}: {}", e.message)
-    })
+    })?;
+    let blocks = codegen::generate(&program, &mut BlockIds::default());
+    let mut used = BTreeSet::new();
+    common::references(&Value::Object(blocks.clone()), &mut used);
+    let created: BTreeSet<_> =
+        program.variables.iter().chain(&program.stack).map(|v| (v.id.clone(), v.name.clone())).collect();
+    assert!(used.is_subset(&created), "undeclared: {:?}", used.difference(&created));
+    Ok(blocks)
 }
 
 #[test]
 fn invalid_programs_are_rejected_at_the_right_place() {
     let mut failures = Vec::new();
     for (name, source, expected) in fixtures("errors", "error") {
-        match check(&source) {
+        match compile(&source) {
             Ok(_) => failures.push(format!("{name}: accepted")),
             Err(error) if !error.starts_with(expected.trim_end()) => {
                 failures.push(format!("{name}:\n  expected {expected}  found    {error}"));
@@ -46,10 +58,18 @@ fn invalid_programs_are_rejected_at_the_right_place() {
 }
 
 #[test]
-fn valid_programs_are_accepted() {
-    for (name, source, _) in fixtures("baseline", "blocks").into_iter().chain(fixtures("fixed", "blocks")) {
-        check(&source).unwrap_or_else(|e| panic!("{name}: {e}"));
+fn valid_programs_produce_the_expected_blocks() {
+    let mut failures = Vec::new();
+    for (name, source, expected) in
+        fixtures("baseline", "blocks").into_iter().chain(fixtures("fixed", "blocks"))
+    {
+        let blocks = compile(&source).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let found = common::dump(&blocks);
+        if found != expected {
+            failures.push(format!("{name}\n--- expected\n{expected}--- found\n{found}"));
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
@@ -58,6 +78,7 @@ fn the_readme_compiles() {
     let programs: Vec<&str> = readme.split("```").skip(1).step_by(2).filter(|b| b.contains("fn ")).collect();
     assert!(programs.len() >= 2);
     for program in programs {
-        check(program.trim_start_matches("spc")).unwrap_or_else(|e| panic!("{e}"));
+        let blocks = compile(program.trim_start_matches("spc")).unwrap_or_else(|e| panic!("{e}"));
+        common::dump(&blocks);
     }
 }

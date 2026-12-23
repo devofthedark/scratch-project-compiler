@@ -1,0 +1,280 @@
+//! Writes a lowered program as the JSON blocks of a Scratch 3 target.
+
+use serde_json::{Map, Value as Json, json};
+
+use crate::lower::{Block, HookBlock, HookInput, Operator, Procedure, Program, Value, VarRef};
+use crate::sema::Type;
+use crate::syntax::ast::number_text;
+
+/// Codes for the values Scratch writes directly into an input.
+const NUMBER: u8 = 4;
+const INTEGER: u8 = 7;
+const TEXT: u8 = 10;
+const VARIABLE: u8 = 12;
+
+/// Produces block identifiers that are unique across the whole project.
+#[derive(Debug, Default)]
+pub struct BlockIds(usize);
+
+impl BlockIds {
+    fn next(&mut self) -> String {
+        self.0 += 1;
+        format!("id_{}", self.0 - 1)
+    }
+}
+
+pub fn generate(program: &Program, ids: &mut BlockIds) -> Map<String, Json> {
+    let mut generator = Generator { ids, blocks: Map::new(), stack: program.stack.as_ref() };
+    let start = generator.ids.next();
+    let first = generator.stack(&program.main, &start);
+    generator.script(start, "event_whenflagclicked", json!({}), first);
+    for procedure in &program.procedures {
+        generator.procedure(procedure);
+    }
+    generator.blocks
+}
+
+struct Generator<'a> {
+    ids: &'a mut BlockIds,
+    blocks: Map<String, Json>,
+    stack: Option<&'a VarRef>,
+}
+
+/// The parts of a block that differ between opcodes.
+struct Contents {
+    opcode: String,
+    inputs: Map<String, Json>,
+    fields: Map<String, Json>,
+    mutation: Option<Json>,
+}
+
+impl Contents {
+    fn new(opcode: &str) -> Self {
+        Contents { opcode: opcode.into(), inputs: Map::new(), fields: Map::new(), mutation: None }
+    }
+
+    fn input(mut self, key: &str, value: Json) -> Self {
+        self.inputs.insert(key.into(), value);
+        self
+    }
+
+    fn field(mut self, key: &str, value: Json) -> Self {
+        self.fields.insert(key.into(), value);
+        self
+    }
+
+    fn mutation(mut self, mut mutation: Json) -> Self {
+        mutation["tagName"] = json!("mutation");
+        mutation["children"] = json!([]);
+        self.mutation = Some(mutation);
+        self
+    }
+}
+
+impl Generator<'_> {
+    fn insert(&mut self, id: String, parent: &str, next: Option<&str>, shadow: bool, contents: Contents) {
+        let mut block = json!({
+            "opcode": contents.opcode,
+            "inputs": contents.inputs,
+            "fields": contents.fields,
+            "next": next,
+            "parent": parent,
+            "shadow": shadow,
+            "topLevel": false,
+        });
+        if let Some(mutation) = contents.mutation {
+            block["mutation"] = mutation;
+        }
+        self.blocks.insert(id, block);
+    }
+
+    /// A block that starts a script.
+    fn script(&mut self, id: String, opcode: &str, inputs: Json, next: Option<String>) {
+        let block = json!({
+            "opcode": opcode,
+            "inputs": inputs,
+            "fields": {},
+            "next": next,
+            "parent": null,
+            "shadow": false,
+            "topLevel": true,
+            "x": 0,
+            "y": 0,
+        });
+        self.blocks.insert(id, block);
+    }
+
+    fn procedure(&mut self, procedure: &Procedure) {
+        let definition = self.ids.next();
+        let prototype = self.ids.next();
+        let argument_ids = argument_ids(procedure.params.len());
+        let mut contents = Contents::new("procedures_prototype").mutation(json!({
+            "proccode": procedure.proccode,
+            "argumentids": json!(argument_ids).to_string(),
+            "argumentnames": json!(procedure.params).to_string(),
+            "argumentdefaults": json!(vec![""; procedure.params.len()]).to_string(),
+            "warp": "false",
+        }));
+        for (key, name) in argument_ids.iter().zip(&procedure.params) {
+            let reporter = self.ids.next();
+            self.insert(reporter.clone(), &prototype, None, true, param_reporter(name));
+            contents = contents.input(key, json!([1, reporter]));
+        }
+        self.insert(prototype.clone(), &definition, None, true, contents);
+        let first = self.stack(&procedure.body, &definition);
+        self.script(definition, "procedures_definition", json!({ "custom_block": [1, prototype] }), first);
+    }
+
+    /// Writes blocks that run one after the other. Returns the first one's identifier.
+    fn stack(&mut self, blocks: &[Block], parent: &str) -> Option<String> {
+        let ids: Vec<String> = blocks.iter().map(|_| self.ids.next()).collect();
+        for (index, block) in blocks.iter().enumerate() {
+            let contents = self.block(block, &ids[index]);
+            let previous = if index == 0 { parent } else { &ids[index - 1] };
+            let next = ids.get(index + 1).map(String::as_str);
+            self.insert(ids[index].clone(), previous, next, false, contents);
+        }
+        ids.into_iter().next()
+    }
+
+    fn block(&mut self, block: &Block, id: &str) -> Contents {
+        match block {
+            Block::Set(variable, value) => Contents::new("data_setvariableto")
+                .input("VALUE", self.input(value, id, Type::Num))
+                .field("VARIABLE", reference(variable)),
+            Block::Call { proccode, args } => {
+                let argument_ids = argument_ids(args.len());
+                let mut contents = Contents::new("procedures_call").mutation(json!({
+                    "proccode": proccode,
+                    "argumentids": json!(argument_ids).to_string(),
+                    "warp": "false",
+                }));
+                for (key, arg) in argument_ids.iter().zip(args) {
+                    contents = contents.input(key, self.input(arg, id, Type::Str));
+                }
+                contents
+            }
+            Block::Hook(hook) => self.hook(hook, id),
+            Block::If(condition, body) => self.branch("control_if", condition, body, id),
+            Block::RepeatUntil(condition, body) => self.branch("control_repeat_until", condition, body, id),
+            Block::Stop => Contents::new("control_stop")
+                .field("STOP_OPTION", json!(["this script", null]))
+                .mutation(json!({ "hasnext": "false" })),
+            Block::Push(variable) => Contents::new("data_addtolist")
+                .input("ITEM", self.input(&Value::Variable(variable.clone()), id, Type::Str))
+                .field("LIST", self.stack_reference()),
+            Block::Restore(variable) => {
+                let item = self.reporter(id, |generator, _| {
+                    Contents::new("data_itemoflist")
+                        .input("INDEX", json!([1, [INTEGER, "last"]]))
+                        .field("LIST", generator.stack_reference())
+                });
+                Contents::new("data_setvariableto")
+                    .input("VALUE", json!([3, item, [NUMBER, "0"]]))
+                    .field("VARIABLE", reference(variable))
+            }
+            Block::RemoveLast => Contents::new("data_deleteoflist")
+                .input("INDEX", json!([1, [INTEGER, "last"]]))
+                .field("LIST", self.stack_reference()),
+            Block::ClearStack => Contents::new("data_deletealloflist").field("LIST", self.stack_reference()),
+        }
+    }
+
+    fn branch(&mut self, opcode: &str, condition: &Value, body: &[Block], id: &str) -> Contents {
+        let contents = Contents::new(opcode).input("CONDITION", self.input(condition, id, Type::Bool));
+        match self.stack(body, id) {
+            Some(first) => contents.input("SUBSTACK", json!([2, first])),
+            None => contents,
+        }
+    }
+
+    fn hook(&mut self, hook: &HookBlock, id: &str) -> Contents {
+        let mut contents = Contents::new(&hook.opcode);
+        for (key, input) in &hook.inputs {
+            contents = match input {
+                HookInput::Value(ty, value) => contents.input(key, self.input(value, id, *ty)),
+                HookInput::Field(choice) => contents.field(key, json!([literal_text(choice), null])),
+                HookInput::Menu(opcode, choice) => {
+                    let menu = self.ids.next();
+                    let field = Contents::new(opcode).field(key, json!([literal_text(choice), null]));
+                    self.insert(menu.clone(), id, None, true, field);
+                    contents.input(key, json!([1, menu]))
+                }
+            };
+        }
+        contents
+    }
+
+    /// Writes a value into an input of the block `parent`. `ty` decides what the slot shows when emptied.
+    fn input(&mut self, value: &Value, parent: &str, ty: Type) -> Json {
+        let reporter = match value {
+            Value::Number(number) => return json!([1, [NUMBER, number_text(*number)]]),
+            Value::Text(text) => return json!([1, [TEXT, text]]),
+            Value::Variable(variable) => json!([VARIABLE, variable.name, variable.id]),
+            Value::Param(name) => self.reporter(parent, |_, _| param_reporter(name)),
+            Value::Hook(hook) => self.reporter(parent, |generator, id| generator.hook(hook, id)),
+            Value::Not(operand) => self.reporter(parent, |generator, id| {
+                Contents::new("operator_not").input("OPERAND", generator.input(operand, id, Type::Bool))
+            }),
+            Value::Operator(op, left, right) => self.reporter(parent, |generator, id| {
+                let (opcode, key, operands) = operator(*op);
+                Contents::new(opcode)
+                    .input(&format!("{key}1"), generator.input(left, id, operands))
+                    .input(&format!("{key}2"), generator.input(right, id, operands))
+            }),
+        };
+        match ty {
+            Type::Bool => json!([2, reporter]),
+            Type::Num => json!([3, reporter, [NUMBER, "0"]]),
+            Type::Str => json!([3, reporter, [TEXT, ""]]),
+        }
+    }
+
+    fn reporter(&mut self, parent: &str, contents: impl FnOnce(&mut Self, &str) -> Contents) -> Json {
+        let id = self.ids.next();
+        let contents = contents(self, &id);
+        self.insert(id.clone(), parent, None, false, contents);
+        json!(id)
+    }
+
+    fn stack_reference(&self) -> Json {
+        reference(self.stack.expect("lowering creates the list when it is used"))
+    }
+}
+
+fn argument_ids(count: usize) -> Vec<String> {
+    (0..count).map(|index| format!("arg_{index}")).collect()
+}
+
+fn reference(variable: &VarRef) -> Json {
+    json!([variable.name, variable.id])
+}
+
+fn param_reporter(name: &str) -> Contents {
+    Contents::new("argument_reporter_string_number").field("VALUE", json!([name, null]))
+}
+
+/// The text of a menu option, which semantic analysis has checked to be a literal.
+fn literal_text(value: &Value) -> String {
+    match value {
+        Value::Text(text) => text.clone(),
+        Value::Number(number) => number_text(*number),
+        other => unreachable!("menu option is not a literal: {other:?}"),
+    }
+}
+
+/// The opcode, the prefix of its two inputs, and what they hold.
+fn operator(op: Operator) -> (&'static str, &'static str, Type) {
+    match op {
+        Operator::Add => ("operator_add", "NUM", Type::Num),
+        Operator::Subtract => ("operator_subtract", "NUM", Type::Num),
+        Operator::Multiply => ("operator_multiply", "NUM", Type::Num),
+        Operator::Divide => ("operator_divide", "NUM", Type::Num),
+        Operator::Modulo => ("operator_mod", "NUM", Type::Num),
+        Operator::And => ("operator_and", "OPERAND", Type::Bool),
+        Operator::Or => ("operator_or", "OPERAND", Type::Bool),
+        Operator::Equal => ("operator_equals", "OPERAND", Type::Str),
+        Operator::Greater => ("operator_gt", "OPERAND", Type::Str),
+        Operator::Less => ("operator_lt", "OPERAND", Type::Str),
+    }
+}
