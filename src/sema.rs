@@ -14,9 +14,6 @@ const HOOK_RETURN: &str = "__scratch_stdcall_hook_return";
 pub const STARTED_MESSAGE: &str = "on started";
 
 /// Functions that are part of the language, besides the conversions `num` and `str`, which are keywords.
-/// The block that holds the name of a sound.
-const SOUNDS_MENU: &str = "sound_sounds_menu";
-
 const BUILT_IN: [&str; 2] = ["join", "is_num"];
 
 /// Functions whose first argument is a list, and examples of the other arguments.
@@ -71,8 +68,47 @@ pub struct Script {
     /// The messages that the script sends and receives, and where.
     pub sent: Vec<(String, Span)>,
     pub received: Vec<(String, Span)>,
-    /// The sounds that the script plays by a written-out name, and where.
-    pub sounds: Vec<(String, Span)>,
+    /// The written-out names of other things in the project.
+    pub names: Vec<NameUse>,
+}
+
+/// A place where a script names something that is not part of it. If there is no such thing, Scratch does nothing.
+#[derive(Debug, Clone)]
+pub struct NameUse {
+    pub kind: NameKind,
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameKind {
+    Sprite,
+    Costume,
+    Backdrop,
+    /// In `on backdrop(...)`, which does not care about upper and lower case, and only takes names.
+    BackdropEvent,
+    Sound,
+}
+
+impl NameKind {
+    /// What the block of a menu holds, and what else it takes.
+    fn of_menu(menu: &str) -> Option<(Self, &'static [&'static str])> {
+        Some(match menu {
+            "control_create_clone_of_menu" => (NameKind::Sprite, &["_myself_"]),
+            "motion_glideto_menu" | "motion_goto_menu" | "motion_pointtowards_menu" => {
+                (NameKind::Sprite, &["_mouse_", "_random_"])
+            }
+            "sensing_distancetomenu" => (NameKind::Sprite, &["_mouse_"]),
+            "sensing_of_object_menu" => (NameKind::Sprite, &["_stage_"]),
+            "sensing_touchingobjectmenu" => (NameKind::Sprite, &["_mouse_", "_edge_"]),
+            "looks_costume" => (NameKind::Costume, &["next costume", "previous costume"]),
+            "looks_backdrops" => {
+                (NameKind::Backdrop, &["next backdrop", "previous backdrop", "random backdrop"])
+            }
+            "sound_sounds_menu" => (NameKind::Sound, &[]),
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -274,7 +310,7 @@ pub fn check(
         pauses: false,
         sent: Vec::new(),
         received: Vec::new(),
-        sounds: Vec::new(),
+        names: Vec::new(),
     };
     for item in library {
         match item {
@@ -293,8 +329,8 @@ pub fn check(
         }
     }
     checker.mark_used(&events);
-    let Checker { variables, functions, sent, received, sounds, .. } = checker;
-    Ok(Script { variables, functions, initial, events, sent, received, sounds })
+    let Checker { variables, functions, sent, received, names, .. } = checker;
+    Ok(Script { variables, functions, initial, events, sent, received, names })
 }
 
 struct Checker<'a> {
@@ -318,7 +354,7 @@ struct Checker<'a> {
     pauses: bool,
     sent: Vec<(String, Span)>,
     received: Vec<(String, Span)>,
-    sounds: Vec<(String, Span)>,
+    names: Vec<NameUse>,
 }
 
 /// The function being checked.
@@ -508,7 +544,11 @@ impl Checker<'_> {
                 self.received.push((text.clone(), arg.span));
                 Event::Received(text.clone())
             }
-            _ => Event::Backdrop(text.clone()),
+            _ => {
+                let kind = NameKind::BackdropEvent;
+                self.names.push(NameUse { kind, name: text.clone(), span: arg.span });
+                Event::Backdrop(text.clone())
+            }
         })
     }
 
@@ -1055,14 +1095,7 @@ impl Checker<'_> {
                 if let Expr::Param(index) = &slot.value {
                     let span = call.args[*index].span;
                     check_slot(&args[*index], &slot.kind, span)?;
-                    let list = match &slot.kind {
-                        SlotKind::Message => &mut self.sent,
-                        SlotKind::Menu(menu, _) if menu == SOUNDS_MENU => &mut self.sounds,
-                        _ => continue,
-                    };
-                    if let Expr::Text(name) = &args[*index] {
-                        list.push((name.clone(), span));
-                    }
+                    note_name(&mut self.sent, &mut self.names, &slot.kind, &args[*index], span);
                 }
             }
         }
@@ -1165,13 +1198,7 @@ impl Checker<'_> {
                 && matches!(checked, Expr::Param(_));
             if !filled_in_later {
                 check_slot(&checked, &kind, value.span)?;
-                match (&kind, &checked) {
-                    (SlotKind::Message, Expr::Text(name)) => self.sent.push((name.clone(), value.span)),
-                    (SlotKind::Menu(menu, _), Expr::Text(name)) if menu == SOUNDS_MENU => {
-                        self.sounds.push((name.clone(), value.span));
-                    }
-                    _ => {}
-                }
+                note_name(&mut self.sent, &mut self.names, &kind, &checked, value.span);
             }
             slots.push(Slot { key, kind, value: checked });
         }
@@ -1269,6 +1296,28 @@ impl HookArgs<'_> {
             Some(literal) => Ok(literal),
             None => fail(self.call, format!("this call ends before {what}")),
         }
+    }
+}
+
+/// Remembers a written-out name, to be checked once the rest of the project is known.
+fn note_name(
+    sent: &mut Vec<(String, Span)>,
+    names: &mut Vec<NameUse>,
+    slot: &SlotKind,
+    value: &Expr,
+    span: Span,
+) {
+    let Expr::Text(name) = value else { return };
+    match slot {
+        SlotKind::Message => sent.push((name.clone(), span)),
+        SlotKind::Menu(menu, _) => {
+            if let Some((kind, others)) = NameKind::of_menu(menu)
+                && !others.contains(&name.as_str())
+            {
+                names.push(NameUse { kind, name: name.clone(), span });
+            }
+        }
+        _ => {}
     }
 }
 

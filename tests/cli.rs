@@ -469,3 +469,73 @@ fn sounds_that_would_not_play_are_reported() {
     fs::write(path.join("cat/sounds/meow.mp3"), "ID3").unwrap();
     fails(path, &[], "would both be called \"meow\"; rename one of them");
 }
+
+#[test]
+fn misspelled_names_are_reported() {
+    let dir = project();
+    let path = dir.path();
+    ok(path, &["sprite", "new", "cat"]);
+    ok(path, &["sprite", "new", "dog"]);
+    fs::write(path.join("costumes/night.svg"), "<svg/>").unwrap();
+    // A sprite does not have the costumes of another one.
+    fs::write(path.join("dog/costumes/sit.svg"), "<svg/>").unwrap();
+    let script = "on started {\n    create_clone_of(\"Cat\");\n    switch_backdrop(\"nigth\");\n    num x = x_of(\"bird\");\n}\n\
+                  on backdrop(\"2\") { }\n";
+    fs::write(path.join("script.spc"), script).unwrap();
+    let script = "fn sit() {\n    switch_costume(\"sit\");\n}\n\
+                  on started { sit(); move_to(\"dgo\"); if (touching(\"_random_\")) { point_towards(\"\"); } }\n";
+    fs::write(path.join("cat/script.spc"), script).unwrap();
+    let out = spc(path, &[]);
+    assert!(out.status.success());
+    let warnings = String::from_utf8_lossy(&out.stderr);
+    let found: Vec<_> = warnings.lines().filter(|line| line.starts_with("warning: ")).collect();
+    let sprites = "the project has \"cat\", \"dog\"";
+    let expected = [
+        format!("script.spc:2:21: there is no sprite \"Cat\"; {sprites}"),
+        "script.spc:3:21: there is no backdrop \"nigth\"; costumes has \"backdrop1\", \"night\"".into(),
+        format!("script.spc:4:18: there is no sprite \"bird\"; {sprites}"),
+        "script.spc:6:13: there is no backdrop \"2\"; costumes has \"backdrop1\", \"night\"".into(),
+        "cat/script.spc:2:20: there is no costume \"sit\"; cat/costumes has \"costume1\"".into(),
+        format!("cat/script.spc:4:29: there is no sprite \"dgo\"; {sprites}"),
+        format!("cat/script.spc:4:50: there is no sprite \"_random_\"; {sprites}"),
+        format!("cat/script.spc:4:79: there is no sprite \"\"; {sprites}"),
+    ];
+    assert_eq!(found, expected.map(|warning| format!("warning: {warning}")));
+
+    ok(path, &["sprite", "delete", "cat"]);
+    ok(path, &["sprite", "delete", "dog"]);
+    let out = spc(path, &[]);
+    let warnings = String::from_utf8_lossy(&out.stderr);
+    assert!(warnings.contains("there is no sprite \"Cat\"; the project has no sprites"), "{warnings}");
+}
+
+/// Everything that Scratch understands, and names that are only known when the project runs.
+#[test]
+fn valid_names_are_not_reported() {
+    let dir = project();
+    let path = dir.path();
+    ok(path, &["sprite", "new", "my cat"]);
+    ok(path, &["sprite", "new", "dog"]);
+    fs::write(path.join("costumes/night.svg"), "<svg/>").unwrap();
+    fs::write(path.join("my cat/sounds/pop.wav"), b"RIFF\x04\0\0\0WAVE").unwrap();
+    let script = "on started {\n\
+        switch_backdrop(\"night\"); switch_backdrop(\"next backdrop\"); switch_backdrop(\"previous backdrop\");\n\
+        switch_backdrop(\"random backdrop\"); switch_backdrop(\"2\"); switch_backdrop(7);\n\
+        create_clone_of(\"my cat\");\n}\n\
+        on backdrop(\"Night\") { }\n";
+    fs::write(path.join("script.spc"), script).unwrap();
+    let script = "fn follow(str name) { point_towards(name); }\n\
+        on started {\n\
+        move_to(\"dog\"); move_to(\"_mouse_\"); move_to(\"_random_\"); move_to_mouse(); move_to_random();\n\
+        glide_to(\"_mouse_\", 1); glide_to_mouse(1); glide_to_random(1);\n\
+        point_towards(\"_mouse_\"); point_towards(\"_random_\"); point_towards_mouse(); point_towards(\"my cat\");\n\
+        let a = touching(\"_mouse_\") || touching(\"_edge_\") || touching_mouse() || touching_edge() || touching(\"dog\");\n\
+        let b = distance_to(\"_mouse_\") + distance_to_mouse() + volume_of(\"_stage_\") + x_of(\"dog\");\n\
+        create_clone(); create_clone_of(\"_myself_\"); switch_backdrop(\"night\");\n\
+        switch_costume(\"costume1\"); switch_costume(\"next costume\"); switch_costume(\"previous costume\");\n\
+        switch_costume(\"1\"); switch_costume(1); play_sound(\"pop\"); play_sound(\"1\");\n\
+        follow(\"bird\"); move_to(join(\"do\", \"g\"));\n}\n";
+    fs::write(path.join("my cat/script.spc"), script).unwrap();
+    let out = spc(path, &[]);
+    assert!(out.status.success() && out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+}

@@ -167,7 +167,8 @@ These functions are built in, so every script can use them. The types in bracket
 they return. Functions marked with * only work in sprites. If a script declares a function with the same name and types,
 it uses its own.
 
-Where a function takes the name of a sprite, costume or backdrop, a name that does not exist does nothing.
+Where a function takes the name of a sprite, costume, backdrop or sound, a name that does not exist does nothing. `spc`
+warns about the ones that are written out in the script. Upper and lower case matter.
 
 ### Motion *
 
@@ -205,9 +206,8 @@ Where a function takes the name of a sprite, costume or backdrop, a name that do
 ### Sound
 
 To play `sounds/pop.wav`, write `play_sound("pop")`. A sprite only has the sounds in its own `sounds/` folder, and the
-stage the ones in the `sounds/` folder of the project. Upper and lower case matter. Sounds can also be played by number,
-in alphabetical order from 1. `spc` warns about files that Scratch cannot play, and about written-out names that do not
-exist.
+stage the ones in the `sounds/` folder of the project. Sounds can also be played by number, in alphabetical order from 1.
+`spc` warns about files that Scratch cannot play.
 
 | Function | What it does |
 |---|---|

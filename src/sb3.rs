@@ -19,7 +19,7 @@ use crate::project::{
     CONFIG_FILE, COSTUMES_DIR, OUTPUT_FILE, SCRIPT_FILE, SOUNDS_DIR, is_own_folder, is_reserved_name,
     require_project,
 };
-use crate::sema::{STARTED_MESSAGE, Shared, Type};
+use crate::sema::{NameKind, NameUse, STARTED_MESSAGE, Shared, Type};
 use crate::syntax::lexer::decode;
 
 /// The sound files that Scratch can play.
@@ -67,7 +67,6 @@ pub fn build(dir: &Path) -> Result<(), String> {
         assets: Assets::default(),
         start: Start::choose(&programs),
         messages: messages(&programs),
-        sounds: Vec::new(),
     };
     let mut targets = vec![builder.stage(dir, &project, programs[0])?];
     for ((folder, name, sprite), program) in sprites.iter().zip(&programs[1..]) {
@@ -75,7 +74,7 @@ pub fn build(dir: &Path) -> Result<(), String> {
     }
 
     let json = json!({
-        "targets": targets,
+        "targets": &targets,
         "monitors": [],
         "extensions": [],
         "meta": {
@@ -87,8 +86,8 @@ pub fn build(dir: &Path) -> Result<(), String> {
     let archive = builder.assets.archive(&json).map_err(|e| format!("cannot create {OUTPUT_FILE}: {e}"))?;
     write_atomic(&dir.join(OUTPUT_FILE), &archive)?;
     warn_about_messages(&scripts);
-    for (script, sounds) in scripts.iter().zip(&builder.sounds) {
-        warn_about_sounds(script, sounds);
+    for (index, script) in scripts.iter().enumerate() {
+        warn_about_names(script, &targets, index);
     }
     Ok(())
 }
@@ -134,13 +133,41 @@ fn warn_about_messages(scripts: &[Compiled]) {
     }
 }
 
-/// Scratch plays nothing if there is no sound with the name, or another one if the name starts with a number.
-fn warn_about_sounds(script: &Compiled, sounds: &[String]) {
-    let folder = Path::new(&script.shown_path).with_file_name(SOUNDS_DIR);
-    let known: Vec<String> = sounds.iter().map(|name| format!("\"{name}\"")).collect();
-    let known = if known.is_empty() { "no WAV or MP3 files".into() } else { known.join(", ") };
-    for (name, span) in script.program.sounds.iter().filter(|(name, _)| !sounds.contains(name)) {
-        let message = format!("there is no sound \"{name}\"; {} has {known}", folder.display());
+/// Scratch does nothing if a sprite, costume, backdrop or sound does not exist. `own` is the position of the script's
+/// target.
+fn warn_about_names(script: &Compiled, targets: &[Json], own: usize) {
+    let names = |list: &[Json]| -> Vec<String> {
+        list.iter().filter_map(|entry| entry["name"].as_str()).map(str::to_owned).collect()
+    };
+    let assets =
+        |target: usize, kind: &str| names(targets[target][kind].as_array().map_or(&[], Vec::as_slice));
+    let folder = |name: &str| Path::new(&script.shown_path).with_file_name(name).display().to_string();
+    for NameUse { kind, name, span } in &script.program.names {
+        let (what, place, known) = match kind {
+            NameKind::Sprite => ("sprite", "the project".into(), names(&targets[1..])),
+            NameKind::Costume => ("costume", folder(COSTUMES_DIR), assets(own, "costumes")),
+            NameKind::Backdrop | NameKind::BackdropEvent => {
+                ("backdrop", COSTUMES_DIR.into(), assets(0, "costumes"))
+            }
+            NameKind::Sound => ("sound", folder(SOUNDS_DIR), assets(own, "sounds")),
+        };
+        // Scratch also takes the number of a costume or sound as text.
+        let is_number = !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit());
+        let exists = match kind {
+            NameKind::Sprite => known.contains(name),
+            NameKind::BackdropEvent => known.iter().any(|other| other.to_uppercase() == name.to_uppercase()),
+            NameKind::Costume | NameKind::Backdrop | NameKind::Sound => known.contains(name) || is_number,
+        };
+        if exists {
+            continue;
+        }
+        let known: Vec<String> = known.iter().map(|name| format!("\"{name}\"")).collect();
+        let known = match (known.is_empty(), kind) {
+            (false, _) => known.join(", "),
+            (true, NameKind::Sound) => "no WAV or MP3 files".into(),
+            (true, _) => format!("no {what}s"),
+        };
+        let message = format!("there is no {what} \"{name}\"; {place} has {known}");
         let warning = Diagnostic { span: *span, message };
         eprintln!("warning: {}", warning.render(&script.shown_path, &script.source));
     }
@@ -165,8 +192,6 @@ struct Builder {
     assets: Assets,
     start: Start,
     messages: BTreeMap<String, String>,
-    /// The names of the sounds of each target so far.
-    sounds: Vec<Vec<String>>,
 }
 
 impl Builder {
@@ -261,7 +286,6 @@ impl Builder {
             }));
         }
         let mut sounds = Vec::new();
-        let mut sound_names = Vec::new();
         for File { name, extension, path } in find_sounds(&dir.join(SOUNDS_DIR))? {
             let data = fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
             if !is_sound(&data, &extension) {
@@ -280,9 +304,7 @@ impl Builder {
                 "dataFormat": extension,
                 "format": "",
             }));
-            sound_names.push(name);
         }
-        self.sounds.push(sound_names);
         let initial = |variable: &VarRef| match (program.initial.get(&variable.id), variable.ty) {
             (Some(literal), _) => literal_json(literal),
             (None, _) if variable.is_list => json!([]),

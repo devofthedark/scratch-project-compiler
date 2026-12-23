@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostics::{Diagnostic, Result, Span};
 use crate::sema::{
-    self, Call, Event, Expr, FunctionBody, FunctionId, Hook, Initial, Scope, Script, Search, Shared,
+    self, Call, Event, Expr, FunctionBody, FunctionId, Hook, Initial, NameUse, Scope, Script, Search, Shared,
     SlotKind, Stmt, Type, VarId,
 };
 use crate::syntax::ast::BinaryOp;
@@ -48,8 +48,8 @@ pub struct Program {
     /// The messages that the script sends and receives, and where.
     pub sent: Vec<(String, Span)>,
     pub received: Vec<(String, Span)>,
-    /// The sounds that the script plays by a written-out name, and where.
-    pub sounds: Vec<(String, Span)>,
+    /// The written-out names of other things in the project.
+    pub names: Vec<NameUse>,
 }
 
 /// A value that is written out in the script.
@@ -294,7 +294,7 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
         reset,
         sent: script.sent.clone(),
         received: script.received.clone(),
-        sounds: script.sounds.clone(),
+        names: script.names.clone(),
     })
 }
 
