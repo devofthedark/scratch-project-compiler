@@ -158,8 +158,9 @@ Each step is one commit that builds and passes its tests.
   `scratch-vm` npm package, for development only.
 - **README.** Both snippets compile, and `move_to_random()` targets `_random_`.
 - **CLI.** Exit codes, no output file after a failure, unsafe sprite names refused.
-- **By hand.** Open one generated `.sb3` in the Scratch editor before deleting the C++. I have not yet loaded any
-  output, old or new, in Scratch.
+- **By hand.** Open one generated `.sb3` in the Scratch editor before deleting the C++. *Status:* a demo with a
+  sprite, nested loops and recursion loads and runs correctly in the online editor, opened there with browser tools.
+  That also showed every script drawn on top of the others, which is fixed.
 
 ## Not included
 
