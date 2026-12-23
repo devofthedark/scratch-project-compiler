@@ -6,7 +6,9 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use super::config::{self, CostumeConfig, ProjectConfig, SpriteConfig};
-use super::{CONFIG_FILE, COSTUMES_DIR, SCRIPT_FILE, SOUNDS_DIR, check_sprite_folder_name, is_reserved_name};
+use super::{
+    CONFIG_FILE, COSTUMES_DIR, SCRIPT_FILE, SOUNDS_DIR, check_sprite_name, is_own_folder, is_reserved_name,
+};
 
 /// An empty picture, so a new project compiles before anyone has drawn a costume.
 const BLANK_COSTUME: &str = "<svg version=\"1.1\" width=\"2\" height=\"2\" viewBox=\"-1 -1 2 2\" xmlns=\"http://www.w3.org/2000/svg\"></svg>\n";
@@ -23,7 +25,7 @@ pub fn new_project(dir: &Path) -> Result<(), String> {
 }
 
 pub fn new_sprite(project: &Path, name: &str) -> Result<(), String> {
-    check_sprite_folder_name(name)?;
+    check_sprite_name(name)?;
     if is_reserved_name(name) {
         return Err(format!("cannot create sprite \"{name}\": Scratch reserves that name"));
     }
@@ -53,7 +55,7 @@ pub fn delete_sprite(project: &Path, name: &str) -> Result<(), String> {
     project_config.sprites.retain(|sprite| sprite != name);
 
     // Older versions could register names such as "..", whose folder is not ours to delete.
-    if check_sprite_folder_name(name).is_err() {
+    if !is_own_folder(name) {
         eprintln!("warning: \"{name}\" is not a sprite folder; only removing it from {CONFIG_FILE}");
         return config::write(&config_path, &project_config);
     }

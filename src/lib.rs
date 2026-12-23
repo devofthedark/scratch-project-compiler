@@ -5,6 +5,7 @@ pub mod codegen;
 pub mod diagnostics;
 pub mod lower;
 pub mod project;
+pub mod sb3;
 pub mod sema;
 pub mod syntax;
 

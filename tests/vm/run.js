@@ -1,0 +1,73 @@
+// Compiles each program in programs/, runs it in Scratch's own VM, and checks its variables.
+//
+//   npm install --ignore-scripts && npm test [name...]
+//
+// Comments in a program say what to expect:
+//   // expect: name = value, sprite.name = value     (also sprite.x and sprite.y)
+//   // readme                                        put the README's bindings in every sprite
+//   //// sprite NAME                                 the rest of the file is this sprite's script
+'use strict';
+const {execFileSync} = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const {runProject} = require('./vm');
+
+const root = path.join(__dirname, '..', '..');
+const spc = path.join(root, 'target', 'debug', 'spc');
+const programs = path.join(__dirname, 'programs');
+const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+const bindings = readme.split('```').find(block => block.includes('[stdcall]')).replace(/^\w*\n/, '');
+
+function compile(source) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spc-vm-'));
+    const run = (...args) => execFileSync(spc, args, {cwd: dir, stdio: 'pipe'});
+    const [stage, ...sprites] = source.split(/^\/\/\/\/ sprite /m);
+    run('new');
+    fs.writeFileSync(path.join(dir, 'script.spc'), stage);
+    for (const sprite of sprites) {
+        const end = sprite.indexOf('\n');
+        const name = sprite.slice(0, end).trim();
+        run('sprite', 'new', name);
+        const prelude = /^\/\/ readme$/m.test(source) ? bindings : '';
+        fs.writeFileSync(path.join(dir, name, 'script.spc'), prelude + sprite.slice(end));
+    }
+    run('build');
+    return dir;
+}
+
+async function check(name) {
+    const source = fs.readFileSync(path.join(programs, `${name}.spc`), 'utf8');
+    const expected = source.match(/^\/\/ expect: (.*)$/m)[1].split(',').map(item => item.split('=').map(s => s.trim()));
+    const dir = compile(source);
+    const targets = await runProject(path.join(dir, 'project.sb3'));
+    fs.rmSync(dir, {recursive: true});
+    const problems = [];
+    for (const [what, value] of expected) {
+        const [variable, sprite = 'Stage'] = what.split('.').reverse();
+        const target = targets[sprite];
+        const found = variable in target.variables ? target.variables[variable] : target[variable];
+        if (!(Math.abs(Number(found) - Number(value)) < 1e-9)) problems.push(`${what} is ${found}, not ${value}`);
+    }
+    for (const [target, {lists}] of Object.entries(targets)) {
+        for (const [list, items] of Object.entries(lists)) {
+            if (items.length > 0) problems.push(`${target}: ${items.length} values left in ${list}`);
+        }
+    }
+    return problems;
+}
+
+(async () => {
+    execFileSync('cargo', ['build', '--quiet'], {cwd: root, stdio: 'inherit'});
+    const all = fs.readdirSync(programs).filter(file => file.endsWith('.spc')).map(file => file.slice(0, -4));
+    const chosen = process.argv.length > 2 ? process.argv.slice(2) : all;
+    let failed = 0;
+    for (const name of chosen) {
+        const problems = await check(name).catch(e => [String((e.stderr && e.stderr.toString()) || e.stack || JSON.stringify(e))]);
+        console.log(`${problems.length ? 'FAIL' : 'ok  '} ${name}`);
+        for (const problem of problems) console.log(`       ${problem}`);
+        failed += problems.length > 0;
+    }
+    console.log(`${chosen.length - failed} of ${chosen.length} programs passed`);
+    process.exit(failed ? 1 : 0);
+})();

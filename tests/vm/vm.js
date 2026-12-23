@@ -2,9 +2,9 @@
 'use strict';
 const fs = require('fs');
 
-// scratch-vm logs through minilog; projects here have no renderer or audio, so its warnings are expected.
-require('minilog').disable();
 const VirtualMachine = require('scratch-vm');
+// There is no renderer, audio or asset storage here, and the VM warns about that. It turns logging on when loaded.
+require('minilog').disable();
 
 const MAX_STEPS = 200000;
 
@@ -23,10 +23,10 @@ async function runProject(path) {
     const targets = {};
     for (const target of vm.runtime.targets) {
         const variables = {};
-        for (const v of Object.values(target.variables)) variables[v.name] = v.value;
-        targets[target.isStage ? 'Stage' : target.getName()] = {
-            variables, x: target.x, y: target.y, size: target.size, blocks: Object.keys(target.blocks._blocks).length
-        };
+        const lists = {};
+        for (const v of Object.values(target.variables)) (v.type === 'list' ? lists : variables)[v.name] = v.value;
+        const {x, y} = target;
+        targets[target.isStage ? 'Stage' : target.getName()] = {variables, lists, x, y};
     }
     vm.quit();
     return targets;

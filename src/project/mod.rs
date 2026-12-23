@@ -3,7 +3,7 @@
 pub mod config;
 pub mod scaffold;
 
-use std::path::Path;
+use std::path::{Component, Path};
 
 pub const CONFIG_FILE: &str = "config.json";
 pub const SCRIPT_FILE: &str = "script.spc";
@@ -27,20 +27,32 @@ pub fn is_reserved_name(name: &str) -> bool {
     RESERVED_NAMES.contains(&name)
 }
 
-/// A sprite name doubles as a folder name inside the project, so it must not be able to name anything else.
-pub fn check_sprite_folder_name(name: &str) -> Result<(), String> {
+/// Whether a sprite with this name has a folder that belongs to it alone. A name such as ".." does not.
+pub fn is_own_folder(name: &str) -> bool {
+    let mut components = Path::new(name).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(only)), None) if only == name
+    ) && !is_used_by_project(name)
+}
+
+fn is_used_by_project(name: &str) -> bool {
+    [CONFIG_FILE, SCRIPT_FILE, COSTUMES_DIR, SOUNDS_DIR, OUTPUT_FILE]
+        .iter()
+        .any(|used| used.eq_ignore_ascii_case(name))
+}
+
+/// Checks the name of a new sprite, which has to work as a folder name on every system.
+pub fn check_sprite_name(name: &str) -> Result<(), String> {
     let problem = if name.is_empty() {
         "is empty"
     } else if name.trim() != name {
         "starts or ends with a space"
-    } else if name.starts_with('.') {
-        "starts with a dot"
+    } else if name.starts_with('.') || name.ends_with('.') {
+        "starts or ends with a dot"
     } else if name.chars().any(|c| c.is_control() || r#"/\:*?"<>|"#.contains(c)) {
         "contains a character that is not allowed in folder names"
-    } else if [CONFIG_FILE, SCRIPT_FILE, COSTUMES_DIR, SOUNDS_DIR, OUTPUT_FILE]
-        .iter()
-        .any(|used| used.eq_ignore_ascii_case(name))
-    {
+    } else if !is_own_folder(name) {
         "is already used by the project itself"
     } else {
         return Ok(());

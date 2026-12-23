@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use clap::{ArgAction, Parser, Subcommand};
 
-use crate::project::scaffold;
+use crate::project::{OUTPUT_FILE, require_project, scaffold};
+use crate::sb3;
 
 #[derive(Parser)]
 #[command(name = "spc", version, about, disable_version_flag = true)]
@@ -20,6 +21,8 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Compile the project in the current directory (the default)
+    Build,
     /// Create a new project
     New {
         /// The directory to create the project in
@@ -51,14 +54,18 @@ enum SpriteCommand {
 pub fn run(cli: Cli) -> Result<(), String> {
     let here = env::current_dir().map_err(|e| format!("cannot find the current directory: {e}"))?;
     match cli.command {
-        None => Err("no command given".into()),
+        None | Some(Command::Build) => {
+            sb3::build(&here)?;
+            println!("Wrote {OUTPUT_FILE}");
+            Ok(())
+        }
         Some(Command::New { directory }) => {
             scaffold::new_project(&here.join(&directory))?;
             println!("Created a project in {}", directory.display());
             Ok(())
         }
         Some(Command::Sprite { command }) => {
-            crate::project::require_project(&here)?;
+            require_project(&here)?;
             match command {
                 SpriteCommand::New { name } => {
                     scaffold::new_sprite(&here, &name)?;
