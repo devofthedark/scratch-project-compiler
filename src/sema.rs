@@ -10,6 +10,9 @@ use crate::syntax::ast::{self, BinaryOp, number_text};
 const HOOK_VOID: &str = "__scratch_stdcall_hook_void";
 const HOOK_RETURN: &str = "__scratch_stdcall_hook_return";
 
+/// Sent by the compiler to start the `on started` blocks when they have to wait for something.
+pub const STARTED_MESSAGE: &str = "on started";
+
 /// Functions that are part of the language, besides the conversions `num` and `str`, which are keywords.
 const BUILT_IN: [&str; 2] = ["join", "is_num"];
 
@@ -24,10 +27,10 @@ pub struct FunctionId(pub usize);
 pub enum Scope {
     /// Declared by the stage's script and shared with every sprite.
     Stage,
-    /// Outside every function and block.
+    /// Outside every function and `on` block.
     TopLevel,
-    /// In a block outside every function.
-    Block,
+    /// Anywhere in an `on` block. The number is its position in the script.
+    Event(usize),
     /// Anywhere in a function.
     Function(FunctionId),
 }
@@ -46,7 +49,31 @@ pub struct Variable {
 pub struct Script {
     pub variables: Vec<Variable>,
     pub functions: Vec<Function>,
-    pub main: Vec<Stmt>,
+    /// What the top-level variables start from. Always written out.
+    pub initial: Vec<(VarId, Expr)>,
+    pub events: Vec<EventScript>,
+    /// The messages that the script sends and receives, and where.
+    pub sent: Vec<(String, Span)>,
+    pub received: Vec<(String, Span)>,
+}
+
+/// An `on` block.
+#[derive(Debug)]
+pub struct EventScript {
+    pub event: Event,
+    pub body: Vec<Stmt>,
+    /// The functions it calls directly, as indexes.
+    pub calls: BTreeSet<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    Started,
+    Clicked,
+    Cloned,
+    KeyPressed(String),
+    Received(String),
+    Backdrop(String),
 }
 
 impl Script {
@@ -68,7 +95,10 @@ pub struct Function {
     pub used: bool,
     /// Whether it uses a block that the stage does not have.
     sprite_only: bool,
-    calls: BTreeSet<usize>,
+    /// Whether other scripts can run in the middle of it.
+    pub pauses: bool,
+    /// The functions it calls directly, as indexes.
+    pub calls: BTreeSet<usize>,
 }
 
 impl Function {
@@ -107,6 +137,8 @@ pub enum SlotKind {
     Field(BTreeSet<String>),
     /// A menu that is a block of its own, with this opcode. Without a list, it takes anything.
     Menu(String, BTreeSet<String>),
+    /// The name of a message.
+    Message,
 }
 
 #[derive(Debug)]
@@ -161,35 +193,48 @@ pub fn check(
         .collect();
     let declared = items.iter().filter_map(|item| match item {
         ast::Item::Function(function) => Some(function.name.text.as_str()),
-        ast::Item::Statement(_) => None,
+        _ => None,
+    });
+    let declared_variables = items.iter().filter_map(|item| match item {
+        ast::Item::Statement(ast::Stmt { kind: ast::StmtKind::Declare { name, .. }, .. }) => {
+            Some(name.text.as_str())
+        }
+        _ => None,
     });
     let mut checker = Checker {
         visible: (0..variables.len()).map(VarId).collect(),
         variables,
         functions: Vec::new(),
         current: None,
-        block_depth: 0,
+        event: None,
         declared: declared.collect(),
+        declared_variables: declared_variables.collect(),
         in_library: true,
         is_stage: stage.is_none(),
         calls: BTreeSet::new(),
+        pauses: false,
+        sent: Vec::new(),
+        received: Vec::new(),
     };
     for item in library {
         match item {
             ast::Item::Function(function) => checker.function(function).expect("the library is valid"),
-            ast::Item::Statement(_) => unreachable!("the library only has functions"),
+            _ => unreachable!("the library only has functions"),
         }
     }
     checker.in_library = false;
-    let mut main = Vec::new();
+    let mut initial = Vec::new();
+    let mut events = Vec::new();
     for item in items {
         match item {
             ast::Item::Function(function) => checker.function(function)?,
-            ast::Item::Statement(statement) => main.push(checker.statement(statement)?),
+            ast::Item::Event(event) => events.push(checker.event(event, events.len())?),
+            ast::Item::Statement(statement) => initial.push(checker.top_level(statement)?),
         }
     }
-    checker.mark_used();
-    Ok(Script { variables: checker.variables, functions: checker.functions, main })
+    checker.mark_used(&events);
+    let Checker { variables, functions, sent, received, .. } = checker;
+    Ok(Script { variables, functions, initial, events, sent, received })
 }
 
 struct Checker<'a> {
@@ -198,15 +243,21 @@ struct Checker<'a> {
     visible: Vec<VarId>,
     functions: Vec<Function>,
     current: Option<Current>,
-    /// How many blocks the current statement is in, including the body of a function.
-    block_depth: usize,
+    /// The position of the `on` block being checked.
+    event: Option<usize>,
     /// Every function name in the script, including the ones that have not been checked yet.
     declared: BTreeSet<&'a str>,
+    /// The same for top-level variables.
+    declared_variables: BTreeSet<&'a str>,
     /// Whether the functions being checked are the ones of the library.
     in_library: bool,
     is_stage: bool,
-    /// The functions called so far by the current function, or by the code outside every function.
+    /// The functions called so far by the current function or `on` block.
     calls: BTreeSet<usize>,
+    /// Whether anything so far in the current function lets other scripts run.
+    pauses: bool,
+    sent: Vec<(String, Span)>,
+    received: Vec<(String, Span)>,
 }
 
 /// The function being checked.
@@ -265,7 +316,8 @@ impl Checker<'_> {
             calls_itself: false,
             sprite_only: false,
         });
-        let calls_outside = std::mem::take(&mut self.calls);
+        self.calls.clear();
+        self.pauses = false;
         let mut registered = Function {
             name: name.text.clone(),
             params,
@@ -274,6 +326,7 @@ impl Checker<'_> {
             in_library: self.in_library,
             used: !self.in_library,
             sprite_only: false,
+            pauses: false,
             calls: BTreeSet::new(),
         };
         let body = if function.stdcall {
@@ -295,14 +348,99 @@ impl Checker<'_> {
             FunctionBody::Block { statements, calls_itself }
         };
         let sprite_only = self.current.take().is_some_and(|current| current.sprite_only);
-        let calls = std::mem::replace(&mut self.calls, calls_outside);
-        self.functions.push(Function { body, sprite_only, calls, ..registered });
+        let calls = std::mem::take(&mut self.calls);
+        self.functions.push(Function { body, sprite_only, pauses: self.pauses, calls, ..registered });
         Ok(())
     }
 
+    /// A statement outside every function and `on` block, which has to declare a variable.
+    fn top_level(&mut self, statement: &ast::Stmt) -> Result<(VarId, Expr)> {
+        let ast::StmtKind::Declare { value, .. } = &statement.kind else {
+            let message = "this has to go inside `on started { }` or another `on` block";
+            return fail(statement.span, message);
+        };
+        match self.statement(statement)? {
+            // These values are part of the project, and are there before anything runs.
+            Stmt::Set(id, checked @ (Expr::Number(_) | Expr::Text(_) | Expr::Bool(_))) => Ok((id, checked)),
+            _ => fail(
+                value.span,
+                "a variable outside an `on` block has to start from a written-out value, such as 0 or \"\"; \
+                 set it to this in `on started { }`",
+            ),
+        }
+    }
+
+    fn event(&mut self, event: &ast::Event, index: usize) -> Result<EventScript> {
+        self.event = Some(index);
+        let kind = self.event_kind(event)?;
+        self.calls.clear();
+        let body = self.block(&event.body)?;
+        self.event = None;
+        Ok(EventScript { event: kind, body, calls: std::mem::take(&mut self.calls) })
+    }
+
+    fn event_kind(&mut self, event: &ast::Event) -> Result<Event> {
+        let ast::Name { text: name, span } = &event.name;
+        let example = match name.as_str() {
+            "started" | "clicked" | "cloned" => {
+                if let Some(arg) = event.args.first() {
+                    return fail(arg.span, format!("`on {name}` does not take a value"));
+                }
+                return Ok(match name.as_str() {
+                    "started" => Event::Started,
+                    "clicked" => Event::Clicked,
+                    _ => {
+                        self.need_sprite("on cloned", *span)?;
+                        Event::Cloned
+                    }
+                });
+            }
+            "key_pressed" => "space",
+            "received" => "game over",
+            "backdrop" => "backdrop1",
+            _ => {
+                let message = format!(
+                    "there is no event `{name}`; the events are `started`, `clicked`, `cloned`, \
+                     `key_pressed(...)`, `received(...)` and `backdrop(...)`"
+                );
+                return fail(*span, message);
+            }
+        };
+        let [arg] = &event.args[..] else {
+            return fail(*span, format!("`on {name}` needs one value, as in `on {name}(\"{example}\")`"));
+        };
+        let ast::ExprKind::Text(text) = &arg.kind else {
+            return fail(arg.span, format!("this has to be written out, as in `on {name}(\"{example}\")`"));
+        };
+        Ok(match name.as_str() {
+            "key_pressed" => {
+                check_slot(&Expr::Text(text.clone()), &self.keys(), arg.span)?;
+                Event::KeyPressed(text.clone())
+            }
+            "received" => {
+                check_slot(&Expr::Text(text.clone()), &SlotKind::Message, arg.span)?;
+                self.received.push((text.clone(), arg.span));
+                Event::Received(text.clone())
+            }
+            _ => Event::Backdrop(text.clone()),
+        })
+    }
+
+    /// The keys that Scratch knows, which are the ones that the library's `key_pressed` takes.
+    fn keys(&self) -> SlotKind {
+        let function = self.functions.iter().find(|f| f.in_library && f.name == "key_pressed");
+        match function.map(|function| &function.body) {
+            Some(FunctionBody::Binding(Hook { slots, .. })) => match &slots[..] {
+                [Slot { kind: SlotKind::Menu(_, keys), .. }] => SlotKind::Field(keys.clone()),
+                _ => unreachable!("`key_pressed` has one menu"),
+            },
+            _ => unreachable!("the library has `key_pressed`"),
+        }
+    }
+
     /// Finds the functions of the library that the script needs.
-    fn mark_used(&mut self) {
-        let mut waiting: Vec<usize> = std::mem::take(&mut self.calls).into_iter().collect();
+    fn mark_used(&mut self, events: &[EventScript]) {
+        let mut waiting: Vec<usize> = events.iter().flat_map(|event| &event.calls).copied().collect();
         waiting.extend((0..self.functions.len()).filter(|index| self.functions[*index].used));
         let mut seen = BTreeSet::new();
         while let Some(index) = waiting.pop() {
@@ -358,9 +496,7 @@ impl Checker<'_> {
     /// The statements of a block. Variables declared in it stop existing at its end.
     fn block(&mut self, statements: &[ast::Stmt]) -> Result<Vec<Stmt>> {
         let outside = self.visible.len();
-        self.block_depth += 1;
         let checked = statements.iter().map(|statement| self.statement(statement)).collect();
-        self.block_depth -= 1;
         self.visible.truncate(outside);
         checked
     }
@@ -373,11 +509,7 @@ impl Checker<'_> {
                 if self.find_param(&name.text).is_some() {
                     return fail(name.span, format!("variable `{}` already exists", name.text));
                 }
-                let scope = match &self.current {
-                    Some(function) => Scope::Function(function.id),
-                    None if self.block_depth > 0 => Scope::Block,
-                    None => Scope::TopLevel,
-                };
+                let scope = self.scope();
                 // A function can hide variables from outside it, so that it does not have to know about them.
                 let other = self.find_variable(&name.text).map(|id| self.variables[id.0].scope);
                 if let Some(other) = other.filter(|other| self.current.is_none() || *other == scope) {
@@ -427,6 +559,7 @@ impl Checker<'_> {
                 Stmt::If(self.expect(condition, Type::Bool)?, self.block(body)?, self.block(otherwise)?)
             }
             StmtKind::While { condition, body } => {
+                self.pauses = true;
                 Stmt::While(self.expect(condition, Type::Bool)?, self.block(body)?)
             }
         })
@@ -646,6 +779,7 @@ impl Checker<'_> {
             return fail(name.span, message);
         };
         self.calls.insert(id.0);
+        self.pauses |= self.functions[id.0].pauses;
         if self.functions[id.0].sprite_only {
             self.need_sprite(&name.text, name.span)?;
         }
@@ -653,11 +787,17 @@ impl Checker<'_> {
             && current.id == id
         {
             current.calls_itself = true;
+            // Scratch lets other scripts run whenever a custom block runs itself.
+            self.pauses = true;
         }
         if let FunctionBody::Binding(hook) = &self.functions[id.0].body {
             for slot in &hook.slots {
                 if let Expr::Param(index) = &slot.value {
-                    check_slot(&args[*index], &slot.kind, call.args[*index].span)?;
+                    let span = call.args[*index].span;
+                    check_slot(&args[*index], &slot.kind, span)?;
+                    if let (SlotKind::Message, Expr::Text(message)) = (&slot.kind, &args[*index]) {
+                        self.sent.push((message.clone(), span));
+                    }
                 }
             }
         }
@@ -682,6 +822,7 @@ impl Checker<'_> {
         if block.is_none() && !blocks::is_extension(&opcode) {
             return fail(opcode_span, format!("\"{opcode}\" is not a Scratch block that can be used here"));
         }
+        self.pauses |= blocks::pauses(&opcode);
         if let Some(block) = &block {
             if block.returns_value != (call.name.text == HOOK_RETURN) {
                 let (problem, hook) = match block.returns_value {
@@ -733,6 +874,7 @@ impl Checker<'_> {
                 };
                 kind = match (shape, kind) {
                     (SlotShape::Color, SlotKind::Input(_)) => SlotKind::Color,
+                    (SlotShape::Message, SlotKind::Input(_)) => SlotKind::Message,
                     (SlotShape::Value | SlotShape::Menu(_), kind @ SlotKind::Input(_)) => kind,
                     (SlotShape::Field, kind @ SlotKind::Field(_)) => kind,
                     (SlotShape::Menu(menu), kind @ SlotKind::Menu(..)) => {
@@ -748,7 +890,7 @@ impl Checker<'_> {
                         let message = format!("\"{key}\" needs \"inputs\" and the menu block \"{menu}\"");
                         return fail(key_span, message);
                     }
-                    (SlotShape::Value | SlotShape::Color, _) => {
+                    (SlotShape::Value | SlotShape::Color | SlotShape::Message, _) => {
                         return fail(key_span, format!("\"{key}\" is not a menu, so it only needs a value"));
                     }
                 };
@@ -758,6 +900,9 @@ impl Checker<'_> {
                 && matches!(checked, Expr::Param(_));
             if !filled_in_later {
                 check_slot(&checked, &kind, value.span)?;
+                if let (SlotKind::Message, Expr::Text(message)) = (&kind, &checked) {
+                    self.sent.push((message.clone(), value.span));
+                }
             }
             slots.push(Slot { key, kind, value: checked });
         }
@@ -795,12 +940,28 @@ impl Checker<'_> {
         id
     }
 
+    /// Where a variable declared at this point belongs.
+    fn scope(&self) -> Scope {
+        match (&self.current, self.event) {
+            (Some(function), _) => Scope::Function(function.id),
+            (None, Some(event)) => Scope::Event(event),
+            (None, None) => Scope::TopLevel,
+        }
+    }
+
     /// The error for a variable that does not exist here.
     fn missing_variable(&self, name: &str) -> String {
-        let here = self.current.as_ref().map_or(Scope::Block, |function| Scope::Function(function.id));
+        let here = self.scope();
+        let in_event = |scope| matches!(scope, Scope::Event(_));
         if self.variables.iter().any(|variable| variable.name == name && variable.scope == here) {
             format!(
                 "variable `{name}` only exists inside the `{{ }}` that declares it; to use it here, declare it before the `{{`"
+            )
+        } else if self.declared_variables.contains(name) {
+            format!("variable `{name}` is declared further down; move it above this line")
+        } else if self.variables.iter().any(|variable| variable.name == name && in_event(variable.scope)) {
+            format!(
+                "variable `{name}` only exists inside the `on` block that declares it; to share it, declare it above every `on` block"
             )
         } else {
             format!("variable `{name}` does not exist")
@@ -857,6 +1018,18 @@ fn check_slot(value: &Expr, kind: &SlotKind, span: Span) -> Result<()> {
             let digits = text.strip_prefix('#').unwrap_or("");
             if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return fail(span, "expected a color, written like \"#ff0000\" for red");
+            }
+            return Ok(());
+        }
+        (SlotKind::Message, None) => {
+            return fail(span, "the name of a message must be written out, as in \"game over\"");
+        }
+        (SlotKind::Message, Some(text)) => {
+            if text.trim().is_empty() {
+                return fail(span, "a message needs a name");
+            }
+            if text.eq_ignore_ascii_case(STARTED_MESSAGE) {
+                return fail(span, format!("\"{text}\" is used by `on started`; choose another name"));
             }
             return Ok(());
         }

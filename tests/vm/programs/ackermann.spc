@@ -4,4 +4,6 @@ fn ack(num m, num n) -> num {
     if (n == 0) { return ack(m - 1, 1); }
     return ack(m - 1, ack(m, n - 1));
 }
-num a = ack(2, 3);
+on started {
+    num a = ack(2, 3);
+}

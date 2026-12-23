@@ -7,7 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use serde_json::{Map, Value};
-use spc::codegen::{self, BlockIds};
+use spc::codegen::{self, BlockIds, Start};
 use spc::lower::Stage;
 
 /// The `.spc` files of a fixture folder, with the text of the matching `.{expected}` file.
@@ -40,11 +40,11 @@ fn compile_here(source: &str) -> Result<Map<String, Value>, String> {
         let (line, column) = e.position(source);
         format!("{line}:{column}: {}", e.message)
     })?;
-    let blocks = codegen::generate(&program, &mut BlockIds::default());
+    let blocks = codegen::generate(&program, Start::choose(&[&program]), &mut BlockIds::default());
     let mut used = BTreeSet::new();
     common::references(&Value::Object(blocks.clone()), &mut used);
     let created: BTreeSet<_> =
-        program.variables.iter().chain(&program.stack).map(|v| (v.id.clone(), v.name.clone())).collect();
+        program.variables.iter().chain(&program.lists).map(|v| (v.id.clone(), v.name.clone())).collect();
     assert!(used.is_subset(&created), "undeclared: {:?}", used.difference(&created));
     Ok(blocks)
 }
@@ -67,7 +67,7 @@ fn invalid_programs_are_rejected_at_the_right_place() {
 #[test]
 fn valid_programs_produce_the_expected_blocks() {
     let mut failures = Vec::new();
-    for (name, source, expected) in ["baseline", "fixed", "types", "control", "library"]
+    for (name, source, expected) in ["baseline", "fixed", "types", "control", "library", "events"]
         .into_iter()
         .flat_map(|folder| fixtures(folder, "blocks"))
     {
@@ -84,7 +84,7 @@ fn valid_programs_produce_the_expected_blocks() {
 fn the_readme_compiles() {
     let readme = include_str!("../README.md");
     let programs: Vec<&str> = readme.split("```").skip(1).step_by(2).filter(|b| b.contains(';')).collect();
-    assert!(programs.len() >= 2);
+    assert!(programs.len() >= 3);
     for program in programs {
         let blocks = compile(program.trim_start_matches("spc")).unwrap_or_else(|e| panic!("{program}: {e}"));
         common::dump(&blocks);

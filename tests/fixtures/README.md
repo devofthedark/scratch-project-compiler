@@ -1,10 +1,12 @@
 # Fixtures
 
 - `baseline/`: programs the original C++ compiler handled correctly. Each `.blocks` file was generated from its output.
+  Their code is now in an `on started` block, which the original did not have.
 - `fixed/`: programs it got wrong or crashed on. The `.blocks` files were written or checked by hand.
 - `types/`: programs that use text, `bool` and inferred types, which it did not have. Checked by hand.
 - `control/`: programs that use `else`, and calls on the right of `&&` and `||`. Checked by hand.
 - `library/`: programs that use the built-in functions. Checked by hand.
+- `events/`: programs with several `on` blocks. Checked by hand.
 - `errors/`: programs that must be rejected. Each `.error` file holds `line:column: message`.
 
 A `.blocks` file is the project's block graph written as text, so block IDs do not matter but connections do.

@@ -9,7 +9,28 @@ Here's a code snippet to help you get started:
 fn add(num a, num b) -> num {
     return a + b;
 }
-num c = add(100, add(10, 7));
+on started {
+    num c = add(100, add(10, 7));
+}
+```
+
+And a sprite that reacts to things:
+
+```
+let score = 0;
+
+on started {
+    while (true) { turn_right_by(5); }
+}
+
+on clicked {
+    score = score + 1;
+    if (score == 10) { send("game over"); }
+}
+
+on key_pressed("space") { change_y_by(50); }
+
+on received("game over") { say(join("You got ", score)); }
 ```
 
 ## Building
@@ -35,11 +56,23 @@ computer.
 
 The project folder is the stage, and each sprite has a folder of its own. Every one of them holds:
 
-- `script.spc`: the code, which runs when the green flag is clicked.
+- `script.spc`: the code.
 - `costumes/`: SVG pictures. `default_costume` in `config.json` names the one to start with, without `.svg`.
 - `config.json`: settings such as the starting position, size and layer.
 
 ## The language
+
+A script holds variables, functions and `on` blocks. Code that does something goes into an `on` block,
+which says when to run it:
+
+| Event | When it runs |
+|---|---|
+| `on started { }` | The green flag is clicked |
+| `on clicked { }` | The sprite is clicked, or the stage in its own script |
+| `on key_pressed("space") { }` | A key is pressed. The names are the ones that `key_pressed` takes, below |
+| `on received("game over") { }` | A script anywhere in the project does `send("game over")` |
+| `on backdrop("night") { }` | The stage switches to that backdrop |
+| `on cloned { }` | In sprites: this sprite is copied, and the code runs in the copy |
 
 - `let x = 1;` creates a variable, and `x = 2;` changes it. A variable keeps the type of its first value: `num` for
   numbers, `str` for text such as `"hello"`, or `bool` for `true` and `false`. You can also write the type yourself, as
@@ -60,17 +93,25 @@ The project folder is the stage, and each sprite has a folder of its own. Every 
 - A variable only exists inside the `{ }` that creates it, so two loops can both have an `i`. To use a variable after an
   `if` or `while`, create it before. A name cannot be used again while its variable still exists, except that a function
   can have its own variable with the name of one outside it.
-- Variables that the stage creates outside every `{ }` can be used by every sprite.
+- To share a variable between `on` blocks, create it above them, outside every `{ }`. It has to start from a written-out
+  value such as `0`, `"hi"` or `true`, and goes back to it each time the green flag is clicked, before any `on started`
+  runs. If the stage creates it, every sprite can use it too. Each clone has its own copy of its sprite's variables.
+- The names of keys, messages and backdrops in `on` and `send` have to be written out. `spc` warns about a message that is
+  only sent or only received.
 - `[stdcall]` functions stand for a single Scratch block, like most of the ones below.
 
-Two things work differently from most languages, because of how Scratch runs projects:
+Some things work differently from most languages, because of how Scratch runs projects:
 
 - Function calls run before the rest of their statement, from left to right. In `a + next()`, `a` is read after `next`
   has run. Only `&&` and `||` finish their left side before a call on their right. `[stdcall]` functions are part of the
   statement itself, so they do not run early.
-- Scratch starts the scripts of the sprites before the stage's, and variables keep their values from the last run. If a
-  sprite needs a stage variable right away, end the stage's script with `num ready = 1;` and start the sprite's with
-  `ready = 0; while (ready == 0) { }`. Without `ready = 0;`, the sprite only waits the first time the project runs.
+- Several `on` blocks can run at the same time, taking turns after each round of a loop and whenever one waits. If two of
+  them change the same variable, check that it still makes sense when they do so in between. A function's own variables
+  are safe: `spc` makes a copy of the function for each `on` block if it needs one, which you can see in the editor.
+- An event does not wait for its `on` block to finish. If the block is still running, `key_pressed` ignores the new event,
+  and all others start the block over.
+- If the order matters, the `on started` blocks turn into "when I receive [on started]" in the editor. The stage sends that
+  message once every variable is set.
 
 A function that calls itself keeps its variables in a Scratch list, which holds 200,000 values. Going deeper than
 that gives wrong results without an error.
@@ -131,8 +172,18 @@ Projects cannot contain sounds yet, so there is no function to play one.
 | Function | What it does |
 |---|---|
 | `sleep(num)` | Wait for some seconds |
-| `create_clone_of(str)` | Make a copy of a sprite. Copies cannot run code yet |
+| `create_clone_of(str)` | Make a copy of a sprite, which runs its `on cloned` |
 | `create_clone()` | * Make a copy of this sprite |
+| `delete_clone()` | * Remove this copy and stop its scripts. Does nothing in the sprite itself |
+| `stop_all()` | Stop every script in the project |
+| `stop_other_scripts()` | Stop the other scripts of this sprite |
+
+### Messages
+
+| Function | What it does |
+|---|---|
+| `send(str)` | Run every `on received(...)` with this message |
+| `send_and_wait(str)` | The same, and wait until they are done |
 
 ### Sensing
 
@@ -177,7 +228,7 @@ extensions:
 fn pen_down() [stdcall] {
     __scratch_stdcall_hook_void("pen_penDown");
 }
-pen_down();
+on started { pen_down(); }
 ```
 
 Use `__scratch_stdcall_hook_return` for a block that has a value. After the name of the block come the name and value of

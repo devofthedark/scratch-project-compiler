@@ -5,14 +5,16 @@ fn repeat(str text, num times) -> str {
     if (times == 0) { return ""; }
     return join(text, repeat(text, times - 1));
 }
-let greeting = greet("Sam");
-let word = "Robot";
-let count = length(word);
-let last = letter_of(count, word);
-let has = contains(word, "BOT");
-let sum = num("5") + num("7");
-let long = repeat("ab", 3);
-let points = 7;
-let score = join("Score: ", points);
-say(score);
-say(points);
+on started {
+    let greeting = greet("Sam");
+    let word = "Robot";
+    let count = length(word);
+    let last = letter_of(count, word);
+    let has = contains(word, "BOT");
+    let sum = num("5") + num("7");
+    let long = repeat("ab", 3);
+    let points = 7;
+    let score = join("Score: ", points);
+    say(score);
+    say(points);
+}

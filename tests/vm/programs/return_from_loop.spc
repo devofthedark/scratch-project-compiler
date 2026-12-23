@@ -7,5 +7,7 @@ fn first_factor(num n) -> num {
     }
     return 0;
 }
-num a = first_factor(77);
-num b = first_factor(13);
+on started {
+    num a = first_factor(77);
+    num b = first_factor(13);
+}

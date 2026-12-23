@@ -4,7 +4,9 @@ fn even(num n) -> num {
     if (even(n - 1) == 1) { return 0; }
     return 1;
 }
-num a = even(6);
-num b = even(7);
-num loops = 0;
-while (even(loops) == 1 || loops < 3) { loops = loops + 1; }
+on started {
+    num a = even(6);
+    num b = even(7);
+    num loops = 0;
+    while (even(loops) == 1 || loops < 3) { loops = loops + 1; }
+}

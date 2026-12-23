@@ -52,14 +52,6 @@ fn needed_in_hook(num n) {
     needed_in_hook(n - 1);
     see(add(t, 0));
 }
-num a = needed_by_loop_body(2);
-num b = needed_after_if(3);
-num c = needed_in_if(3);
-num d = overload("x");
-num e = needed_in_argument(3);
-num f = needed_in_next_round(3);
-needed_in_hook(3);
-num g = seen;
 fn move(num steps) [stdcall] { __scratch_stdcall_hook_void("motion_movesteps", "STEPS", steps); }
 fn needed_in_block(num n) {
     if (n < 1) { return; }
@@ -67,4 +59,14 @@ fn needed_in_block(num n) {
     needed_in_block(n - 1);
     move(t);
 }
-needed_in_block(3);
+on started {
+    num a = needed_by_loop_body(2);
+    num b = needed_after_if(3);
+    num c = needed_in_if(3);
+    num d = overload("x");
+    num e = needed_in_argument(3);
+    num f = needed_in_next_round(3);
+    needed_in_hook(3);
+    num g = seen;
+    needed_in_block(3);
+}

@@ -9,4 +9,6 @@ fn hanoi(num n) {
     hanoi(size - 1);
     last = size - n;
 }
-hanoi(5);
+on started {
+    hanoi(5);
+}

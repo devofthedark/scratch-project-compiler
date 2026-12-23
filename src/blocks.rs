@@ -12,6 +12,8 @@ pub enum SlotShape {
     Field,
     /// A menu that is a block of its own, with this opcode.
     Menu(&'static str),
+    /// The name of a message, which has to be known when the project is built.
+    Message,
 }
 
 #[derive(Debug)]
@@ -22,14 +24,18 @@ pub struct BlockInfo {
     pub slots: Vec<(&'static str, SlotShape)>,
 }
 
-/// Each line is an opcode and its slots. After `=` comes `color`, `field` or the opcode of a menu block.
+/// Each line is an opcode and its slots. After `=` comes `color`, `field`, `message` or the opcode of a
+/// menu block.
 ///
-/// Blocks that start, hold or end a script are missing, because they cannot be used like a statement or a value.
+/// Blocks that start a script or hold others are missing, because they cannot be used like a statement or a value.
 /// So are the ones for variables and lists, which only work on ones that the project has.
 const COMMANDS: &str = "
 control_create_clone_of CLONE_OPTION=control_create_clone_of_menu
+control_stop STOP_OPTION=field
 control_wait DURATION
 control_wait_until CONDITION
+event_broadcast BROADCAST_INPUT=message
+event_broadcastandwait BROADCAST_INPUT=message
 looks_changeeffectby EFFECT=field CHANGE
 looks_cleargraphiceffects
 looks_nextbackdrop
@@ -83,6 +89,7 @@ sound_volume
 ";
 
 const SPRITE_COMMANDS: &str = "
+control_delete_this_clone
 looks_changesizeby CHANGE
 looks_goforwardbackwardlayers FORWARD_BACKWARD=field NUM
 looks_gotofrontback FRONT_BACK=field
@@ -140,6 +147,29 @@ const EXTENSIONS: [&str; 11] = [
     "wedo2",
 ];
 
+/// The blocks after which other scripts may run before this one goes on.
+const PAUSES: [&str; 14] = [
+    "control_wait",
+    "control_wait_until",
+    "event_broadcastandwait",
+    "looks_sayforsecs",
+    "looks_switchbackdroptoandwait",
+    "looks_thinkforsecs",
+    "motion_glidesecstoxy",
+    "motion_glideto",
+    "sensing_askandwait",
+    "sound_changeeffectby",
+    "sound_changevolumeby",
+    "sound_playuntildone",
+    "sound_seteffectto",
+    "sound_setvolumeto",
+];
+
+/// Whether other scripts can run in the middle of this block. Extensions could do anything.
+pub fn pauses(opcode: &str) -> bool {
+    PAUSES.contains(&opcode) || is_extension(opcode)
+}
+
 pub fn is_extension(opcode: &str) -> bool {
     opcode.split_once('_').is_some_and(|(extension, _)| EXTENSIONS.contains(&extension))
 }
@@ -166,6 +196,7 @@ fn slot(text: &'static str) -> (&'static str, SlotShape) {
         None => (text, SlotShape::Value),
         Some((key, "color")) => (key, SlotShape::Color),
         Some((key, "field")) => (key, SlotShape::Field),
+        Some((key, "message")) => (key, SlotShape::Message),
         Some((key, menu)) => (key, SlotShape::Menu(menu)),
     }
 }

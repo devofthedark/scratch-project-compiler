@@ -7,5 +7,7 @@ fn walk(num n, num acc) -> num {
     num deeper = walk(n + 1, mine);
     return deeper * 10 + n;
 }
-num a = walk(1, 0);
+on started {
+    num a = walk(1, 0);
+}
 // `order` is global, so it must not be restored: 4, 3, 2, 1.

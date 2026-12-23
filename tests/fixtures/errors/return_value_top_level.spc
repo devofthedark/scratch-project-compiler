@@ -1,1 +1,3 @@
-return 1;
+on started {
+    return 1;
+}

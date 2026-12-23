@@ -12,4 +12,6 @@ fn visit(num depth) -> num {
     }
     return total;
 }
-num sum = visit(0);
+on started {
+    num sum = visit(0);
+}

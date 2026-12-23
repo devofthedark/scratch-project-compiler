@@ -1,3 +1,5 @@
 fn mv(num s) [stdcall] { __scratch_stdcall_hook_void("motion_movesteps", "STEPS", s); }
-mv(1);
-mv(2);
+on started {
+    mv(1);
+    mv(2);
+}

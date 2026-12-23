@@ -1,2 +1,4 @@
-let x = 3;
-if (1 < x < 5) { }
+on started {
+    let x = 3;
+    if (1 < x < 5) { }
+}

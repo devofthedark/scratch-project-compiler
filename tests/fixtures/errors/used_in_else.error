@@ -1,1 +1,1 @@
-1:43: variable `b` only exists inside the `{ }` that declares it
+2:47: variable `b` only exists inside the `{ }` that declares it

@@ -23,5 +23,7 @@ fn b21(num x) -> num [stdcall] { return __scratch_stdcall_hook_return("operator_
 fn b22(num x) -> num [stdcall] { return __scratch_stdcall_hook_return("operator_add", "NUM1", b21(x), "NUM2", b21(x)); }
 fn b23(num x) -> num [stdcall] { return __scratch_stdcall_hook_return("operator_add", "NUM1", b22(x), "NUM2", b22(x)); }
 fn b24(num x) -> num [stdcall] { return __scratch_stdcall_hook_return("operator_add", "NUM1", b23(x), "NUM2", b23(x)); }
-num a = b24(1);
-num b = b0(1);
+on started {
+    num a = b24(1);
+    num b = b0(1);
+}

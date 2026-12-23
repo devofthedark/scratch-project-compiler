@@ -78,7 +78,7 @@ impl<'a> Graph<'a> {
             let warp = if mutation["warp"] == "true" { " at once" } else { "" };
             out += &format!("define {} ({}){warp}\n", mutation["proccode"], names.join(", "));
         } else {
-            out += &format!("{}\n", text(&block["opcode"]));
+            out += &format!("{}\n", self.block(id, block));
         }
         self.stack(&block["next"], id, 1, &mut out);
         out
@@ -107,7 +107,9 @@ impl<'a> Graph<'a> {
                 self.stack(&inner[1], id, depth + 1, out);
             }
             next = &block["next"];
-            assert!(next.is_null() || block["opcode"] != "control_stop", "a block follows a stop block");
+            let is_cap =
+                block["opcode"] == "control_delete_this_clone" || block["mutation"]["hasnext"] == "false";
+            assert!(next.is_null() || !is_cap, "a block follows one that nothing fits below");
             parent = id.to_owned();
         }
         assert!(next.is_null(), "`next` must be an identifier or null, not {next}");
@@ -115,7 +117,8 @@ impl<'a> Graph<'a> {
 
     fn block(&mut self, id: &str, block: &'a Value) -> String {
         if block["opcode"] == "control_stop" {
-            assert_eq!(block["mutation"]["hasnext"], "false");
+            let stops_others = block["fields"]["STOP_OPTION"][0] == "other scripts in sprite";
+            assert_eq!(block["mutation"]["hasnext"], stops_others.to_string());
         }
         if block["opcode"] == "procedures_call" {
             let ids: BTreeSet<String> =
@@ -174,6 +177,7 @@ impl<'a> Graph<'a> {
             }
             10 => value[1].to_string(),
             9 => format!("color {}", text(&value[1])),
+            11 => format!("message {}", value[1]),
             _ => text(&value[1]),
         }
     }

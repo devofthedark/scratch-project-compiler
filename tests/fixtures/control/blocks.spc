@@ -1,7 +1,9 @@
-let n = 0;
-while (n < 1) { let i = 1; n = n + i; }
-while (n < 2) { let i = 2; n = n + i; }
-if (n > 5) { let i = "text"; }
+on started {
+    let n = 0;
+    while (n < 1) { let i = 1; n = n + i; }
+    while (n < 2) { let i = 2; n = n + i; }
+    if (n > 5) { let i = "text"; }
+}
 let i = 3;
 fn f() -> num {
     i = 4;

@@ -1,0 +1,8 @@
+event_whenbroadcastreceived BROADCAST_OPTION="on started"
+  data_setvariableto VALUE=(operator_add NUM1=$score NUM2=1) VARIABLE=score
+event_whenbroadcastreceived BROADCAST_OPTION="on started"
+  data_setvariableto VALUE=(operator_multiply NUM1=$score NUM2=2) VARIABLE=score
+event_whenflagclicked
+  data_setvariableto VALUE=5 VARIABLE=score
+  event_broadcast BROADCAST_INPUT=message "on started"
+event_whenstageclicked

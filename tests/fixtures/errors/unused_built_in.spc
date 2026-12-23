@@ -1,1 +1,3 @@
-join("a", "b");
+on started {
+    join("a", "b");
+}

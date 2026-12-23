@@ -1,6 +1,6 @@
 //! Recursive descent, with precedence climbing for operators.
 
-use super::ast::{BinaryOp, Call, Expr, ExprKind, Function, Item, Name, Param, Stmt, StmtKind, Type};
+use super::ast::{BinaryOp, Call, Event, Expr, ExprKind, Function, Item, Name, Param, Stmt, StmtKind, Type};
 use super::lexer::tokenize;
 use super::token::{Token, TokenKind};
 use crate::diagnostics::{Diagnostic, Result, Span, fail};
@@ -15,6 +15,8 @@ pub fn parse(source: &str) -> Result<Vec<Item>> {
     while parser.peek().kind != TokenKind::EndOfFile {
         items.push(if parser.at("fn") {
             Item::Function(parser.function()?)
+        } else if parser.at("on") {
+            Item::Event(parser.event()?)
         } else {
             Item::Statement(parser.statement()?)
         });
@@ -110,6 +112,14 @@ impl Parser {
         Ok(Function { name, params, returns, stdcall, body: self.block()? })
     }
 
+    fn event(&mut self) -> Result<Event> {
+        self.expect("on")?;
+        let name = self.expect_name("an event, such as `started`")?;
+        let Call { name, args } =
+            if self.at("(") { self.call(name)? } else { Call { name, args: Vec::new() } };
+        Ok(Event { name, args, body: self.block()? })
+    }
+
     fn accept_type(&mut self) -> Option<Type> {
         [("num", Type::Num), ("str", Type::Str), ("bool", Type::Bool)]
             .into_iter()
@@ -144,6 +154,9 @@ impl Parser {
             }
             TokenKind::Symbol("fn") => {
                 return fail(start, "functions can only be declared at the top level");
+            }
+            TokenKind::Symbol("on") => {
+                return fail(start, "an `on` block cannot be inside another block");
             }
             _ => {
                 let kind = self.simple_statement()?;

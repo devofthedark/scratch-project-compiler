@@ -1,1 +1,3 @@
-nope(1, "x");
+on started {
+    nope(1, "x");
+}

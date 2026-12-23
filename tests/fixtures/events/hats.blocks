@@ -1,0 +1,30 @@
+control_start_as_clone
+  control_if CONDITION=(operator_equals OPERAND1=1 OPERAND2=1)
+    control_delete_this_clone
+  motion_movesteps STEPS=1
+event_whenbackdropswitchesto BACKDROP="night"
+  looks_say MESSAGE="Zzz"
+event_whenbroadcastreceived BROADCAST_OPTION="empty"
+event_whenbroadcastreceived BROADCAST_OPTION="game over"
+  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=alive
+  control_stop STOP_OPTION="other scripts in sprite"
+  looks_hide
+event_whenbroadcastreceived BROADCAST_OPTION="quit"
+  control_if CONDITION=(operator_equals OPERAND1=$alive OPERAND2="true")
+    control_stop STOP_OPTION="all"
+  control_delete_this_clone
+event_whenflagclicked
+  data_setvariableto VALUE=3 VARIABLE=lives
+  data_setvariableto VALUE="cat" VARIABLE=name
+  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=alive
+  looks_say MESSAGE=$name
+event_whenkeypressed KEY_OPTION="q"
+  event_broadcast BROADCAST_INPUT=message "quit"
+  event_broadcastandwait BROADCAST_INPUT=message "game over"
+event_whenkeypressed KEY_OPTION="space"
+  motion_changeyby DY=10
+event_whenstageclicked
+  data_setvariableto VALUE=$lives VARIABLE=n
+  data_setvariableto VALUE=(operator_subtract NUM1=$n NUM2=1) VARIABLE=lives
+event_whenstageclicked
+  data_setvariableto VALUE=0 VARIABLE=clicked 2.n

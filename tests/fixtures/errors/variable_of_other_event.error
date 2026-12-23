@@ -1,0 +1,1 @@
+2:14: variable `a` only exists inside the `on` block that declares it; to share it, declare it above every `on` block

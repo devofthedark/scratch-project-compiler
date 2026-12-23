@@ -14,6 +14,9 @@ use super::{
 /// An empty picture, so a new project compiles before anyone has drawn a costume.
 const BLANK_COSTUME: &str = "<svg version=\"1.1\" width=\"2\" height=\"2\" viewBox=\"-1 -1 2 2\" xmlns=\"http://www.w3.org/2000/svg\"></svg>\n";
 
+/// Where to put the first code.
+const EMPTY_SCRIPT: &str = "on started {\n}\n";
+
 pub fn new_project(dir: &Path) -> Result<(), String> {
     for name in [CONFIG_FILE, SCRIPT_FILE, COSTUMES_DIR, SOUNDS_DIR, OUTPUT_FILE] {
         if exists(&dir.join(name)) {
@@ -117,7 +120,7 @@ fn create_folder(dir: &Path, costume: &str, config: Vec<u8>) -> Result<(), Strin
     fs::create_dir_all(&costumes)
         .and_then(|()| fs::create_dir(dir.join(SOUNDS_DIR)))
         .and_then(|()| fs::write(costumes.join(format!("{costume}.svg")), BLANK_COSTUME))
-        .and_then(|()| fs::write(dir.join(SCRIPT_FILE), ""))
+        .and_then(|()| fs::write(dir.join(SCRIPT_FILE), EMPTY_SCRIPT))
         .and_then(|()| fs::write(dir.join(CONFIG_FILE), config))
         .map_err(|e| format!("cannot create {}: {e}", dir.display()))
 }

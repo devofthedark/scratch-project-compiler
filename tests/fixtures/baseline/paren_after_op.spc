@@ -1,1 +1,3 @@
-num a = 2*(3+4);
+on started {
+    num a = 2*(3+4);
+}

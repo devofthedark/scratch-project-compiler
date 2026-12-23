@@ -24,7 +24,17 @@ impl fmt::Display for Type {
 #[derive(Debug)]
 pub enum Item {
     Function(Function),
+    Event(Event),
+    /// Only declarations of variables are allowed here, which is checked later to give a better error.
     Statement(Stmt),
+}
+
+/// `on name(args) { body }`
+#[derive(Debug)]
+pub struct Event {
+    pub name: Name,
+    pub args: Vec<Expr>,
+    pub body: Vec<Stmt>,
 }
 
 #[derive(Debug)]

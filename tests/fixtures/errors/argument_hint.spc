@@ -1,2 +1,4 @@
 fn greet(str who) { }
-greet(5);
+on started {
+    greet(5);
+}

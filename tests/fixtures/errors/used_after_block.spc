@@ -1,3 +1,5 @@
-let a = 1;
-if (a == 1) { let b = 2; }
-let c = b;
+on started {
+    let a = 1;
+    if (a == 1) { let b = 2; }
+    let c = b;
+}

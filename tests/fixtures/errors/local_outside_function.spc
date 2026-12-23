@@ -1,3 +1,5 @@
 fn f() { num t = 1; }
-f();
-num u = t;
+on started {
+    f();
+    num u = t;
+}

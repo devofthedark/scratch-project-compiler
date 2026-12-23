@@ -3,4 +3,6 @@ fn f(num a) {
     if (a > 1) { return; }
     g = a;
 }
-f(1);
+on started {
+    f(1);
+}

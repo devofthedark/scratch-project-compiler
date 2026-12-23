@@ -10,14 +10,15 @@ use serde_json::{Map, Value as Json, json};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::codegen::{self, BlockIds};
-use crate::lower::{Program, Stage};
+use crate::codegen::{self, BlockIds, Start, message_id};
+use crate::diagnostics::{Diagnostic, Span};
+use crate::lower::{Literal, Program, Stage, VarRef};
 use crate::project::config::{self, CostumeConfig, ProjectConfig, SpriteConfig};
 use crate::project::scaffold::write_atomic;
 use crate::project::{
     CONFIG_FILE, COSTUMES_DIR, OUTPUT_FILE, SCRIPT_FILE, is_own_folder, is_reserved_name, require_project,
 };
-use crate::sema::Type;
+use crate::sema::{STARTED_MESSAGE, Type};
 use crate::syntax::lexer::decode;
 
 const ROTATION_STYLES: [&str; 3] = ["all around", "left-right", "don't rotate"];
@@ -26,13 +27,14 @@ const ROTATION_STYLES: [&str; 3] = ["all around", "left-right", "don't rotate"];
 pub fn build(dir: &Path) -> Result<(), String> {
     require_project(dir)?;
     let project: ProjectConfig = config::read(&dir.join(CONFIG_FILE))?;
-    let mut builder = Builder { ids: BlockIds::default(), assets: Assets::default() };
 
-    let (program, shared) = compile(dir, ".", SCRIPT_FILE, None)?;
+    let (compiled, shared) = compile(dir, ".", SCRIPT_FILE, None)?;
+    let program = &compiled.program;
     let taken =
-        program.variables.iter().chain(&program.stack).map(|variable| variable.name.clone()).collect();
+        program.variables.iter().chain(&program.lists).map(|variable| variable.name.clone()).collect();
     let stage = Stage { shared, taken };
-    let mut targets = vec![builder.stage(dir, &project, &program)?];
+    let mut scripts = vec![compiled];
+    let mut sprites = Vec::new();
 
     let mut seen = BTreeSet::new();
     for name in &project.sprites {
@@ -48,8 +50,20 @@ pub fn build(dir: &Path) -> Result<(), String> {
         }
         let folder = dir.join(name);
         let sprite: SpriteConfig = config::read(&folder.join(CONFIG_FILE))?;
-        let (program, _) = compile(&folder, name, &format!("{name}/{SCRIPT_FILE}"), Some(&stage))?;
-        targets.push(builder.sprite(&folder, name, &sprite, &program)?);
+        scripts.push(compile(&folder, name, &format!("{name}/{SCRIPT_FILE}"), Some(&stage))?.0);
+        sprites.push((folder, name, sprite));
+    }
+
+    let programs: Vec<&Program> = scripts.iter().map(|script| &script.program).collect();
+    let mut builder = Builder {
+        ids: BlockIds::default(),
+        assets: Assets::default(),
+        start: Start::choose(&programs),
+        messages: messages(&programs),
+    };
+    let mut targets = vec![builder.stage(dir, &project, programs[0])?];
+    for ((folder, name, sprite), program) in sprites.iter().zip(&programs[1..]) {
+        targets.push(builder.sprite(folder, name, sprite, program)?);
     }
 
     let json = json!({
@@ -63,7 +77,50 @@ pub fn build(dir: &Path) -> Result<(), String> {
         },
     });
     let archive = builder.assets.archive(&json).map_err(|e| format!("cannot create {OUTPUT_FILE}: {e}"))?;
-    write_atomic(&dir.join(OUTPUT_FILE), &archive)
+    write_atomic(&dir.join(OUTPUT_FILE), &archive)?;
+    warn_about_messages(&scripts);
+    Ok(())
+}
+
+/// A script and what is needed to show problems in it.
+struct Compiled {
+    program: Program,
+    shown_path: String,
+    source: String,
+}
+
+/// Every message of the project, by identifier. If spellings differ, Scratch shows the first one everywhere.
+fn messages(programs: &[&Program]) -> BTreeMap<String, String> {
+    let mut messages = BTreeMap::new();
+    for (name, _) in programs.iter().flat_map(|program| program.sent.iter().chain(&program.received)) {
+        messages.entry(message_id(name)).or_insert_with(|| name.clone());
+    }
+    messages
+}
+
+/// A message that is only sent or only received does nothing, which is most likely a spelling mistake.
+fn warn_about_messages(scripts: &[Compiled]) {
+    let ids = |list: fn(&Program) -> &Vec<(String, Span)>| -> BTreeSet<String> {
+        scripts.iter().flat_map(|script| list(&script.program)).map(|(name, _)| message_id(name)).collect()
+    };
+    let (sent, received) = (ids(|program| &program.sent), ids(|program| &program.received));
+    for Compiled { program, shown_path, source } in scripts {
+        let mut warnings = Vec::new();
+        for (list, others, problem) in [
+            (&program.sent, &received, "is sent, but no `on received(...)` waits for it"),
+            (&program.received, &sent, "is never sent"),
+        ] {
+            let alone = list.iter().filter(|(name, _)| !others.contains(&message_id(name)));
+            warnings.extend(
+                alone
+                    .map(|(name, span)| Diagnostic { span: *span, message: format!("\"{name}\" {problem}") }),
+            );
+        }
+        warnings.sort_by_key(|warning| warning.span.start);
+        for warning in warnings {
+            eprintln!("warning: {}", warning.render(shown_path, source));
+        }
+    }
 }
 
 fn compile(
@@ -71,15 +128,20 @@ fn compile(
     name: &str,
     shown_path: &str,
     stage: Option<&Stage>,
-) -> Result<(Program, BTreeMap<String, Type>), String> {
+) -> Result<(Compiled, BTreeMap<String, Type>), String> {
     let source = fs::read(folder.join(SCRIPT_FILE)).map_err(|e| format!("cannot read {shown_path}: {e}"))?;
     let source = decode(&source);
-    crate::compile_script(&source, name, stage).map_err(|e| e.render(shown_path, &source))
+    match crate::compile_script(&source, name, stage) {
+        Ok((program, shared)) => Ok((Compiled { program, shown_path: shown_path.into(), source }, shared)),
+        Err(e) => Err(e.render(shown_path, &source)),
+    }
 }
 
 struct Builder {
     ids: BlockIds,
     assets: Assets,
+    start: Start,
+    messages: BTreeMap<String, String>,
 }
 
 impl Builder {
@@ -92,6 +154,12 @@ impl Builder {
             "volume": 100,
             "layerOrder": 0,
         })));
+        // Messages belong to the whole project, but Scratch keeps them here.
+        let mut messages = self.messages.clone();
+        if self.start == Start::Message {
+            messages.insert(message_id(STARTED_MESSAGE), STARTED_MESSAGE.into());
+        }
+        target.insert("broadcasts".into(), json!(messages));
         Ok(target.into())
     }
 
@@ -167,20 +235,23 @@ impl Builder {
                 "rotationCenterY": config.pivot_y,
             }));
         }
-        let initial = |ty| match ty {
-            Type::Num => json!(0),
-            Type::Str => json!(""),
-            Type::Bool => json!(false),
+        let initial = |variable: &VarRef| match (program.initial.get(&variable.id), variable.ty) {
+            (Some(Literal::Number(number)), _) => json_number(*number),
+            (Some(Literal::Text(text)), _) => json!(text),
+            (Some(Literal::Bool(value)), _) => json!(value),
+            (None, Type::Num) => json!(0),
+            (None, Type::Str) => json!(""),
+            (None, Type::Bool) => json!(false),
         };
         let variables: Map<String, Json> =
-            program.variables.iter().map(|v| (v.id.clone(), json!([v.name, initial(v.ty)]))).collect();
+            program.variables.iter().map(|v| (v.id.clone(), json!([v.name, initial(v)]))).collect();
         let lists: Map<String, Json> =
-            program.stack.iter().map(|list| (list.id.clone(), json!([list.name, []]))).collect();
+            program.lists.iter().map(|list| (list.id.clone(), json!([list.name, []]))).collect();
         Ok(object(json!({
             "variables": variables,
             "lists": lists,
             "broadcasts": {},
-            "blocks": codegen::generate(program, &mut self.ids),
+            "blocks": codegen::generate(program, self.start, &mut self.ids),
             "comments": {},
             "currentCostume": current,
             "costumes": entries,
@@ -236,6 +307,13 @@ fn find_costumes(dir: &Path, configured: &BTreeMap<String, CostumeConfig>) -> Re
     }
     costumes.append(&mut others);
     Ok(costumes)
+}
+
+/// Whole numbers are written without a decimal point, as Scratch does.
+fn json_number(number: f64) -> Json {
+    let whole = number as i64;
+    let is_whole = whole as f64 == number && whole.unsigned_abs() < 1 << 53;
+    if is_whole { json!(whole) } else { json!(number) }
 }
 
 fn object(json: Json) -> Map<String, Json> {

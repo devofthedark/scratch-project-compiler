@@ -10,7 +10,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostics::{Diagnostic, Result, Span};
-use crate::sema::{self, Call, Expr, FunctionBody, FunctionId, Hook, Scope, Script, SlotKind, Stmt, Type};
+use crate::sema::{
+    self, Call, Event, Expr, FunctionBody, FunctionId, Hook, Scope, Script, SlotKind, Stmt, Type, VarId,
+};
 use crate::syntax::ast::BinaryOp;
 use crate::syntax::parser::MAX_EXPR_DEPTH;
 
@@ -29,12 +31,34 @@ pub struct VarRef {
 
 #[derive(Debug)]
 pub struct Program {
+    pub is_stage: bool,
     /// Variables to create in this target.
     pub variables: Vec<VarRef>,
-    /// Holds the variables of functions that are waiting for a call to themselves to finish.
-    pub stack: Option<VarRef>,
+    /// What the top-level variables start from, by identifier.
+    pub initial: BTreeMap<String, Literal>,
+    /// These hold the variables of functions that are waiting for a call to themselves to finish.
+    pub lists: Vec<VarRef>,
     pub procedures: Vec<Procedure>,
-    pub main: Vec<Block>,
+    pub scripts: Vec<EventScript>,
+    /// Gives the top-level variables their first value again. Has to run before every `on` block.
+    pub reset: Vec<Block>,
+    /// The messages that the script sends and receives, and where.
+    pub sent: Vec<(String, Span)>,
+    pub received: Vec<(String, Span)>,
+}
+
+/// A value that is written out in the script.
+#[derive(Debug, Clone)]
+pub enum Literal {
+    Number(f64),
+    Text(String),
+    Bool(bool),
+}
+
+#[derive(Debug)]
+pub struct EventScript {
+    pub event: Event,
+    pub body: Vec<Block>,
 }
 
 #[derive(Debug)]
@@ -59,12 +83,12 @@ pub enum Block {
     If(Value, Vec<Block>, Vec<Block>),
     RepeatUntil(Value, Vec<Block>),
     Stop,
-    /// Adds a variable's value to the end of the stack.
-    Push(VarRef),
-    /// Copies the end of the stack into a variable, leaving it in place.
-    Restore(VarRef),
-    RemoveLast,
-    ClearStack,
+    /// Adds the value of the second variable to the end of the list.
+    Push(VarRef, VarRef),
+    /// Copies the end of the list into the second variable, leaving it in place.
+    Restore(VarRef, VarRef),
+    RemoveLast(VarRef),
+    ClearStack(VarRef),
 }
 
 #[derive(Debug, Clone)]
@@ -91,6 +115,8 @@ pub enum HookInput {
     Field(Value),
     /// The opcode of the menu, the option it shows under a value that is worked out, and the value.
     Menu(String, String, Value),
+    /// The name of a message, as a text.
+    Message(Value),
 }
 
 impl HookInput {
@@ -99,6 +125,7 @@ impl HookInput {
             HookInput::Value(_, value)
             | HookInput::Color(value)
             | HookInput::Field(value)
+            | HookInput::Message(value)
             | HookInput::Menu(_, _, value) => value,
         }
     }
@@ -130,45 +157,20 @@ pub struct Stage {
 
 /// `target` is the sprite's name, or `.` for the stage.
 pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
+    let copies = Copies::new(script);
     let mut names = Names { target, taken: stage.taken.clone(), created: Vec::new() };
-    let block_owner = if target == "." { "Stage" } else { target };
-    // Top-level variables choose first, so that they keep the names they have in the source.
-    let mut variables: Vec<Option<VarRef>> = vec![None; script.variables.len()];
-    for top_level in [true, false] {
-        for (variable, slot) in script.variables.iter().zip(&mut variables) {
-            *slot = slot.take().or_else(|| match variable.scope {
-                Scope::Stage => Some(VarRef {
-                    name: variable.name.clone(),
-                    id: variable_id(".", &variable.name),
-                    ty: variable.ty,
-                }),
-                Scope::TopLevel if top_level => Some(names.create(&variable.name, target, variable.ty)),
-                Scope::Block if !top_level => Some(names.create(&variable.name, block_owner, variable.ty)),
-                Scope::Function(id) if !top_level => {
-                    let function = &script.functions[id.0];
-                    Some(if !function.used {
-                        VarRef { name: String::new(), id: String::new(), ty: variable.ty }
-                    } else if function.in_library {
-                        // The script did not choose these names, so it should not lose them either.
-                        let name = format!("{}.{}", function.name, variable.name);
-                        names.create(&name, &function.name, variable.ty)
-                    } else {
-                        names.create(&variable.name, &function.name, variable.ty)
-                    })
-                }
-                _ => None,
-            });
-        }
-    }
-
+    let variables = create_variables(script, &copies, &mut names);
     let mut lowerer = Lowerer {
         script,
-        proccodes: proccodes(script),
-        variables: variables.into_iter().map(|v| v.expect("every scope is covered")).collect(),
+        proccodes: proccodes(script, &copies),
+        copies,
+        variables,
         return_value: names.compiler("function_return_value", target),
         names,
+        event: 0,
         function: None,
         next_temporary: 0,
+        temporaries: BTreeSet::new(),
         delayed: Vec::new(),
         binding_nesting: 0,
         has_calls: Vec::new(),
@@ -183,41 +185,193 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
         lowerer.has_calls.push(has_calls);
     }
     let mut procedures = Vec::new();
-    let mut needs_stack = false;
+    // The scripts that need a list for functions that call themselves.
+    let mut stacks: BTreeMap<usize, VarRef> = BTreeMap::new();
     for (index, function) in script.functions.iter().enumerate() {
         let FunctionBody::Block { statements, calls_itself } = &function.body else { continue };
         if !function.used {
             continue;
         }
-        lowerer.function = Some(FunctionId(index));
-        let mut body = lowerer.statements(statements, &Params::Own(function));
-        let owned = lowerer.owned_variables(FunctionId(index));
-        if *calls_itself {
-            let recursion = Recursion { proccode: &lowerer.proccodes[index], owned };
-            needs_stack |= recursion.protect(&mut body, BTreeSet::new());
+        for event in lowerer.copies.events[index].clone() {
+            lowerer.event = event;
+            lowerer.function = Some(FunctionId(index));
+            lowerer.temporaries.clear();
+            let mut body = lowerer.statements(statements, &Params::Own(function));
+            let proccode = lowerer.proccodes[&(index, event)].clone();
+            if *calls_itself {
+                let owned = lowerer.owned_variables(FunctionId(index));
+                let stack = lowerer.names.compiler("stack", &lowerer.copies.owner(target, event));
+                let recursion = Recursion { proccode: &proccode, owned, stack: &stack };
+                if recursion.protect(&mut body, BTreeSet::new()) {
+                    stacks.insert(event, stack);
+                }
+            }
+            procedures.push(Procedure {
+                proccode,
+                params: function.params.iter().map(|(name, _)| name.clone()).collect(),
+                // Library functions that only work something out have nothing to show in between.
+                warp: function.in_library && !runs_scratch_blocks(&body),
+                body: keep_going_after_caps(body),
+            });
         }
-        procedures.push(Procedure {
-            proccode: lowerer.proccodes[index].clone(),
-            params: function.params.iter().map(|(name, _)| name.clone()).collect(),
-            // Library functions that only work something out have nothing to show in between.
-            warp: function.in_library && !runs_scratch_blocks(&body),
-            body,
-        });
     }
     lowerer.function = None;
-    let mut main = lowerer.statements(&script.main, &Params::Filled(Vec::new()));
+    let mut scripts = Vec::new();
+    for (index, event) in script.events.iter().enumerate() {
+        lowerer.event = index;
+        let mut body = lowerer.statements(&event.body, &Params::Filled(Vec::new()));
+        if let Some(stack) = stacks.get(&index) {
+            // Stopping a script in the middle of a call leaves values behind.
+            body.insert(0, Block::ClearStack(stack.clone()));
+        }
+        scripts.push(EventScript { event: event.event.clone(), body: keep_going_after_caps(body) });
+    }
     if let Some(error) = lowerer.too_large {
         return Err(error);
     }
-    if needs_stack {
-        // Stopping the project mid-call leaves values behind.
-        main.insert(0, Block::ClearStack);
+    let mut initial = BTreeMap::new();
+    let mut reset = Vec::new();
+    for (id, value) in &script.initial {
+        let variable = lowerer.variable(*id);
+        let literal = match value {
+            Expr::Number(value) => Literal::Number(*value),
+            Expr::Text(text) => Literal::Text(text.clone()),
+            Expr::Bool(value) => Literal::Bool(*value),
+            other => unreachable!("not written out: {other:?}"),
+        };
+        initial.insert(variable.id.clone(), literal);
+        let value = lowerer.expr(value, &Params::Filled(Vec::new()), &mut Vec::new());
+        reset.push(Block::Set(variable, value));
     }
-    let stack = needs_stack.then(|| lowerer.names.compiler("stack", target));
+    let lists: Vec<VarRef> = stacks.into_values().collect();
+    let mut used = BTreeSet::new();
+    procedures.iter().for_each(|procedure| collect_used(&procedure.body, &mut used));
+    scripts.iter().for_each(|script| collect_used(&script.body, &mut used));
     let mut variables = lowerer.names.created;
-    let used = used_variables(&procedures, &main);
     variables.retain(|variable| !variable.name.starts_with(COMPILER_PREFIX) || used.contains(variable));
-    Ok(Program { variables, stack, procedures, main })
+    Ok(Program {
+        is_stage: target == ".",
+        variables,
+        initial,
+        lists,
+        procedures,
+        scripts,
+        reset,
+        sent: script.sent.clone(),
+        received: script.received.clone(),
+    })
+}
+
+/// Decides which functions need several custom blocks.
+///
+/// The variables of a function exist once in Scratch, and not once for each call. If another script can run in the
+/// middle of a function and calls it too, the two would overwrite each other's variables. Every script that uses such
+/// a function therefore gets its own copy. Scratch never runs the same script twice at once in one sprite or clone.
+struct Copies {
+    /// For each function, the scripts that have a copy, by position. The first copy is also for all other scripts.
+    events: Vec<Vec<usize>>,
+    /// What to call each script in the names of variables and custom blocks.
+    labels: Vec<String>,
+}
+
+impl Copies {
+    fn new(script: &Script) -> Self {
+        let mut users = vec![Vec::new(); script.functions.len()];
+        for (index, event) in script.events.iter().enumerate() {
+            let mut waiting: Vec<usize> = event.calls.iter().copied().collect();
+            while let Some(function) = waiting.pop() {
+                if users[function].last() != Some(&index) {
+                    users[function].push(index);
+                    waiting.extend(&script.functions[function].calls);
+                }
+            }
+        }
+        for (users, function) in users.iter_mut().zip(&script.functions) {
+            if !function.pauses {
+                users.truncate(1);
+            }
+            if users.is_empty() {
+                users.push(0);
+            }
+        }
+        let mut labels: Vec<String> = Vec::new();
+        for event in &script.events {
+            let label = label(&event.event);
+            let numbered = (2..).map(|number| format!("{label} {number}"));
+            let unique = std::iter::once(label.clone()).chain(numbered).find(|label| !labels.contains(label));
+            labels.extend(unique);
+        }
+        Copies { events: users, labels }
+    }
+
+    /// The copy of a function that a script uses.
+    fn copy(&self, function: usize, event: usize) -> usize {
+        let events = &self.events[function];
+        if events.contains(&event) { event } else { events[0] }
+    }
+
+    /// Goes behind the name of a function. Empty for its first copy.
+    fn suffix(&self, function: usize, event: usize) -> String {
+        if self.events[function][0] == event { String::new() } else { format!(" ({})", self.labels[event]) }
+    }
+
+    /// Who the compiler's own variables of a script belong to.
+    fn owner(&self, target: &str, event: usize) -> String {
+        if event == 0 { target.into() } else { format!("{target}_on {}", self.labels[event]) }
+    }
+}
+
+/// A short name for an event. Leaves out characters that mean something in the label of a custom block.
+fn label(event: &Event) -> String {
+    let text = match event {
+        Event::Started => "started".into(),
+        Event::Clicked => "clicked".into(),
+        Event::Cloned => "cloned".into(),
+        Event::KeyPressed(key) => format!("{key} key"),
+        Event::Received(message) => message.clone(),
+        Event::Backdrop(name) => format!("{name} backdrop"),
+    };
+    let text: String = text.chars().filter(|c| c.is_alphanumeric() || " _-".contains(*c)).collect();
+    if text.trim().is_empty() { "message".into() } else { text.trim().into() }
+}
+
+/// The Scratch variable for each variable. Those of functions have one for each copy, and the others are under 0.
+fn create_variables(script: &Script, copies: &Copies, names: &mut Names) -> BTreeMap<(VarId, usize), VarRef> {
+    let mut created = BTreeMap::new();
+    let variables = || script.variables.iter().enumerate().map(|(index, variable)| (VarId(index), variable));
+    // The ones that other scripts can see choose first, so that they keep the names they have in the source.
+    for (id, variable) in variables() {
+        let reference = match variable.scope {
+            Scope::Stage => {
+                VarRef { name: variable.name.clone(), id: variable_id(".", &variable.name), ty: variable.ty }
+            }
+            Scope::TopLevel => names.create(&variable.name, "script", variable.ty),
+            _ => continue,
+        };
+        created.insert((id, 0), reference);
+    }
+    for (id, variable) in variables() {
+        if let Scope::Event(event) = variable.scope {
+            let owner = &copies.labels[event];
+            created.insert((id, 0), names.create(&variable.name, owner, variable.ty));
+        }
+    }
+    for (id, variable) in variables() {
+        let Scope::Function(function) = variable.scope else { continue };
+        let FunctionId(index) = function;
+        let function = &script.functions[index];
+        if !function.used {
+            continue;
+        }
+        for event in &copies.events[index] {
+            let owner = format!("{}{}", function.name, copies.suffix(index, *event));
+            // The script did not choose the names in the library, so it should not lose them either.
+            let qualified = format!("{owner}.{}", variable.name);
+            let name = if function.in_library { &qualified } else { &variable.name };
+            created.insert((id, *event), names.create(name, &owner, variable.ty));
+        }
+    }
+    created
 }
 
 const COMPILER_PREFIX: &str = "__scratch_compiler_";
@@ -276,19 +430,25 @@ const JAVASCRIPT_NAMES: [&str; 7] = [
     "valueOf",
 ];
 
-/// Labels for custom blocks. Scratch ignores argument types, so overloads that only differ there need another name.
-fn proccodes(script: &Script) -> Vec<String> {
-    let mut result: Vec<String> = Vec::new();
-    for function in &script.functions {
-        let slots = " %s".repeat(function.params.len());
-        let mut proccode = format!("{}{slots}", function.name);
+/// Labels for custom blocks, by function and copy. Scratch ignores argument types, so overloads that only differ there
+/// need another name.
+fn proccodes(script: &Script, copies: &Copies) -> BTreeMap<(usize, usize), String> {
+    let mut result = BTreeMap::new();
+    let mut taken: BTreeSet<String> = JAVASCRIPT_NAMES.iter().map(|name| (*name).into()).collect();
+    for (index, function) in script.functions.iter().enumerate() {
         // Bindings and unused functions never become custom blocks, so they cannot clash.
         if matches!(function.body, FunctionBody::Binding(_)) || !function.used {
-            proccode.clear();
-        } else if result.contains(&proccode) || JAVASCRIPT_NAMES.contains(&proccode.as_str()) {
-            proccode = format!("{}{slots}", function.signature());
+            continue;
         }
-        result.push(proccode);
+        for event in &copies.events[index] {
+            let rest = format!("{}{}", copies.suffix(index, *event), " %s".repeat(function.params.len()));
+            let mut proccode = format!("{}{rest}", function.name);
+            if taken.contains(&proccode) {
+                proccode = format!("{}{rest}", function.signature());
+            }
+            taken.insert(proccode.clone());
+            result.insert((index, *event), proccode);
+        }
     }
     result
 }
@@ -303,13 +463,17 @@ enum Params<'a> {
 
 struct Lowerer<'a> {
     script: &'a Script,
-    proccodes: Vec<String>,
-    /// Indexed by `VarId`.
-    variables: Vec<VarRef>,
+    copies: Copies,
+    proccodes: BTreeMap<(usize, usize), String>,
+    variables: BTreeMap<(VarId, usize), VarRef>,
     return_value: VarRef,
     names: Names<'a>,
+    /// The script that the current code is for, by position.
+    event: usize,
     function: Option<FunctionId>,
     next_temporary: usize,
+    /// The ones that the current function uses.
+    temporaries: BTreeSet<VarRef>,
     /// Copies of binding arguments, held back so that they are read after the calls of the statement.
     delayed: Vec<(VarRef, Value)>,
     binding_nesting: usize,
@@ -320,13 +484,26 @@ struct Lowerer<'a> {
 }
 
 impl Lowerer<'_> {
+    fn variable(&self, id: VarId) -> VarRef {
+        let copy = match self.script.variables[id.0].scope {
+            Scope::Function(function) => self.copies.copy(function.0, self.event),
+            _ => 0,
+        };
+        self.variables[&(id, copy)].clone()
+    }
+
+    fn call(&self, function: FunctionId, args: Vec<Value>) -> Block {
+        let copy = self.copies.copy(function.0, self.event);
+        Block::Call { proccode: self.proccodes[&(function.0, copy)].clone(), args }
+    }
+
     fn statements(&mut self, statements: &[Stmt], params: &Params) -> Vec<Block> {
         let mut out = Vec::new();
         for statement in statements {
             // Nothing keeps a temporary beyond its own statement.
             self.next_temporary = 0;
             self.statement(statement, params, &mut out);
-            if matches!(out.last(), Some(Block::Stop)) {
+            if ends_script(out.last()) {
                 // The rest cannot run, and Scratch has no way to attach blocks below a stop block.
                 break;
             }
@@ -338,7 +515,7 @@ impl Lowerer<'_> {
         match statement {
             Stmt::Set(variable, value) => {
                 let value = self.last_expr(value, params, out);
-                out.push(Block::Set(self.variables[variable.0].clone(), value));
+                out.push(Block::Set(self.variable(*variable), value));
             }
             Stmt::Call(call) => {
                 let args = self.exprs(&call.args, params, out);
@@ -350,7 +527,7 @@ impl Lowerer<'_> {
                     }
                     FunctionBody::Block { .. } => {
                         self.release_all(out);
-                        out.push(Block::Call { proccode: self.proccodes[call.function.0].clone(), args });
+                        out.push(self.call(call.function, args));
                     }
                 }
             }
@@ -376,7 +553,7 @@ impl Lowerer<'_> {
                 let mut calls = Vec::new();
                 let condition = self.last_expr(condition, params, &mut calls);
                 let mut body = self.statements(body, params);
-                if !matches!(body.last(), Some(Block::Stop)) {
+                if !ends_script(body.last()) {
                     // The calls in the condition have to run again before each check.
                     body.extend(calls.iter().cloned());
                 }
@@ -431,7 +608,7 @@ impl Lowerer<'_> {
             Expr::Number(value) => Value::Number(*value),
             Expr::Text(text) => Value::Text(text.clone()),
             Expr::Bool(value) => literal_bool(*value),
-            Expr::Variable(variable) => Value::Variable(self.variables[variable.0].clone()),
+            Expr::Variable(variable) => Value::Variable(self.variable(*variable)),
             Expr::Param(index) => match params {
                 Params::Own(function) => Value::Param(function.params[*index].0.clone()),
                 Params::Filled(values) => values[*index].clone(),
@@ -442,7 +619,7 @@ impl Lowerer<'_> {
                     FunctionBody::Binding(hook) => Value::Hook(self.binding(hook, args, call.span, out)),
                     FunctionBody::Block { .. } => {
                         self.release_for(&args, out);
-                        out.push(Block::Call { proccode: self.proccodes[call.function.0].clone(), args });
+                        out.push(self.call(call.function, args));
                         let temporary = self.temporary();
                         out.push(Block::Set(temporary.clone(), Value::Variable(self.return_value.clone())));
                         Value::Variable(temporary)
@@ -580,6 +757,7 @@ impl Lowerer<'_> {
                     SlotKind::Input(ty) => HookInput::Value(*ty, value),
                     SlotKind::Color => HookInput::Color(value),
                     SlotKind::Field(_) => HookInput::Field(value),
+                    SlotKind::Message => HookInput::Message(value),
                     SlotKind::Menu(opcode, choices) => {
                         let shown = choices.first().cloned().unwrap_or_default();
                         HookInput::Menu(opcode.clone(), shown, value)
@@ -593,41 +771,34 @@ impl Lowerer<'_> {
 
     fn temporary(&mut self) -> VarRef {
         let target = self.names.target;
-        // Each function has its own, so that a call cannot overwrite what its caller is still using.
+        // Each function and script has its own, so that nothing can overwrite what another is still using.
         let owner = match self.function {
             Some(id) => format!("{target}_{}", self.function_label(id)),
-            None => target.to_owned(),
+            None => self.copies.owner(target, self.event),
         };
         let temporary = self.names.compiler(&format!("tmp_var_{}", self.next_temporary), &owner);
         self.next_temporary += 1;
+        self.temporaries.insert(temporary.clone());
         temporary
     }
 
-    /// The function's name, with its signature if it is overloaded.
+    /// The function's name, with its signature if it is overloaded, and with the script that the copy is for.
     fn function_label(&self, id: FunctionId) -> String {
         let function = &self.script.functions[id.0];
         let overloaded = self.script.functions[..id.0].iter().any(|other| {
             let is_block = matches!(other.body, FunctionBody::Block { .. });
             other.name == function.name && (!other.in_library || other.used && is_block)
         });
-        if overloaded { function.signature() } else { function.name.clone() }
+        let name = if overloaded { function.signature() } else { function.name.clone() };
+        name + &self.copies.suffix(id.0, self.copies.copy(id.0, self.event))
     }
 
-    /// The variables that belong to one function: its locals and its temporaries.
+    /// The variables that belong to the current copy of a function: its locals and its temporaries.
     fn owned_variables(&self, id: FunctionId) -> BTreeSet<VarRef> {
-        let locals = self.script.variables.iter().zip(&self.variables);
-        let locals = locals.filter(|(v, _)| v.scope == Scope::Function(id)).map(|(_, var)| var.clone());
-        let suffix = format!("_{}_{}", self.names.target, self.function_label(id));
-        let prefix = format!("{COMPILER_PREFIX}tmp_var_");
-        let temporaries = self.names.created.iter().filter(|variable| {
-            // The middle must be only the number, or a sprite name ending like this suffix could match.
-            variable
-                .name
-                .strip_prefix(&prefix)
-                .and_then(|rest| rest.strip_suffix(&suffix))
-                .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
-        });
-        locals.chain(temporaries.cloned()).collect()
+        let variables = self.script.variables.iter().enumerate();
+        let locals = variables.filter(|(_, variable)| variable.scope == Scope::Function(id));
+        let locals = locals.map(|(index, _)| self.variable(VarId(index)));
+        locals.chain(self.temporaries.iter().cloned()).collect()
     }
 }
 
@@ -748,6 +919,39 @@ fn runs_scratch_blocks(blocks: &[Block]) -> bool {
     })
 }
 
+/// Whether nothing can run after this block, in which case Scratch has no way to attach anything below it.
+fn ends_script(block: Option<&Block>) -> bool {
+    match block {
+        Some(Block::Stop) => true,
+        Some(Block::Hook(hook)) => stops_script(hook),
+        _ => false,
+    }
+}
+
+/// Whether this is a "stop" block other than "stop other scripts".
+pub fn stops_script(hook: &HookBlock) -> bool {
+    let is_others =
+        |input: &HookInput| matches!(input.value(), Value::Text(text) if text.starts_with("other "));
+    hook.opcode == "control_stop" && !hook.inputs.iter().any(|(_, input)| is_others(input))
+}
+
+/// Nothing can be attached below "delete this clone" either, but it does nothing in a sprite that is not a clone, and
+/// then the script goes on. An `if` around it has room for more below.
+fn keep_going_after_caps(blocks: Vec<Block>) -> Vec<Block> {
+    let count = blocks.len();
+    let fixed = blocks.into_iter().enumerate().map(|(index, block)| match block {
+        Block::Hook(hook) if hook.opcode == "control_delete_this_clone" && index + 1 < count => {
+            Block::If(literal_bool(true), vec![Block::Hook(hook)], Vec::new())
+        }
+        Block::If(condition, body, otherwise) => {
+            Block::If(condition, keep_going_after_caps(body), keep_going_after_caps(otherwise))
+        }
+        Block::RepeatUntil(condition, body) => Block::RepeatUntil(condition, keep_going_after_caps(body)),
+        other => other,
+    });
+    fixed.collect()
+}
+
 /// Adds every variable the blocks read or set to `used`.
 fn collect_used(blocks: &[Block], used: &mut BTreeSet<VarRef>) {
     for block in blocks {
@@ -767,19 +971,12 @@ fn collect_used(blocks: &[Block], used: &mut BTreeSet<VarRef>) {
             }
             Block::Call { args, .. } => args.iter().for_each(|arg| collect_reads(arg, used)),
             Block::Hook(hook) => collect_hook_reads(hook, used),
-            Block::Push(variable) | Block::Restore(variable) => {
+            Block::Push(_, variable) | Block::Restore(_, variable) => {
                 used.insert(variable.clone());
             }
-            Block::Stop | Block::RemoveLast | Block::ClearStack => {}
+            Block::Stop | Block::RemoveLast(_) | Block::ClearStack(_) => {}
         }
     }
-}
-
-fn used_variables(procedures: &[Procedure], main: &[Block]) -> BTreeSet<VarRef> {
-    let mut used = BTreeSet::new();
-    procedures.iter().for_each(|procedure| collect_used(&procedure.body, &mut used));
-    collect_used(main, &mut used);
-    used
 }
 
 /// Scratch variables are shared by every running copy of a custom block. A function that calls itself therefore
@@ -787,6 +984,8 @@ fn used_variables(procedures: &[Procedure], main: &[Block]) -> BTreeSet<VarRef> 
 struct Recursion<'a> {
     proccode: &'a str,
     owned: BTreeSet<VarRef>,
+    /// The list to save them in.
+    stack: &'a VarRef,
 }
 
 type Live = BTreeSet<VarRef>;
@@ -803,10 +1002,12 @@ impl Recursion<'_> {
                     changed |= !saved.is_empty();
                     live = Self::before(&block, live);
                     for variable in &saved {
-                        blocks.extend([Block::RemoveLast, Block::Restore(variable.clone())]);
+                        blocks.push(Block::RemoveLast(self.stack.clone()));
+                        blocks.push(Block::Restore(self.stack.clone(), variable.clone()));
                     }
                     blocks.push(block);
-                    blocks.extend(saved.into_iter().rev().map(Block::Push));
+                    let push = |variable| Block::Push(self.stack.clone(), variable);
+                    blocks.extend(saved.into_iter().rev().map(push));
                     continue;
                 }
                 Block::If(_, body, otherwise) => {
@@ -853,13 +1054,13 @@ impl Recursion<'_> {
                 collect_reads(condition, &mut live);
             }
             Block::Stop => live.clear(),
-            Block::Push(variable) => {
+            Block::Push(_, variable) => {
                 live.insert(variable.clone());
             }
-            Block::Restore(variable) => {
+            Block::Restore(_, variable) => {
                 live.remove(variable);
             }
-            Block::RemoveLast | Block::ClearStack => {}
+            Block::RemoveLast(_) | Block::ClearStack(_) => {}
         }
         live
     }

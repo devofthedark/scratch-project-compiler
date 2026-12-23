@@ -1,1 +1,3 @@
-let a = a;
+on started {
+    let a = a;
+}

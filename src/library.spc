@@ -263,6 +263,28 @@ fn create_clone_of(str sprite) [stdcall] {
     __scratch_stdcall_hook_void("control_create_clone_of", "FIELD_BEGIN", "FIELD_END", "inputs", "control_create_clone_of_menu", "CLONE_OPTION", sprite);
 }
 
+fn delete_clone() [stdcall] {
+    __scratch_stdcall_hook_void("control_delete_this_clone");
+}
+
+fn stop_all() [stdcall] {
+    __scratch_stdcall_hook_void("control_stop", "FIELD_BEGIN", "all", "FIELD_END", "fields", "STOP_OPTION", "all");
+}
+
+fn stop_other_scripts() [stdcall] {
+    __scratch_stdcall_hook_void("control_stop", "FIELD_BEGIN", "other scripts in sprite", "FIELD_END", "fields", "STOP_OPTION", "other scripts in sprite");
+}
+
+// Messages
+
+fn send(str message) [stdcall] {
+    __scratch_stdcall_hook_void("event_broadcast", "BROADCAST_INPUT", message);
+}
+
+fn send_and_wait(str message) [stdcall] {
+    __scratch_stdcall_hook_void("event_broadcastandwait", "BROADCAST_INPUT", message);
+}
+
 // Sensing
 
 fn touching(str sprite) -> bool [stdcall] {

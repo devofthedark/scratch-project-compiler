@@ -6,6 +6,7 @@
 //   // expect: name = value, sprite.name = value     (also sprite.x and sprite.y)
 //                                                    text and bool variables are compared as text
 //   // answers: "a", "b"                            typed in when a sprite asks something
+//   // actions: flag, wait, key a                   what to do instead of only clicking the green flag (see vm.js)
 //   //// sprite NAME                                 the rest of the file is this sprite's script
 'use strict';
 const {execFileSync} = require('child_process');
@@ -38,8 +39,9 @@ async function check(name) {
     const source = fs.readFileSync(path.join(programs, `${name}.spc`), 'utf8');
     const expected = source.match(/^\/\/ expect: (.*)$/m)[1].split(',').map(item => item.split('=').map(s => s.trim()));
     const answers = JSON.parse(`[${(source.match(/^\/\/ answers: (.*)$/m) || ['', ''])[1]}]`);
+    const actions = (source.match(/^\/\/ actions: (.*)$/m) || ['', 'flag'])[1].split(',').map(s => s.trim());
     const dir = compile(source);
-    const targets = await runProject(path.join(dir, 'project.sb3'), answers);
+    const targets = await runProject(path.join(dir, 'project.sb3'), answers, actions);
     fs.rmSync(dir, {recursive: true});
     const problems = [];
     for (const [what, value] of expected) {

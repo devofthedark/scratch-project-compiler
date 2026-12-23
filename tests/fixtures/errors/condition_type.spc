@@ -1,1 +1,3 @@
-if (1) { }
+on started {
+    if (1) { }
+}

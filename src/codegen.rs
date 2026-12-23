@@ -5,9 +5,9 @@ use std::collections::BTreeSet;
 use serde_json::{Map, Value as Json, json};
 
 use crate::lower::{
-    Block, HookBlock, HookInput, Operator, Procedure, Program, Value, VarRef, hook_size, size,
+    Block, HookBlock, HookInput, Operator, Procedure, Program, Value, VarRef, hook_size, size, stops_script,
 };
-use crate::sema::Type;
+use crate::sema::{Event, STARTED_MESSAGE, Type};
 use crate::syntax::ast::number_text;
 
 /// Codes for the values Scratch writes directly into an input.
@@ -15,6 +15,7 @@ const NUMBER: u8 = 4;
 const INTEGER: u8 = 7;
 const COLOR: u8 = 9;
 const TEXT: u8 = 10;
+const MESSAGE: u8 = 11;
 const VARIABLE: u8 = 12;
 
 /// Produces block identifiers that are unique across the whole project.
@@ -24,22 +25,71 @@ pub struct BlockIds(usize);
 impl BlockIds {
     fn next(&mut self) -> String {
         self.0 += 1;
-        format!("id_{}", self.0 - 1)
+        // Scripts are written in the order of their identifiers, and Scratch starts them in that order.
+        format!("id_{:07}", self.0 - 1)
     }
 }
 
-pub fn generate(program: &Program, ids: &mut BlockIds) -> Map<String, Json> {
+/// What makes the `on started` blocks run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    GreenFlag,
+    /// A message from the stage, once every target has reset its variables.
+    Message,
+}
+
+impl Start {
+    /// Scratch does not promise an order for the scripts of the green flag. That matters if there are variables to
+    /// reset that more than one of them could use. `programs` are all the targets of the project.
+    pub fn choose(programs: &[&Program]) -> Start {
+        let started = |program: &Program| {
+            program.scripts.iter().filter(|s| s.event == Event::Started && !s.body.is_empty()).count()
+        };
+        let everywhere: usize = programs.iter().map(|program| started(program)).sum();
+        let is_ordered = programs.iter().all(|program| {
+            // The reset can be part of the target's own `on started`, but only of one.
+            let users = if program.is_stage { everywhere } else { started(program) };
+            program.reset.is_empty() || users == 0 || (users == 1 && started(program) == 1)
+        });
+        if is_ordered { Start::GreenFlag } else { Start::Message }
+    }
+}
+
+/// The identifier of a message. Scratch does not tell upper and lower case apart.
+pub fn message_id(name: &str) -> String {
+    format!("message:{}", name.to_lowercase())
+}
+
+pub fn generate(program: &Program, start: Start, ids: &mut BlockIds) -> Map<String, Json> {
     let warp = program.procedures.iter().filter(|procedure| procedure.warp);
     let mut generator = Generator {
         ids,
         blocks: Map::new(),
-        stack: program.stack.as_ref(),
         warp: warp.map(|procedure| procedure.proccode.as_str()).collect(),
         y: 0,
     };
-    let start = generator.ids.next();
-    let first = generator.stack(&program.main, &start);
-    generator.script(start, "event_whenflagclicked", json!({}), first, &program.main);
+    let mut reset = program.reset.clone();
+    if start == Start::Message && program.is_stage {
+        let name = HookInput::Message(Value::Text(STARTED_MESSAGE.into()));
+        let inputs = vec![("BROADCAST_INPUT".into(), name)];
+        reset.push(Block::Hook(HookBlock { opcode: "event_broadcast".into(), inputs }));
+    }
+    let resets = program
+        .scripts
+        .iter()
+        .position(|s| start == Start::GreenFlag && s.event == Event::Started && !s.body.is_empty());
+    if resets.is_none() && !reset.is_empty() {
+        generator.event("event_whenflagclicked", json!({}), &reset);
+    }
+    for (index, script) in program.scripts.iter().enumerate() {
+        let (opcode, fields) = hat(&script.event, start, program.is_stage);
+        if resets == Some(index) {
+            let body: Vec<Block> = reset.iter().chain(&script.body).cloned().collect();
+            generator.event(opcode, fields, &body);
+        } else {
+            generator.event(opcode, fields, &script.body);
+        }
+    }
     for procedure in &program.procedures {
         generator.procedure(procedure);
     }
@@ -49,7 +99,6 @@ pub fn generate(program: &Program, ids: &mut BlockIds) -> Map<String, Json> {
 struct Generator<'a> {
     ids: &'a mut BlockIds,
     blocks: Map<String, Json>,
-    stack: Option<&'a VarRef>,
     /// The custom blocks that run all at once.
     warp: BTreeSet<&'a str>,
     /// Where the next script goes in the editor.
@@ -104,12 +153,26 @@ impl Generator<'_> {
         self.blocks.insert(id, block);
     }
 
+    fn event(&mut self, opcode: &str, fields: Json, body: &[Block]) {
+        let id = self.ids.next();
+        let next = self.stack(body, &id);
+        self.script(id, opcode, json!({}), fields, next, body);
+    }
+
     /// A block that starts a script.
-    fn script(&mut self, id: String, opcode: &str, inputs: Json, next: Option<String>, body: &[Block]) {
+    fn script(
+        &mut self,
+        id: String,
+        opcode: &str,
+        inputs: Json,
+        fields: Json,
+        next: Option<String>,
+        body: &[Block],
+    ) {
         let block = json!({
             "opcode": opcode,
             "inputs": inputs,
-            "fields": {},
+            "fields": fields,
             "next": next,
             "parent": null,
             "shadow": false,
@@ -143,6 +206,7 @@ impl Generator<'_> {
             definition,
             "procedures_definition",
             json!({ "custom_block": [1, prototype] }),
+            json!({}),
             first,
             &procedure.body,
         );
@@ -192,23 +256,23 @@ impl Generator<'_> {
             Block::Stop => Contents::new("control_stop")
                 .field("STOP_OPTION", json!(["this script", null]))
                 .mutation(json!({ "hasnext": "false" })),
-            Block::Push(variable) => Contents::new("data_addtolist")
+            Block::Push(list, variable) => Contents::new("data_addtolist")
                 .input("ITEM", self.input(&Value::Variable(variable.clone()), id, Type::Str))
-                .field("LIST", self.stack_reference()),
-            Block::Restore(variable) => {
-                let item = self.reporter(id, |generator, _| {
+                .field("LIST", reference(list)),
+            Block::Restore(list, variable) => {
+                let item = self.reporter(id, |_, _| {
                     Contents::new("data_itemoflist")
                         .input("INDEX", json!([1, [INTEGER, "last"]]))
-                        .field("LIST", generator.stack_reference())
+                        .field("LIST", reference(list))
                 });
                 Contents::new("data_setvariableto")
                     .input("VALUE", json!([3, item, [NUMBER, "0"]]))
                     .field("VARIABLE", reference(variable))
             }
-            Block::RemoveLast => Contents::new("data_deleteoflist")
+            Block::RemoveLast(list) => Contents::new("data_deleteoflist")
                 .input("INDEX", json!([1, [INTEGER, "last"]]))
-                .field("LIST", self.stack_reference()),
-            Block::ClearStack => Contents::new("data_deletealloflist").field("LIST", self.stack_reference()),
+                .field("LIST", reference(list)),
+            Block::ClearStack(list) => Contents::new("data_deletealloflist").field("LIST", reference(list)),
         }
     }
 
@@ -222,10 +286,17 @@ impl Generator<'_> {
 
     fn hook(&mut self, hook: &HookBlock, id: &str) -> Contents {
         let mut contents = Contents::new(&hook.opcode);
+        if hook.opcode == "control_stop" {
+            contents = contents.mutation(json!({ "hasnext": (!stops_script(hook)).to_string() }));
+        }
         for (key, input) in &hook.inputs {
             contents = match input {
                 HookInput::Value(ty, value) => contents.input(key, self.input(value, id, *ty)),
                 HookInput::Field(choice) => contents.field(key, json!([literal_text(choice), null])),
+                HookInput::Message(name) => {
+                    let name = literal_text(name);
+                    contents.input(key, json!([1, [MESSAGE, name, message_id(&name)]]))
+                }
                 HookInput::Color(Value::Text(color)) => contents.input(key, json!([1, [COLOR, color]])),
                 HookInput::Color(value) => {
                     let mut input = self.input(value, id, Type::Str);
@@ -289,10 +360,6 @@ impl Generator<'_> {
         self.insert(id.clone(), parent, None, false, contents);
         json!(id)
     }
-
-    fn stack_reference(&self) -> Json {
-        reference(self.stack.expect("lowering creates the list when it is used"))
-    }
 }
 
 /// Roughly how tall blocks are in the editor, so that scripts do not cover each other.
@@ -307,12 +374,28 @@ fn height(blocks: &[Block]) -> usize {
                 60 + height(body) + if otherwise.is_empty() { 0 } else { 40 + height(otherwise) },
             ),
             Block::RepeatUntil(condition, body) => (size(condition).0, 60 + height(body)),
-            Block::Restore(_) => (1, 0),
-            Block::Stop | Block::Push(_) | Block::RemoveLast | Block::ClearStack => (0, 0),
+            Block::Restore(..) => (1, 0),
+            Block::Stop | Block::Push(..) | Block::RemoveLast(_) | Block::ClearStack(_) => (0, 0),
         };
         50 + 8 * nesting + body
     });
     heights.sum()
+}
+
+/// The block that starts the script of an event, and its fields.
+fn hat(event: &Event, start: Start, is_stage: bool) -> (&'static str, Json) {
+    let message =
+        |name: &str| ("event_whenbroadcastreceived", json!({ "BROADCAST_OPTION": [name, message_id(name)] }));
+    match event {
+        Event::Started if start == Start::Message => message(STARTED_MESSAGE),
+        Event::Started => ("event_whenflagclicked", json!({})),
+        Event::Clicked if is_stage => ("event_whenstageclicked", json!({})),
+        Event::Clicked => ("event_whenthisspriteclicked", json!({})),
+        Event::Cloned => ("control_start_as_clone", json!({})),
+        Event::KeyPressed(key) => ("event_whenkeypressed", json!({ "KEY_OPTION": [key, null] })),
+        Event::Received(name) => message(name),
+        Event::Backdrop(name) => ("event_whenbackdropswitchesto", json!({ "BACKDROP": [name, null] })),
+    }
 }
 
 fn argument_ids(count: usize) -> Vec<String> {

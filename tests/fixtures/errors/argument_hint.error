@@ -1,1 +1,1 @@
-2:1: function `greet(num)` does not exist; there is `greet(str)`; use `str(...)`
+3:5: function `greet(num)` does not exist; there is `greet(str)`; use `str(...)`

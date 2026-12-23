@@ -112,8 +112,8 @@ define "overload(str) %s" (s)
 define "see %s" (n)
   data_setvariableto VALUE=(operator_add NUM1=$seen NUM2=@n) VARIABLE=seen
 event_whenflagclicked
-  data_deletealloflist LIST=__scratch_compiler_stack_.
   data_setvariableto VALUE=0 VARIABLE=seen
+  data_deletealloflist LIST=__scratch_compiler_stack_.
   procedures_call "needed_by_loop_body %s" arg_0=2
   data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
   data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_. VARIABLE=a

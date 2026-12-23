@@ -1,1 +1,1 @@
-3:9: variable `b` only exists inside the `{ }` that declares it; to use it here, declare it before the `{`
+4:13: variable `b` only exists inside the `{ }` that declares it; to use it here, declare it before the `{`

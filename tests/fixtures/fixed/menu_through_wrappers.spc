@@ -3,4 +3,6 @@ fn move_to(str loc) [stdcall] {
 }
 fn move_to_random() { move_to("_random_"); }
 fn move_to_mouse() { move_to("_mouse_"); }
-move_to_random();
+on started {
+    move_to_random();
+}

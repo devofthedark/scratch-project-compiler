@@ -114,9 +114,9 @@ fn a_new_project_with_sprites_compiles() {
     let path = dir.path();
     ok(path, &["sprite", "new", "cat"]);
     ok(path, &["sprite", "new", "dog"]);
-    fs::write(path.join("script.spc"), "num g = 1;\nfn f() { num t = 2; }\nf();\n").unwrap();
+    fs::write(path.join("script.spc"), "num g = 1;\nfn f() { num t = 2; }\non started { f(); }\n").unwrap();
     // Both sprites use the same names, one of which is also taken by a local of the stage.
-    let script = "fn f(num n) -> num { num u = n; return u; }\nnum t = f(g) + f(2);\ng = t;\n";
+    let script = "fn f(num n) -> num { num u = n; return u; }\non started { num t = f(g) + f(2); g = t; }\n";
     fs::write(path.join("cat/script.spc"), script).unwrap();
     fs::write(path.join("dog/script.spc"), script).unwrap();
     ok(path, &["build"]);
@@ -263,10 +263,10 @@ fn sprite_settings_reach_the_output() {
 fn only_needed_variables_are_created() {
     let dir = project();
     let path = dir.path();
-    fs::write(path.join("script.spc"), "num a = 1;\nfn f() { a = 2; }\nf();\n").unwrap();
+    fs::write(path.join("script.spc"), "num a = 1;\nfn f() { a = 2; }\non started { f(); }\n").unwrap();
     ok(path, &[]);
     let stage = &read_sb3(path).0["targets"][0];
-    assert_eq!(stage["variables"], json!({ ".:a": ["a", 0] }));
+    assert_eq!(stage["variables"], json!({ ".:a": ["a", 1] }));
     assert_eq!(stage["lists"], json!({}));
 }
 
@@ -355,4 +355,45 @@ fn building_needs_a_project() {
     let dir = TempDir::new().unwrap();
     fails(dir.path(), &[], "not in a project directory");
     assert!(!dir.path().join("project.sb3").exists());
+}
+
+#[test]
+fn messages_reach_every_target() {
+    let dir = project();
+    let path = dir.path();
+    ok(path, &["sprite", "new", "cat"]);
+    fs::write(path.join("script.spc"), "let score = -1.5;\non received(\"go\") { score = 1; }\n").unwrap();
+    fs::write(path.join("cat/script.spc"), "let seen = true;\non started { send(\"Go\"); }\n").unwrap();
+    let out = spc(path, &[]);
+    assert!(out.status.success() && out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+    let json = read_sb3(path).0;
+    let (stage, cat) = (&json["targets"][0], &json["targets"][1]);
+    // Both spellings are the same message, and only the stage has the list of messages.
+    let messages = json!({ "message:go": "go", "message:on started": "on started" });
+    assert_eq!((&stage["broadcasts"], &cat["broadcasts"]), (&messages, &json!({})));
+    assert_eq!(stage["variables"], json!({ ".:score": ["score", -1.5] }));
+    assert_eq!(cat["variables"], json!({ "cat:seen": ["seen", true] }));
+    let blocks = cat["blocks"].as_object().unwrap();
+    let send = blocks.values().find(|block| block["opcode"] == "event_broadcast").unwrap();
+    assert_eq!(send["inputs"]["BROADCAST_INPUT"], json!([1, [11, "Go", "message:go"]]));
+
+    // Without a variable to set first, there is no need to wait.
+    fs::write(path.join("script.spc"), "on received(\"go\") { }\n").unwrap();
+    ok(path, &[]);
+    assert_eq!(read_sb3(path).0["targets"][0]["broadcasts"], json!({ "message:go": "go" }));
+}
+
+#[test]
+fn misspelled_messages_are_reported() {
+    let dir = project();
+    let path = dir.path();
+    ok(path, &["sprite", "new", "cat"]);
+    fs::write(path.join("script.spc"), "on received(\"game ovr\") { }\n").unwrap();
+    fs::write(path.join("cat/script.spc"), "on started {\n    send(\"game over\");\n}\n").unwrap();
+    let out = spc(path, &[]);
+    assert!(out.status.success());
+    let warnings = String::from_utf8_lossy(&out.stderr);
+    assert!(warnings.contains("warning: script.spc:1:13: \"game ovr\" is never sent"), "{warnings}");
+    let sent = "warning: cat/script.spc:2:10: \"game over\" is sent, but no `on received(...)` waits for it";
+    assert!(warnings.contains(sent), "{warnings}");
 }
