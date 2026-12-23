@@ -61,7 +61,7 @@ The project folder is the stage, and each sprite has a folder of its own. Every 
   `if` or `while`, create it before. A name cannot be used again while its variable still exists, except that a function
   can have its own variable with the name of one outside it.
 - Variables that the stage creates outside every `{ }` can be used by every sprite.
-- `[stdcall]` functions stand for a single Scratch block, like the ones below.
+- `[stdcall]` functions stand for a single Scratch block, like most of the ones below.
 
 Two things work differently from most languages, because of how Scratch runs projects:
 
@@ -77,353 +77,111 @@ that gives wrong results without an error.
 
 ## Scratch blocks
 
-The following is a binding to the standard scratch blocks provided by default:
+These functions are built in, so every script can use them. The types in brackets are what they need, and `->` shows what
+they return. Functions marked with * only work in sprites. If a script declares a function with the same name and types,
+it uses its own.
+
+Where a function takes the name of a sprite, costume or backdrop, a name that does not exist does nothing.
+
+### Motion *
+
+| Function | What it does |
+|---|---|
+| `move_steps(num)` | Move forward |
+| `turn_right_by(num)`, `turn_left_by(num)` | Turn by an angle in degrees |
+| `set_direction(num)`, `direction() -> num` | Set or get the direction; 90 is right |
+| `point_towards(str)`, `point_towards_mouse()` | Turn to another sprite or the mouse |
+| `move_to(num, num)`, `move_to(str)` | Go to a position, or to another sprite |
+| `move_to_random()`, `move_to_mouse()` | Go to a random place or the mouse |
+| `glide_to(num, num, num)`, `glide_to(str, num)` | The same, but take some seconds, which come last |
+| `glide_to_random(num)`, `glide_to_mouse(num)` | The same, in some seconds |
+| `change_x_by(num)`, `change_y_by(num)` | Move sideways, or up and down |
+| `set_xpos(num)`, `set_ypos(num)`, `xpos() -> num`, `ypos() -> num` | Set or get the position |
+| `if_on_edge_bounce()` | Turn around at the edge |
+| `set_rotation_style(str)` | `"left-right"`, `"don't rotate"` or `"all around"` |
+
+### Looks
+
+| Function | What it does |
+|---|---|
+| `say(str)`, `say(num)`, `think(str)`, `think(num)` | * Show a bubble |
+| `say_for(str, num)`, `say_for(num, num)`, `think_for(str, num)`, `think_for(num, num)` | * Show a bubble for some seconds |
+| `switch_costume(str)`, `switch_costume(num)`, `switch_to_next_costume()` | * Change the costume by name or number |
+| `costume_name() -> str`, `costume_number() -> num` | * Get the costume |
+| `switch_backdrop(str)`, `switch_backdrop(num)`, `switch_to_next_backdrop()` | Change the backdrop by name or number |
+| `backdrop_name() -> str`, `backdrop_number() -> num` | Get the backdrop |
+| `set_size(num)`, `change_size_by(num)`, `size() -> num` | * Set, change or get the size in percent |
+| `show_sprite()`, `hide_sprite()` | * Show or hide |
+| `go_to_front()`, `go_to_back()`, `go_forward(num)`, `go_backward(num)` | * Change what is on top |
+| `set_visual_effect_to(str, num)`, `change_visual_effect_by(str, num)` | `"COLOR"`, `"FISHEYE"`, `"WHIRL"`, `"PIXELATE"`, `"MOSAIC"`, `"BRIGHTNESS"` or `"GHOST"` |
+| `clear_visual_effects()` | Remove all of them |
+
+### Sound
+
+Projects cannot contain sounds yet, so there is no function to play one.
+
+| Function | What it does |
+|---|---|
+| `set_volume(num)`, `change_volume_by(num)`, `volume() -> num` | Set, change or get the volume |
+| `set_sound_effect_to(str, num)`, `change_sound_effect_by(str, num)` | `"PITCH"` or `"PAN"` |
+| `clear_sound_effects()`, `stop_all_sounds()` | Remove all effects, or stop all sounds |
+
+### Control
+
+| Function | What it does |
+|---|---|
+| `sleep(num)` | Wait for some seconds |
+| `create_clone_of(str)` | Make a copy of a sprite. Copies cannot run code yet |
+| `create_clone()` | * Make a copy of this sprite |
+
+### Sensing
+
+| Function | What it does |
+|---|---|
+| `touching(str) -> bool`, `touching_mouse() -> bool`, `touching_edge() -> bool` | * Whether this sprite touches something |
+| `touching_color(str) -> bool` | * Whether it touches a color, written like `"#ff0000"` |
+| `color_touching_color(str, str) -> bool` | * Whether the first color, in this sprite, touches the second |
+| `distance_to(str) -> num`, `distance_to_mouse() -> num` | * How far away something is |
+| `key_pressed(str) -> bool` | `"space"`, `"enter"`, `"up arrow"` and the other arrows, `"a"` to `"z"`, `"0"` to `"9"`, or `"any"` |
+| `mouse_down() -> bool`, `mouse_x() -> num`, `mouse_y() -> num` | Get the state of the mouse |
+| `ask_wait(str)`, `answer() -> str` | Ask a question, and get the last answer |
+| `ask_number(str) -> num` | Ask until the answer is a number |
+| `x_of(str) -> num`, `y_of(str) -> num`, `direction_of(str) -> num`, `size_of(str) -> num`, `volume_of(str) -> num` | Get something from another sprite |
+| `costume_number_of(str) -> num`, `costume_name_of(str) -> str` | Get the costume of another sprite |
+| `set_draggable()`, `set_not_draggable()`, `set_drag_mode(str)` | * Whether the mouse can drag it; `"draggable"` or `"not draggable"` |
+| `timer_time() -> num`, `reset_timer()` | Get or restart the timer, in seconds |
+| `get_year() -> num`, `get_month() -> num`, `get_day() -> num`, `get_dayofweek() -> num` | Get the date; Sunday is 1 |
+| `get_hour() -> num`, `get_minute() -> num`, `get_second() -> num` | Get the time |
+| `get_time_property(str) -> num` | `"YEAR"`, `"MONTH"`, `"DATE"`, `"DAYOFWEEK"`, `"HOUR"`, `"MINUTE"` or `"SECOND"` |
+| `time() -> num` | Days since the start of 2000 |
+| `loudness() -> num`, `get_username() -> str` | Get how loud the microphone is, or the name of the user |
+
+### Numbers and text
+
+| Function | What it does |
+|---|---|
+| `random(num, num) -> num` | A random number between two others |
+| `round(num) -> num`, `floor(num) -> num`, `ceil(num) -> num`, `abs(num) -> num` | Round to the nearest, down or up, or remove the sign |
+| `pow(num, num) -> num`, `sqrt(num) -> num` | Powers and square roots |
+| `sin(num) -> num`, `cos(num) -> num`, `tan(num) -> num`, `asin(num) -> num`, `acos(num) -> num`, `atan(num) -> num` | In degrees |
+| `ln(num) -> num`, `log(num) -> num`, `epow(num) -> num`, `tenpow(num) -> num` | Logarithms, and powers of e and 10 |
+| `apply_mathop(str, num) -> num` | The Scratch block behind most of these, such as `apply_mathop("sqrt", 9)` |
+| `length(str) -> num`, `letter_of(num, str) -> str`, `contains(str, str) -> bool` | Work with text. The first letter is number 1 |
+
+### Other blocks
+
+A `[stdcall]` function can stand for any other Scratch block that is a single statement or value, including those of
+extensions:
 
 ```
-// Movement category
-fn move_steps(num steps) [stdcall] {
-    __scratch_stdcall_hook_void("motion_movesteps", "STEPS", steps);
+fn pen_down() [stdcall] {
+    __scratch_stdcall_hook_void("pen_penDown");
 }
-
-fn turn_right_by(num angle) [stdcall] {
-    __scratch_stdcall_hook_void("motion_turnright", "DEGREES", angle);
-}
-
-fn turn_left_by(num angle) [stdcall] {
-    __scratch_stdcall_hook_void("motion_turnleft", "DEGREES", angle);
-}
-
-fn move_to(str loc) [stdcall] {
-    __scratch_stdcall_hook_void("motion_goto", "FIELD_BEGIN", "_random_", "_mouse_", "FIELD_END", "inputs", "motion_goto_menu", "TO", loc);
-}
-
-fn move_to_random() {
-    move_to("_random_");
-}
-
-fn move_to_mouse() {
-    move_to("_mouse_");
-}
-
-fn move_to(num x, num y) [stdcall] {
-    __scratch_stdcall_hook_void("motion_gotoxy", "X", x, "Y", y);
-}
-
-fn glide_to(str loc, num time) [stdcall] {
-    __scratch_stdcall_hook_void("motion_glideto", "FIELD_BEGIN", "_random_", "_mouse_", "FIELD_END", "inputs", "motion_glideto_menu", "TO", loc, "SECS", time);
-}
-
-fn glide_to_random(num time) {
-    glide_to("_random_", time);
-}
-
-fn glide_to_mouse(num time) {
-    glide_to("_mouse_", time);
-}
-
-fn glide_to(num x, num y, num time) [stdcall] {
-    __scratch_stdcall_hook_void("motion_glidesecstoxy", "X", x, "Y", y, "SECS", time);
-}
-
-fn set_direction(num angle) [stdcall] {
-    __scratch_stdcall_hook_void("motion_pointindirection", "DIRECTION", angle);
-}
-
-fn change_x_by(num dx) [stdcall] {
-    __scratch_stdcall_hook_void("motion_changexby", "DX", dx);
-}
-
-fn change_y_by(num dy) [stdcall] {
-    __scratch_stdcall_hook_void("motion_changeyby", "DY", dy);
-}
-
-fn set_xpos(num x) [stdcall] {
-    __scratch_stdcall_hook_void("motion_setx", "X", x);
-}
-
-fn set_ypos(num y) [stdcall] {
-    __scratch_stdcall_hook_void("motion_sety", "Y", y);
-}
-
-fn if_on_edge_bounce() [stdcall] {
-    __scratch_stdcall_hook_void("motion_ifonedgebounce");
-}
-
-fn set_rotation_style(str style) [stdcall] {
-    __scratch_stdcall_hook_void("motion_setrotationstyle", "FIELD_BEGIN", "left-right", "don't rotate", "all around", "FIELD_END", "fields", "STYLE", style);
-}
-
-fn xpos() -> num [stdcall] {
-    return __scratch_stdcall_hook_return("motion_xposition");
-}
-
-fn ypos() -> num [stdcall] {
-    return __scratch_stdcall_hook_return("motion_yposition");
-}
-
-fn direction() -> num [stdcall] {
-    return __scratch_stdcall_hook_return("motion_direction");
-}
-
-// Looks category
-
-fn say(str message) [stdcall] {
-    __scratch_stdcall_hook_void("looks_say", "MESSAGE", message);
-}
-
-fn say(num message) [stdcall] {
-    __scratch_stdcall_hook_void("looks_say", "MESSAGE", message);
-}
-
-fn switch_to_next_costume() [stdcall] {
-    __scratch_stdcall_hook_void("looks_nextcostume");
-}
-
-fn switch_to_next_backdrop() [stdcall] {
-    __scratch_stdcall_hook_void("looks_nextbackdrop");
-}
-
-fn change_size_by(num dsize) [stdcall] {
-    __scratch_stdcall_hook_void("looks_changesizeby", "CHANGE", dsize);
-}
-
-fn set_size(num new_size) [stdcall] {
-    __scratch_stdcall_hook_void("looks_setsizeto", "SIZE", new_size);
-}
-
-fn change_visual_effect_by(str effect, num delta) [stdcall] {
-    __scratch_stdcall_hook_void("looks_changeeffectby", "FIELD_BEGIN", "COLOR", "FISHEYE", "WHIRL", "PIXELATE", "MOSAIC", "BRIGHTNESS", "GHOST", "FIELD_END", "fields", "EFFECT", effect, "CHANGE", delta);
-}
-
-fn set_visual_effect_to(str effect, num strength) [stdcall] {
-    __scratch_stdcall_hook_void("looks_seteffectto", "FIELD_BEGIN", "COLOR", "FISHEYE", "WHIRL", "PIXELATE", "MOSAIC", "BRIGHTNESS", "GHOST", "FIELD_END", "fields", "EFFECT", effect, "VALUE", strength);
-}
-
-fn show_sprite() [stdcall] {
-    __scratch_stdcall_hook_void("looks_show");
-}
-
-fn hide_sprite() [stdcall] {
-    __scratch_stdcall_hook_void("looks_hide");
-}
-
-fn size() -> num [stdcall] {
-    return __scratch_stdcall_hook_return("looks_size");
-}
-
-// Sound Category
-
-fn stop_all_sounds() [stdcall] {
-    __scratch_stdcall_hook_void("sound_stopallsounds");
-}
-
-fn change_sound_effect_by(str effect, num delta) [stdcall] {
-    __scratch_stdcall_hook_void("sound_changeeffectby", "FIELD_BEGIN", "PITCH", "PAN", "FIELD_END", "fields", "EFFECT", effect, "VALUE", delta);
-}
-
-fn set_sound_effect_to(str effect, num value) [stdcall] {
-    __scratch_stdcall_hook_void("sound_seteffectto", "FIELD_BEGIN", "PITCH", "PAN", "FIELD_END", "fields", "EFFECT", effect, "VALUE", value);
-}
-
-fn clear_sound_effects() [stdcall] {
-    __scratch_stdcall_hook_void("sound_cleareffects");
-}
-
-fn change_volume_by(num volume) [stdcall] {
-    __scratch_stdcall_hook_void("sound_changevolumeby", "VOLUME", volume);
-}
-
-fn set_volume(num volume) [stdcall] {
-    __scratch_stdcall_hook_void("sound_setvolumeto", "VOLUME", volume);
-}
-
-fn volume() -> num [stdcall] {
-    return __scratch_stdcall_hook_return("sound_volume");
-}
-
-// Control Category
-
-fn sleep(num secs) [stdcall] {
-    __scratch_stdcall_hook_void("control_wait", "DURATION", secs);
-}
-
-// Sensing category
-
-fn ask_wait(str question) [stdcall] {
-    __scratch_stdcall_hook_void("sensing_askandwait", "QUESTION", question);
-}
-
-fn answer() -> str [stdcall] {
-    return __scratch_stdcall_hook_return("sensing_answer");
-}
-
-// Asks again until the answer is a number.
-fn ask_number(str question) -> num {
-    ask_wait(question);
-    while (!is_num(answer())) {
-        ask_wait(question);
-    }
-    return num(answer());
-}
-
-fn set_drag_mode(str mode) [stdcall] {
-    __scratch_stdcall_hook_void("sensing_setdragmode", "FIELD_BEGIN", "draggable", "not draggable", "FIELD_END", "fields", "DRAG_MODE", mode);
-}
-
-fn set_not_draggable() {
-    set_drag_mode("not draggable");
-}
-
-fn set_draggable() {
-    set_drag_mode("draggable");
-}
-
-fn mouse_x() -> num [stdcall] {
-    return __scratch_stdcall_hook_return("sensing_mousex");
-}
-
-fn mouse_y() -> num [stdcall] {
-    return __scratch_stdcall_hook_return("sensing_mousey");
-}
-
-fn loudness() -> num [stdcall] {
-    return __scratch_stdcall_hook_return("sensing_loudness");
-}
-
-fn timer_time() -> num [stdcall] {
-    return __scratch_stdcall_hook_return("sensing_timer");
-}
-
-fn reset_timer() [stdcall] {
-    __scratch_stdcall_hook_void("sensing_resettimer");
-}
-
-fn get_time_property(str property) -> num [stdcall] {
-    return __scratch_stdcall_hook_return("sensing_current", "FIELD_BEGIN", "YEAR", "MONTH", "DATE", "DAYOFWEEK", "HOUR", "MINUTE", "SECOND", "FIELD_END", "fields", "CURRENTMENU", property);
-}
-
-fn get_year() -> num {
-    return get_time_property("YEAR");
-}
-
-fn get_month() -> num {
-    return get_time_property("MONTH");
-}
-
-fn get_day() -> num {
-    return get_time_property("DATE");
-}
-
-fn get_dayofweek() -> num {
-    return get_time_property("DAYOFWEEK");
-}
-
-fn get_hour() -> num {
-    return get_time_property("HOUR");
-}
-
-fn get_minute() -> num {
-    return get_time_property("MINUTE");
-}
-
-fn get_second() -> num {
-    return get_time_property("SECOND");
-}
-
-fn time() -> num [stdcall] {
-    return __scratch_stdcall_hook_return("sensing_dayssince2000");
-}
-
-fn get_username() -> str [stdcall] {
-    return __scratch_stdcall_hook_return("sensing_username");
-}
-
-// Operators Category
-
-fn random(num a, num b) -> num [stdcall] {
-    return __scratch_stdcall_hook_return("operator_random", "FROM", a, "TO", b);
-}
-
-fn round(num n) -> num [stdcall] {
-    return __scratch_stdcall_hook_return("operator_round", "NUM", n);
-}
-
-fn length(str text) -> num [stdcall] {
-    return __scratch_stdcall_hook_return("operator_length", "STRING", text);
-}
-
-fn letter_of(num position, str text) -> str [stdcall] {
-    return __scratch_stdcall_hook_return("operator_letter_of", "LETTER", position, "STRING", text);
-}
-
-fn contains(str text, str part) -> bool [stdcall] {
-    return __scratch_stdcall_hook_return("operator_contains", "STRING1", text, "STRING2", part);
-}
-
-fn apply_mathop(str operator, num n) -> num [stdcall] {
-    return __scratch_stdcall_hook_return("operator_mathop", "FIELD_BEGIN", "abs", "floor", "ceiling", "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "ln", "log", "e ^", "10 ^", "FIELD_END", "fields", "OPERATOR", operator, "NUM", n);
-}
-
-fn abs(num n) -> num {
-    return apply_mathop("abs", n);
-}
-
-fn floor(num n) -> num {
-    return apply_mathop("floor", n);
-}
-
-fn ceil(num n) -> num {
-    return apply_mathop("ceiling", n);
-}
-
-fn sqrt(num n) -> num {
-    return apply_mathop("sqrt", n);
-}
-
-fn sin(num n) -> num {
-    return apply_mathop("sin", n);
-}
-
-fn cos(num n) -> num {
-    return apply_mathop("cos", n);
-}
-
-fn tan(num n) -> num {
-    return apply_mathop("tan", n);
-}
-
-fn asin(num n) -> num {
-    return apply_mathop("asin", n);
-}
-
-fn acos(num n) -> num {
-    return apply_mathop("acos", n);
-}
-
-fn atan(num n) -> num {
-    return apply_mathop("atan", n);
-}
-
-fn ln(num n) -> num {
-    return apply_mathop("ln", n);
-}
-
-fn log(num n) -> num {
-    return apply_mathop("log", n);
-}
-
-fn epow(num n) -> num {
-    return apply_mathop("e ^", n);
-}
-
-fn tenpow(num n) -> num {
-    return apply_mathop("10 ^", n);
-}
-
-fn pow(num a, num b) -> num {
-    return epow(b * ln(a));
-}
+pen_down();
 ```
+
+Use `__scratch_stdcall_hook_return` for a block that has a value. After the name of the block come the name and value of
+each input. The compiler checks these names, except for extensions. `src/library.spc` has examples, also of menus.
 
 ## Development
 

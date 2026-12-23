@@ -68,7 +68,6 @@ impl<'a> Graph<'a> {
             let (ids, names) = (list("argumentids"), list("argumentnames"));
             assert_eq!(ids.len(), names.len());
             assert_eq!(ids.len(), list("argumentdefaults").len());
-            assert_eq!(mutation["warp"], "false");
             assert_eq!(ids.len(), prototype["inputs"].as_object().unwrap().len());
             for (id, name) in ids.iter().zip(&names) {
                 let reporter = prototype["inputs"][id][1].as_str().unwrap();
@@ -76,7 +75,8 @@ impl<'a> Graph<'a> {
                 assert_eq!(reporter["shadow"], true);
                 assert_eq!(reporter["fields"]["VALUE"][0], name.as_str());
             }
-            out += &format!("define {} ({})\n", mutation["proccode"], names.join(", "));
+            let warp = if mutation["warp"] == "true" { " at once" } else { "" };
+            out += &format!("define {} ({}){warp}\n", mutation["proccode"], names.join(", "));
         } else {
             out += &format!("{}\n", text(&block["opcode"]));
         }
@@ -133,10 +133,14 @@ impl<'a> Graph<'a> {
                 let expected = if is_condition { &[2][..] } else { &[1, 3] };
                 assert!(expected.iter().any(|kind| input[0] == *kind), "{id}: wrong input kind for {key}");
                 assert_eq!(
-                    input[2].is_array(),
-                    input[0] == 3,
+                    input[2].is_null(),
+                    input[0] != 3,
                     "{id}: {key} needs a default only under a block"
                 );
+                if let Some(menu) = input[2].as_str() {
+                    let (_, menu) = self.visit(menu, id);
+                    assert_eq!(menu["shadow"], true);
+                }
                 parts.push(format!("{key}={}", self.input(input, id)));
             }
         }
@@ -169,6 +173,7 @@ impl<'a> Graph<'a> {
                 format!("${}", text(&value[1]))
             }
             10 => value[1].to_string(),
+            9 => format!("color {}", text(&value[1])),
             _ => text(&value[1]),
         }
     }

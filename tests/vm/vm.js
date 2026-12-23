@@ -7,6 +7,7 @@ const VirtualMachine = require('scratch-vm');
 require('minilog').disable();
 
 const MAX_STEPS = 200000;
+const PROMISE_WAIT = 1;
 
 /** `answers` are typed in, one for each question a sprite asks. */
 async function runProject(path, answers = []) {
@@ -23,6 +24,10 @@ async function runProject(path, answers = []) {
     while (vm.runtime.threads.length > 0) {
         if (++steps > MAX_STEPS) throw new Error(`still running after ${MAX_STEPS} steps`);
         vm.runtime._step();
+        if (vm.runtime.threads.some(thread => thread.status === PROMISE_WAIT)) {
+            // Some blocks finish outside the step, such as the ones for the volume.
+            await new Promise(resolve => setImmediate(resolve));
+        }
         if (asked > answered) {
             if (answered === answers.length) throw new Error('asked more questions than there are answers');
             vm.runtime.emit('ANSWER', answers[answered++]);

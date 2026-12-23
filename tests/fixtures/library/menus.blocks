@@ -1,0 +1,15 @@
+event_whenflagclicked
+  data_setvariableto VALUE="dog" VARIABLE=who
+  motion_goto TO=$who
+  motion_goto TO=(motion_goto_menu TO="cat")
+  motion_goto TO=(motion_goto_menu TO="_mouse_")
+  looks_switchcostumeto COSTUME=(looks_costume COSTUME="2")
+  data_setvariableto VALUE=(sensing_touchingobject TOUCHINGOBJECTMENU=(operator_join STRING1=$who STRING2=1)) VARIABLE=near
+  data_setvariableto VALUE=(sensing_keypressed KEY_OPTION=$who) VARIABLE=key
+  data_setvariableto VALUE=(sensing_touchingcolor COLOR=color #FF0000) VARIABLE=red
+  data_setvariableto VALUE=(sensing_touchingcolor COLOR=$who) VARIABLE=other
+  looks_sayforsecs MESSAGE="hi" SECS=2
+  looks_thinkforsecs MESSAGE=3 SECS=1
+  looks_gotofrontback FRONT_BACK="front"
+  looks_goforwardbackwardlayers FORWARD_BACKWARD="backward" NUM=2
+  data_setvariableto VALUE=(sensing_of OBJECT=(sensing_of_object_menu OBJECT="cat") PROPERTY="x position") VARIABLE=x

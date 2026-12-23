@@ -1,0 +1,1 @@
+1:1: "motion_xposition" returns a value, so it needs `__scratch_stdcall_hook_return`

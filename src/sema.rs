@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::blocks::{self, SlotShape};
 use crate::diagnostics::{Result, Span, fail};
 pub use crate::syntax::ast::Type;
 use crate::syntax::ast::{self, BinaryOp, number_text};
@@ -61,6 +62,13 @@ pub struct Function {
     pub params: Vec<(String, Type)>,
     pub returns: Option<Type>,
     pub body: FunctionBody,
+    /// Comes with the compiler, instead of from the script.
+    pub in_library: bool,
+    /// Whether the script needs it. Always true for functions of the script itself.
+    pub used: bool,
+    /// Whether it uses a block that the stage does not have.
+    sprite_only: bool,
+    calls: BTreeSet<usize>,
 }
 
 impl Function {
@@ -93,9 +101,11 @@ pub struct Slot {
 #[derive(Debug)]
 pub enum SlotKind {
     Input(Type),
+    /// A color, such as `#ff0000`.
+    Color,
     /// A menu built into the block.
     Field(BTreeSet<String>),
-    /// A menu that is a block of its own, with this opcode.
+    /// A menu that is a block of its own, with this opcode. Without a list, it takes anything.
     Menu(String, BTreeSet<String>),
 }
 
@@ -137,10 +147,16 @@ pub enum Expr {
     Mismatch(Box<Expr>, Box<Expr>),
 }
 
-/// Checks one script. `stage` holds the variables shared by the stage; it is empty for the stage itself.
-pub fn check(items: &[ast::Item], stage: &BTreeMap<String, Type>) -> Result<Script> {
+/// Checks one script. `library` declares the functions it can use without declaring them. `stage` holds the variables
+/// shared by the stage, and is missing for the stage itself.
+pub fn check(
+    items: &[ast::Item],
+    library: &[ast::Item],
+    stage: Option<&BTreeMap<String, Type>>,
+) -> Result<Script> {
     let variables: Vec<Variable> = stage
-        .iter()
+        .into_iter()
+        .flatten()
         .map(|(name, ty)| Variable { name: name.clone(), ty: *ty, scope: Scope::Stage })
         .collect();
     let declared = items.iter().filter_map(|item| match item {
@@ -154,7 +170,17 @@ pub fn check(items: &[ast::Item], stage: &BTreeMap<String, Type>) -> Result<Scri
         current: None,
         block_depth: 0,
         declared: declared.collect(),
+        in_library: true,
+        is_stage: stage.is_none(),
+        calls: BTreeSet::new(),
     };
+    for item in library {
+        match item {
+            ast::Item::Function(function) => checker.function(function).expect("the library is valid"),
+            ast::Item::Statement(_) => unreachable!("the library only has functions"),
+        }
+    }
+    checker.in_library = false;
     let mut main = Vec::new();
     for item in items {
         match item {
@@ -162,6 +188,7 @@ pub fn check(items: &[ast::Item], stage: &BTreeMap<String, Type>) -> Result<Scri
             ast::Item::Statement(statement) => main.push(checker.statement(statement)?),
         }
     }
+    checker.mark_used();
     Ok(Script { variables: checker.variables, functions: checker.functions, main })
 }
 
@@ -175,6 +202,11 @@ struct Checker<'a> {
     block_depth: usize,
     /// Every function name in the script, including the ones that have not been checked yet.
     declared: BTreeSet<&'a str>,
+    /// Whether the functions being checked are the ones of the library.
+    in_library: bool,
+    is_stage: bool,
+    /// The functions called so far by the current function, or by the code outside every function.
+    calls: BTreeSet<usize>,
 }
 
 /// The function being checked.
@@ -185,6 +217,7 @@ struct Current {
     returns: Option<Type>,
     is_binding: bool,
     calls_itself: bool,
+    sprite_only: bool,
 }
 
 /// What a call refers to.
@@ -215,7 +248,10 @@ impl Checker<'_> {
             params.push((param.name.text.clone(), param.ty));
         }
         let id = FunctionId(self.functions.len());
-        if self.find_function(&name.text, &params.iter().map(|(_, ty)| *ty).collect::<Vec<_>>()).is_some() {
+        let types: Vec<Type> = params.iter().map(|(_, ty)| *ty).collect();
+        // A script can hide functions of the library, so that it keeps working when the library gets new ones.
+        let other = self.find_function(&name.text, &types);
+        if other.is_some_and(|other| self.functions[other.0].in_library == self.in_library) {
             let signature = signature(&name.text, params.iter().map(|(_, ty)| *ty));
             return fail(name.span, format!("function `{signature}` already exists"));
         }
@@ -227,19 +263,26 @@ impl Checker<'_> {
             returns: function.returns,
             is_binding: function.stdcall,
             calls_itself: false,
+            sprite_only: false,
         });
+        let calls_outside = std::mem::take(&mut self.calls);
+        let mut registered = Function {
+            name: name.text.clone(),
+            params,
+            returns: function.returns,
+            body: FunctionBody::Block { statements: Vec::new(), calls_itself: false },
+            in_library: self.in_library,
+            used: !self.in_library,
+            sprite_only: false,
+            calls: BTreeSet::new(),
+        };
         let body = if function.stdcall {
             FunctionBody::Binding(self.binding(function)?)
         } else {
             // Registered before its body is checked, so that it can call itself.
-            self.functions.push(Function {
-                name: name.text.clone(),
-                params: params.clone(),
-                returns: function.returns,
-                body: FunctionBody::Block { statements: Vec::new(), calls_itself: false },
-            });
+            self.functions.push(registered);
             let statements = self.block(&function.body)?;
-            self.functions.pop();
+            registered = self.functions.pop().expect("it was just added");
             if let Some(ty) = function.returns
                 && !always_returns(&statements)
             {
@@ -251,8 +294,38 @@ impl Checker<'_> {
             let calls_itself = self.current.as_ref().is_some_and(|current| current.calls_itself);
             FunctionBody::Block { statements, calls_itself }
         };
-        self.current = None;
-        self.functions.push(Function { name: name.text.clone(), params, returns: function.returns, body });
+        let sprite_only = self.current.take().is_some_and(|current| current.sprite_only);
+        let calls = std::mem::replace(&mut self.calls, calls_outside);
+        self.functions.push(Function { body, sprite_only, calls, ..registered });
+        Ok(())
+    }
+
+    /// Finds the functions of the library that the script needs.
+    fn mark_used(&mut self) {
+        let mut waiting: Vec<usize> = std::mem::take(&mut self.calls).into_iter().collect();
+        waiting.extend((0..self.functions.len()).filter(|index| self.functions[*index].used));
+        let mut seen = BTreeSet::new();
+        while let Some(index) = waiting.pop() {
+            if seen.insert(index) {
+                self.functions[index].used = true;
+                waiting.extend(&self.functions[index].calls);
+            }
+        }
+    }
+
+    /// Notes that the current code needs a block that the stage does not have.
+    fn need_sprite(&mut self, name: &str, span: Span) -> Result<()> {
+        match &mut self.current {
+            // Declaring a function for such a block is fine. What matters is who calls it.
+            Some(function) if self.in_library || function.is_binding => function.sprite_only = true,
+            _ if self.is_stage => {
+                return fail(
+                    span,
+                    format!("`{name}` only works in the script of a sprite, not of the stage"),
+                );
+            }
+            _ => {}
+        }
         Ok(())
     }
 
@@ -561,6 +634,8 @@ impl Checker<'_> {
                 .iter()
                 .filter(|function| function.name == name.text)
                 .map(|function| format!("`{}`", function.signature()))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
                 .collect();
             if !similar.is_empty() {
                 message += &format!("; there is {}", similar.join(" and "));
@@ -570,6 +645,10 @@ impl Checker<'_> {
             }
             return fail(name.span, message);
         };
+        self.calls.insert(id.0);
+        if self.functions[id.0].sprite_only {
+            self.need_sprite(&name.text, name.span)?;
+        }
         if let Some(current) = &mut self.current
             && current.id == id
         {
@@ -577,10 +656,8 @@ impl Checker<'_> {
         }
         if let FunctionBody::Binding(hook) = &self.functions[id.0].body {
             for slot in &hook.slots {
-                if let (SlotKind::Field(choices) | SlotKind::Menu(_, choices), Expr::Param(index)) =
-                    (&slot.kind, &slot.value)
-                {
-                    check_choice(&args[*index], choices, call.args[*index].span)?;
+                if let Expr::Param(index) = &slot.value {
+                    check_slot(&args[*index], &slot.kind, call.args[*index].span)?;
                 }
             }
         }
@@ -600,7 +677,23 @@ impl Checker<'_> {
     ///         | "FIELD_BEGIN", choices.., "FIELD_END", "inputs", menu opcode, key, value)..`
     fn hook(&mut self, call: &ast::Call) -> Result<Hook> {
         let mut args = HookArgs { args: call.args.iter(), call: call.name.span };
-        let opcode = args.literal("the opcode of a Scratch block")?.0;
+        let (opcode, opcode_span) = args.literal("the opcode of a Scratch block")?;
+        let block = blocks::find(&opcode);
+        if block.is_none() && !blocks::is_extension(&opcode) {
+            return fail(opcode_span, format!("\"{opcode}\" is not a Scratch block that can be used here"));
+        }
+        if let Some(block) = &block {
+            if block.returns_value != (call.name.text == HOOK_RETURN) {
+                let (problem, hook) = match block.returns_value {
+                    true => ("returns a value", HOOK_RETURN),
+                    false => ("does not return a value", HOOK_VOID),
+                };
+                return fail(call.name.span, format!("\"{opcode}\" {problem}, so it needs `{hook}`"));
+            }
+            if block.sprite_only {
+                self.need_sprite(&opcode, opcode_span)?;
+            }
+        }
         let mut slots: Vec<Slot> = Vec::new();
         while let Some((word, word_span)) = args.next_literal("the name of an input")? {
             let mut choices = None;
@@ -612,11 +705,9 @@ impl Checker<'_> {
                         name => names.insert(name),
                     };
                 }
-                if names.is_empty() {
-                    return fail(word_span, "this menu has no options");
-                }
                 let (area, area_span) = args.literal("\"inputs\" or \"fields\"")?;
                 choices = Some(match area.as_str() {
+                    "fields" if names.is_empty() => return fail(word_span, "this menu has no options"),
                     "fields" => SlotKind::Field(names),
                     "inputs" => SlotKind::Menu(args.literal("the opcode of the menu block")?.0, names),
                     _ => return fail(area_span, "expected \"inputs\" or \"fields\""),
@@ -633,16 +724,48 @@ impl Checker<'_> {
                 return fail(key_span, format!("\"{key}\" has no value"));
             };
             let (checked, ty) = self.expr(value)?;
-            let kind = choices.unwrap_or(SlotKind::Input(ty));
-            if let SlotKind::Field(choices) | SlotKind::Menu(_, choices) = &kind {
-                // Inside a binding, a parameter stands for whatever each call passes, which is checked there.
-                let filled_in_later = self.current.as_ref().is_some_and(|function| function.is_binding)
-                    && matches!(checked, Expr::Param(_));
-                if !filled_in_later {
-                    check_choice(&checked, choices, value.span)?;
-                }
+            let mut kind = choices.unwrap_or(SlotKind::Input(ty));
+            if let Some(block) = &block {
+                let Some((_, shape)) = block.slots.iter().find(|(name, _)| *name == key) else {
+                    let names: Vec<_> = block.slots.iter().map(|(name, _)| format!("\"{name}\"")).collect();
+                    let known = if names.is_empty() { "nothing".into() } else { names.join(" and ") };
+                    return fail(key_span, format!("\"{opcode}\" has no \"{key}\"; it takes {known}"));
+                };
+                kind = match (shape, kind) {
+                    (SlotShape::Color, SlotKind::Input(_)) => SlotKind::Color,
+                    (SlotShape::Value | SlotShape::Menu(_), kind @ SlotKind::Input(_)) => kind,
+                    (SlotShape::Field, kind @ SlotKind::Field(_)) => kind,
+                    (SlotShape::Menu(menu), kind @ SlotKind::Menu(..)) => {
+                        if matches!(&kind, SlotKind::Menu(given, _) if given != menu) {
+                            return fail(key_span, format!("the menu block of \"{key}\" is \"{menu}\""));
+                        }
+                        kind
+                    }
+                    (SlotShape::Field, _) => {
+                        return fail(key_span, format!("\"{key}\" is a menu, so it needs \"fields\""));
+                    }
+                    (SlotShape::Menu(menu), _) => {
+                        let message = format!("\"{key}\" needs \"inputs\" and the menu block \"{menu}\"");
+                        return fail(key_span, message);
+                    }
+                    (SlotShape::Value | SlotShape::Color, _) => {
+                        return fail(key_span, format!("\"{key}\" is not a menu, so it only needs a value"));
+                    }
+                };
+            }
+            // Inside a binding, a parameter stands for whatever each call passes, which is checked there.
+            let filled_in_later = self.current.as_ref().is_some_and(|function| function.is_binding)
+                && matches!(checked, Expr::Param(_));
+            if !filled_in_later {
+                check_slot(&checked, &kind, value.span)?;
             }
             slots.push(Slot { key, kind, value: checked });
+        }
+        let given = |name: &str| slots.iter().any(|slot| slot.key == name);
+        if let Some(block) = &block
+            && let Some((missing, _)) = block.slots.iter().find(|(name, _)| !given(name))
+        {
+            return fail(opcode_span, format!("\"{opcode}\" also needs \"{missing}\""));
         }
         Ok(Hook { opcode, slots })
     }
@@ -684,10 +807,11 @@ impl Checker<'_> {
         }
     }
 
+    /// Prefers the last one, because a function of the script hides one of the library.
     fn find_function(&self, name: &str, args: &[Type]) -> Option<FunctionId> {
         self.functions
             .iter()
-            .position(|function| {
+            .rposition(|function| {
                 function.name == name && function.params.iter().map(|(_, ty)| ty).eq(args.iter())
             })
             .map(FunctionId)
@@ -717,14 +841,30 @@ impl HookArgs<'_> {
     }
 }
 
-/// Menu options are fixed when the project is built, so they have to be literals from the list.
-fn check_choice(value: &Expr, choices: &BTreeSet<String>, span: Span) -> Result<()> {
+/// Checks a value that is written out against what its slot takes.
+fn check_slot(value: &Expr, kind: &SlotKind, span: Span) -> Result<()> {
     let text = match value {
-        Expr::Text(text) => text.clone(),
-        Expr::Number(value) => number_text(*value),
-        _ => return fail(span, "this value picks a menu option, so it must be written as a literal"),
+        Expr::Text(text) => Some(text.clone()),
+        Expr::Number(value) => Some(number_text(*value)),
+        _ => None,
     };
-    if choices.contains(&text) {
+    let choices = match (kind, &text) {
+        // This menu is fixed when the project is built. The other kinds also take values that change.
+        (SlotKind::Field(_), None) => {
+            return fail(span, "this value picks a menu option, so it must be written as a literal");
+        }
+        (SlotKind::Color, Some(text)) => {
+            let digits = text.strip_prefix('#').unwrap_or("");
+            if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return fail(span, "expected a color, written like \"#ff0000\" for red");
+            }
+            return Ok(());
+        }
+        (SlotKind::Input(_), _) | (_, None) => return Ok(()),
+        (SlotKind::Field(choices) | SlotKind::Menu(_, choices), Some(_)) => choices,
+    };
+    let text = text.unwrap_or_default();
+    if choices.is_empty() || choices.contains(&text) {
         return Ok(());
     }
     let list: Vec<String> = choices.iter().map(|choice| format!("\"{choice}\"")).collect();

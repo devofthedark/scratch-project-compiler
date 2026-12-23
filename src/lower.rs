@@ -43,6 +43,8 @@ pub struct Procedure {
     pub proccode: String,
     pub params: Vec<String>,
     pub body: Vec<Block>,
+    /// Whether Scratch runs it all at once, instead of updating the screen after every round of a loop.
+    pub warp: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -85,8 +87,21 @@ pub struct HookBlock {
 #[derive(Debug, Clone)]
 pub enum HookInput {
     Value(Type, Value),
+    Color(Value),
     Field(Value),
-    Menu(String, Value),
+    /// The opcode of the menu, the option it shows under a value that is worked out, and the value.
+    Menu(String, String, Value),
+}
+
+impl HookInput {
+    fn value(&self) -> &Value {
+        match self {
+            HookInput::Value(_, value)
+            | HookInput::Color(value)
+            | HookInput::Field(value)
+            | HookInput::Menu(_, _, value) => value,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,7 +145,16 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
                 Scope::TopLevel if top_level => Some(names.create(&variable.name, target, variable.ty)),
                 Scope::Block if !top_level => Some(names.create(&variable.name, block_owner, variable.ty)),
                 Scope::Function(id) if !top_level => {
-                    Some(names.create(&variable.name, &script.functions[id.0].name, variable.ty))
+                    let function = &script.functions[id.0];
+                    Some(if !function.used {
+                        VarRef { name: String::new(), id: String::new(), ty: variable.ty }
+                    } else if function.in_library {
+                        // The script did not choose these names, so it should not lose them either.
+                        let name = format!("{}.{}", function.name, variable.name);
+                        names.create(&name, &function.name, variable.ty)
+                    } else {
+                        names.create(&variable.name, &function.name, variable.ty)
+                    })
                 }
                 _ => None,
             });
@@ -162,6 +186,9 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
     let mut needs_stack = false;
     for (index, function) in script.functions.iter().enumerate() {
         let FunctionBody::Block { statements, calls_itself } = &function.body else { continue };
+        if !function.used {
+            continue;
+        }
         lowerer.function = Some(FunctionId(index));
         let mut body = lowerer.statements(statements, &Params::Own(function));
         let owned = lowerer.owned_variables(FunctionId(index));
@@ -172,6 +199,8 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
         procedures.push(Procedure {
             proccode: lowerer.proccodes[index].clone(),
             params: function.params.iter().map(|(name, _)| name.clone()).collect(),
+            // Library functions that only work something out have nothing to show in between.
+            warp: function.in_library && !runs_scratch_blocks(&body),
             body,
         });
     }
@@ -253,8 +282,8 @@ fn proccodes(script: &Script) -> Vec<String> {
     for function in &script.functions {
         let slots = " %s".repeat(function.params.len());
         let mut proccode = format!("{}{slots}", function.name);
-        // Bindings never become custom blocks, so they cannot clash.
-        if matches!(function.body, FunctionBody::Binding(_)) {
+        // Bindings and unused functions never become custom blocks, so they cannot clash.
+        if matches!(function.body, FunctionBody::Binding(_)) || !function.used {
             proccode.clear();
         } else if result.contains(&proccode) || JAVASCRIPT_NAMES.contains(&proccode.as_str()) {
             proccode = format!("{}{slots}", function.signature());
@@ -549,8 +578,12 @@ impl Lowerer<'_> {
                 let value = self.expr(&slot.value, params, out);
                 let input = match &slot.kind {
                     SlotKind::Input(ty) => HookInput::Value(*ty, value),
+                    SlotKind::Color => HookInput::Color(value),
                     SlotKind::Field(_) => HookInput::Field(value),
-                    SlotKind::Menu(opcode, _) => HookInput::Menu(opcode.clone(), value),
+                    SlotKind::Menu(opcode, choices) => {
+                        let shown = choices.first().cloned().unwrap_or_default();
+                        HookInput::Menu(opcode.clone(), shown, value)
+                    }
                 };
                 (slot.key.clone(), input)
             })
@@ -573,7 +606,10 @@ impl Lowerer<'_> {
     /// The function's name, with its signature if it is overloaded.
     fn function_label(&self, id: FunctionId) -> String {
         let function = &self.script.functions[id.0];
-        let overloaded = self.script.functions[..id.0].iter().any(|other| other.name == function.name);
+        let overloaded = self.script.functions[..id.0].iter().any(|other| {
+            let is_block = matches!(other.body, FunctionBody::Block { .. });
+            other.name == function.name && (!other.in_library || other.used && is_block)
+        });
         if overloaded { function.signature() } else { function.name.clone() }
     }
 
@@ -663,7 +699,7 @@ pub fn size(value: &Value) -> (usize, usize) {
 pub fn hook_size(hook: &HookBlock) -> (usize, usize) {
     let mut total = (0, 0);
     for (_, input) in &hook.inputs {
-        let (HookInput::Value(_, value) | HookInput::Field(value) | HookInput::Menu(_, value)) = input;
+        let value = input.value();
         let (depth, blocks) = size(value);
         total = (total.0.max(depth), total.1 + blocks);
     }
@@ -697,9 +733,19 @@ fn collect_reads(value: &Value, reads: &mut BTreeSet<VarRef>) {
 
 fn collect_hook_reads(hook: &HookBlock, reads: &mut BTreeSet<VarRef>) {
     for (_, input) in &hook.inputs {
-        let (HookInput::Value(_, value) | HookInput::Field(value) | HookInput::Menu(_, value)) = input;
+        let value = input.value();
         collect_reads(value, reads);
     }
+}
+
+/// Whether any of these blocks do something other than work with values.
+fn runs_scratch_blocks(blocks: &[Block]) -> bool {
+    blocks.iter().any(|block| match block {
+        Block::Hook(_) => true,
+        Block::If(_, body, otherwise) => runs_scratch_blocks(body) || runs_scratch_blocks(otherwise),
+        Block::RepeatUntil(_, body) => runs_scratch_blocks(body),
+        _ => false,
+    })
 }
 
 /// Adds every variable the blocks read or set to `used`.

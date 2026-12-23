@@ -6,7 +6,6 @@
 //   // expect: name = value, sprite.name = value     (also sprite.x and sprite.y)
 //                                                    text and bool variables are compared as text
 //   // answers: "a", "b"                            typed in when a sprite asks something
-//   // readme                                        put the README's bindings in every sprite
 //   //// sprite NAME                                 the rest of the file is this sprite's script
 'use strict';
 const {execFileSync} = require('child_process');
@@ -18,8 +17,6 @@ const {runProject} = require('./vm');
 const root = path.join(__dirname, '..', '..');
 const spc = path.join(root, 'target', 'debug', 'spc');
 const programs = path.join(__dirname, 'programs');
-const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
-const bindings = readme.split('```').filter((_, i) => i % 2).find(code => code.includes('[stdcall]')).replace(/^\w*\n/, '');
 
 function compile(source) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spc-vm-'));
@@ -31,8 +28,7 @@ function compile(source) {
         const end = sprite.indexOf('\n');
         const name = sprite.slice(0, end).trim();
         run('sprite', 'new', name);
-        const prelude = /^\/\/ readme$/m.test(source) ? bindings : '';
-        fs.writeFileSync(path.join(dir, name, 'script.spc'), prelude + sprite.slice(end));
+        fs.writeFileSync(path.join(dir, name, 'script.spc'), sprite.slice(end));
     }
     run('build');
     return dir;

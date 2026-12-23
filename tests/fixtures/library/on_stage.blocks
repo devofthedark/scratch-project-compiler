@@ -1,0 +1,3 @@
+event_whenflagclicked
+  looks_switchbackdropto BACKDROP=(looks_backdrops BACKDROP="night")
+  control_create_clone_of CLONE_OPTION=(control_create_clone_of_menu CLONE_OPTION="cat")

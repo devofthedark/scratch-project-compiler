@@ -1,5 +1,7 @@
 //! Writes a lowered program as the JSON blocks of a Scratch 3 target.
 
+use std::collections::BTreeSet;
+
 use serde_json::{Map, Value as Json, json};
 
 use crate::lower::{
@@ -11,6 +13,7 @@ use crate::syntax::ast::number_text;
 /// Codes for the values Scratch writes directly into an input.
 const NUMBER: u8 = 4;
 const INTEGER: u8 = 7;
+const COLOR: u8 = 9;
 const TEXT: u8 = 10;
 const VARIABLE: u8 = 12;
 
@@ -26,7 +29,14 @@ impl BlockIds {
 }
 
 pub fn generate(program: &Program, ids: &mut BlockIds) -> Map<String, Json> {
-    let mut generator = Generator { ids, blocks: Map::new(), stack: program.stack.as_ref(), y: 0 };
+    let warp = program.procedures.iter().filter(|procedure| procedure.warp);
+    let mut generator = Generator {
+        ids,
+        blocks: Map::new(),
+        stack: program.stack.as_ref(),
+        warp: warp.map(|procedure| procedure.proccode.as_str()).collect(),
+        y: 0,
+    };
     let start = generator.ids.next();
     let first = generator.stack(&program.main, &start);
     generator.script(start, "event_whenflagclicked", json!({}), first, &program.main);
@@ -40,6 +50,8 @@ struct Generator<'a> {
     ids: &'a mut BlockIds,
     blocks: Map<String, Json>,
     stack: Option<&'a VarRef>,
+    /// The custom blocks that run all at once.
+    warp: BTreeSet<&'a str>,
     /// Where the next script goes in the editor.
     y: usize,
 }
@@ -118,7 +130,7 @@ impl Generator<'_> {
             "argumentids": json!(argument_ids).to_string(),
             "argumentnames": json!(procedure.params).to_string(),
             "argumentdefaults": json!(vec![""; procedure.params.len()]).to_string(),
-            "warp": "false",
+            "warp": procedure.warp.to_string(),
         }));
         for (key, name) in argument_ids.iter().zip(&procedure.params) {
             let reporter = self.ids.next();
@@ -158,7 +170,7 @@ impl Generator<'_> {
                 let mut contents = Contents::new("procedures_call").mutation(json!({
                     "proccode": proccode,
                     "argumentids": json!(argument_ids).to_string(),
-                    "warp": "false",
+                    "warp": self.warp.contains(proccode.as_str()).to_string(),
                 }));
                 for (key, arg) in argument_ids.iter().zip(args) {
                     contents = contents.input(key, self.input(arg, id, Type::Str));
@@ -214,11 +226,26 @@ impl Generator<'_> {
             contents = match input {
                 HookInput::Value(ty, value) => contents.input(key, self.input(value, id, *ty)),
                 HookInput::Field(choice) => contents.field(key, json!([literal_text(choice), null])),
-                HookInput::Menu(opcode, choice) => {
+                HookInput::Color(Value::Text(color)) => contents.input(key, json!([1, [COLOR, color]])),
+                HookInput::Color(value) => {
+                    let mut input = self.input(value, id, Type::Str);
+                    input[2] = json!([COLOR, "#000000"]);
+                    contents.input(key, input)
+                }
+                HookInput::Menu(opcode, shown, value) => {
                     let menu = self.ids.next();
-                    let field = Contents::new(opcode).field(key, json!([literal_text(choice), null]));
+                    let is_literal = matches!(value, Value::Text(_) | Value::Number(_));
+                    let choice = if is_literal { literal_text(value) } else { shown.clone() };
+                    let field = Contents::new(opcode).field(key, json!([choice, null]));
                     self.insert(menu.clone(), id, None, true, field);
-                    contents.input(key, json!([1, menu]))
+                    if is_literal {
+                        contents.input(key, json!([1, menu]))
+                    } else {
+                        // The menu stays under the value, and shows when that is taken out.
+                        let mut input = self.input(value, id, Type::Str);
+                        input[2] = json!(menu);
+                        contents.input(key, input)
+                    }
                 }
             };
         }

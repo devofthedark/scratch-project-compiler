@@ -1,0 +1,171 @@
+//! The Scratch blocks that a script can use by name.
+//!
+//! Scratch ignores blocks and inputs it does not know, so a misspelled name would do nothing without saying why.
+
+/// What goes into a slot of a block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotShape {
+    Value,
+    /// A value that shows a color picker when it is written out.
+    Color,
+    /// A menu built into the block.
+    Field,
+    /// A menu that is a block of its own, with this opcode.
+    Menu(&'static str),
+}
+
+#[derive(Debug)]
+pub struct BlockInfo {
+    pub returns_value: bool,
+    /// The stage does not have these blocks.
+    pub sprite_only: bool,
+    pub slots: Vec<(&'static str, SlotShape)>,
+}
+
+/// Each line is an opcode and its slots. After `=` comes `color`, `field` or the opcode of a menu block.
+///
+/// Blocks that start, hold or end a script are missing, because they cannot be used like a statement or a value.
+/// So are the ones for variables and lists, which only work on ones that the project has.
+const COMMANDS: &str = "
+control_create_clone_of CLONE_OPTION=control_create_clone_of_menu
+control_wait DURATION
+control_wait_until CONDITION
+looks_changeeffectby EFFECT=field CHANGE
+looks_cleargraphiceffects
+looks_nextbackdrop
+looks_seteffectto EFFECT=field VALUE
+looks_switchbackdropto BACKDROP=looks_backdrops
+looks_switchbackdroptoandwait BACKDROP=looks_backdrops
+sensing_askandwait QUESTION
+sensing_resettimer
+sound_changeeffectby EFFECT=field VALUE
+sound_changevolumeby VOLUME
+sound_cleareffects
+sound_play SOUND_MENU=sound_sounds_menu
+sound_playuntildone SOUND_MENU=sound_sounds_menu
+sound_seteffectto EFFECT=field VALUE
+sound_setvolumeto VOLUME
+sound_stopallsounds
+";
+
+const VALUES: &str = "
+looks_backdropnumbername NUMBER_NAME=field
+operator_add NUM1 NUM2
+operator_and OPERAND1 OPERAND2
+operator_contains STRING1 STRING2
+operator_divide NUM1 NUM2
+operator_equals OPERAND1 OPERAND2
+operator_gt OPERAND1 OPERAND2
+operator_join STRING1 STRING2
+operator_length STRING
+operator_letter_of LETTER STRING
+operator_lt OPERAND1 OPERAND2
+operator_mathop OPERATOR=field NUM
+operator_mod NUM1 NUM2
+operator_multiply NUM1 NUM2
+operator_not OPERAND
+operator_or OPERAND1 OPERAND2
+operator_random FROM TO
+operator_round NUM
+operator_subtract NUM1 NUM2
+sensing_answer
+sensing_current CURRENTMENU=field
+sensing_dayssince2000
+sensing_keypressed KEY_OPTION=sensing_keyoptions
+sensing_loudness
+sensing_mousedown
+sensing_mousex
+sensing_mousey
+sensing_of PROPERTY=field OBJECT=sensing_of_object_menu
+sensing_timer
+sensing_username
+sound_volume
+";
+
+const SPRITE_COMMANDS: &str = "
+looks_changesizeby CHANGE
+looks_goforwardbackwardlayers FORWARD_BACKWARD=field NUM
+looks_gotofrontback FRONT_BACK=field
+looks_hide
+looks_nextcostume
+looks_say MESSAGE
+looks_sayforsecs MESSAGE SECS
+looks_setsizeto SIZE
+looks_show
+looks_switchcostumeto COSTUME=looks_costume
+looks_think MESSAGE
+looks_thinkforsecs MESSAGE SECS
+motion_changexby DX
+motion_changeyby DY
+motion_glidesecstoxy SECS X Y
+motion_glideto SECS TO=motion_glideto_menu
+motion_goto TO=motion_goto_menu
+motion_gotoxy X Y
+motion_ifonedgebounce
+motion_movesteps STEPS
+motion_pointindirection DIRECTION
+motion_pointtowards TOWARDS=motion_pointtowards_menu
+motion_setrotationstyle STYLE=field
+motion_setx X
+motion_sety Y
+motion_turnleft DEGREES
+motion_turnright DEGREES
+sensing_setdragmode DRAG_MODE=field
+";
+
+const SPRITE_VALUES: &str = "
+looks_costumenumbername NUMBER_NAME=field
+looks_size
+motion_direction
+motion_xposition
+motion_yposition
+sensing_coloristouchingcolor COLOR=color COLOR2=color
+sensing_distanceto DISTANCETOMENU=sensing_distancetomenu
+sensing_touchingcolor COLOR=color
+sensing_touchingobject TOUCHINGOBJECTMENU=sensing_touchingobjectmenu
+";
+
+/// The beginnings of opcodes that belong to extensions, such as `pen_penDown`. These are not checked.
+const EXTENSIONS: [&str; 11] = [
+    "boost",
+    "ev3",
+    "gdxfor",
+    "makeymakey",
+    "microbit",
+    "music",
+    "pen",
+    "text2speech",
+    "translate",
+    "videoSensing",
+    "wedo2",
+];
+
+pub fn is_extension(opcode: &str) -> bool {
+    opcode.split_once('_').is_some_and(|(extension, _)| EXTENSIONS.contains(&extension))
+}
+
+pub fn find(opcode: &str) -> Option<BlockInfo> {
+    let lists = [
+        (COMMANDS, false, false),
+        (VALUES, true, false),
+        (SPRITE_COMMANDS, false, true),
+        (SPRITE_VALUES, true, true),
+    ];
+    lists.into_iter().find_map(|(list, returns_value, sprite_only)| {
+        let mut words = list
+            .lines()
+            .map(str::split_ascii_whitespace)
+            .find_map(|mut words| (words.next() == Some(opcode)).then_some(words))?;
+        let slots = words.by_ref().map(slot).collect();
+        Some(BlockInfo { returns_value, sprite_only, slots })
+    })
+}
+
+fn slot(text: &'static str) -> (&'static str, SlotShape) {
+    match text.split_once('=') {
+        None => (text, SlotShape::Value),
+        Some((key, "color")) => (key, SlotShape::Color),
+        Some((key, "field")) => (key, SlotShape::Field),
+        Some((key, menu)) => (key, SlotShape::Menu(menu)),
+    }
+}

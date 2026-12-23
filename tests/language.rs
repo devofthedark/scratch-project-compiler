@@ -27,13 +27,16 @@ fn fixtures(folder: &str, expected: &str) -> Vec<(String, String, String)> {
     found
 }
 
-/// Compiles a stage script, and checks that it only uses variables it creates.
+/// Compiles a script, and checks that it only uses variables it creates. A script that starts with `// stage` is the
+/// stage's. Others are treated as a sprite's, which can use every block.
 fn compile(source: &str) -> Result<Map<String, Value>, String> {
     spc::with_large_stack(|| compile_here(source))
 }
 
 fn compile_here(source: &str) -> Result<Map<String, Value>, String> {
-    let (program, _) = spc::compile_script(source, ".", &Stage::default()).map_err(|e| {
+    let nothing = Stage::default();
+    let stage = (!source.starts_with("// stage")).then_some(&nothing);
+    let (program, _) = spc::compile_script(source, ".", stage).map_err(|e| {
         let (line, column) = e.position(source);
         format!("{line}:{column}: {}", e.message)
     })?;
@@ -64,8 +67,9 @@ fn invalid_programs_are_rejected_at_the_right_place() {
 #[test]
 fn valid_programs_produce_the_expected_blocks() {
     let mut failures = Vec::new();
-    for (name, source, expected) in
-        ["baseline", "fixed", "types", "control"].into_iter().flat_map(|folder| fixtures(folder, "blocks"))
+    for (name, source, expected) in ["baseline", "fixed", "types", "control", "library"]
+        .into_iter()
+        .flat_map(|folder| fixtures(folder, "blocks"))
     {
         let blocks = compile(&source).unwrap_or_else(|e| panic!("{name}: {e}"));
         let found = common::dump(&blocks);
@@ -79,10 +83,39 @@ fn valid_programs_produce_the_expected_blocks() {
 #[test]
 fn the_readme_compiles() {
     let readme = include_str!("../README.md");
-    let programs: Vec<&str> = readme.split("```").skip(1).step_by(2).filter(|b| b.contains("fn ")).collect();
+    let programs: Vec<&str> = readme.split("```").skip(1).step_by(2).filter(|b| b.contains(';')).collect();
     assert!(programs.len() >= 2);
     for program in programs {
-        let blocks = compile(program.trim_start_matches("spc")).unwrap_or_else(|e| panic!("{e}"));
+        let blocks = compile(program.trim_start_matches("spc")).unwrap_or_else(|e| panic!("{program}: {e}"));
         common::dump(&blocks);
+    }
+}
+
+/// The name and parameter types of every library function, as in `say(str)`.
+fn library_signatures() -> Vec<String> {
+    let headers = spc::LIBRARY.lines().filter_map(|line| line.strip_prefix("fn "));
+    let signatures = headers.map(|header| {
+        let (name, rest) = header.split_once('(').unwrap();
+        let params = rest.split_once(')').unwrap().0.split(", ").filter(|param| !param.is_empty());
+        let types: Vec<&str> = params.map(|param| param.split_once(' ').unwrap().0).collect();
+        format!("{name}({})", types.join(", "))
+    });
+    signatures.collect()
+}
+
+#[test]
+fn the_readme_lists_the_library() {
+    let readme = include_str!("../README.md");
+    let missing: Vec<String> =
+        library_signatures().into_iter().filter(|f| !readme.contains(&format!("`{f}"))).collect();
+    assert!(missing.is_empty(), "not in the README: {missing:?}");
+}
+
+/// A function that a script declares itself hides the one of the library, so that older scripts keep working.
+#[test]
+fn scripts_can_replace_library_functions() {
+    for function in spc::LIBRARY.split("\nfn ").skip(1) {
+        let source = format!("fn {function}");
+        compile(&source).unwrap_or_else(|e| panic!("{source}: {e}"));
     }
 }

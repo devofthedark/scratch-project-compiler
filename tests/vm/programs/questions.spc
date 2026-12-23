@@ -1,4 +1,3 @@
-// readme
 // answers: "Sam", "dog", "", "0"
 // expect: cat.greeting = Hi Sam, cat.right = true, cat.n = 0
 //// sprite cat

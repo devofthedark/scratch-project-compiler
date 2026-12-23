@@ -28,7 +28,7 @@ pub fn build(dir: &Path) -> Result<(), String> {
     let project: ProjectConfig = config::read(&dir.join(CONFIG_FILE))?;
     let mut builder = Builder { ids: BlockIds::default(), assets: Assets::default() };
 
-    let (program, shared) = compile(dir, ".", SCRIPT_FILE, &Stage::default())?;
+    let (program, shared) = compile(dir, ".", SCRIPT_FILE, None)?;
     let taken =
         program.variables.iter().chain(&program.stack).map(|variable| variable.name.clone()).collect();
     let stage = Stage { shared, taken };
@@ -48,7 +48,7 @@ pub fn build(dir: &Path) -> Result<(), String> {
         }
         let folder = dir.join(name);
         let sprite: SpriteConfig = config::read(&folder.join(CONFIG_FILE))?;
-        let (program, _) = compile(&folder, name, &format!("{name}/{SCRIPT_FILE}"), &stage)?;
+        let (program, _) = compile(&folder, name, &format!("{name}/{SCRIPT_FILE}"), Some(&stage))?;
         targets.push(builder.sprite(&folder, name, &sprite, &program)?);
     }
 
@@ -70,7 +70,7 @@ fn compile(
     folder: &Path,
     name: &str,
     shown_path: &str,
-    stage: &Stage,
+    stage: Option<&Stage>,
 ) -> Result<(Program, BTreeMap<String, Type>), String> {
     let source = fs::read(folder.join(SCRIPT_FILE)).map_err(|e| format!("cannot read {shown_path}: {e}"))?;
     let source = decode(&source);

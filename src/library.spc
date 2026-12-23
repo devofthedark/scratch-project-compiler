@@ -1,0 +1,527 @@
+// The functions that every script can use. The compiler checks this file before the script.
+//
+// Functions with [stdcall] become the Scratch block itself. The others become custom blocks, and only in the scripts
+// that use them. A function in a script hides one from here with the same name and parameter types.
+
+// Motion
+
+fn move_steps(num steps) [stdcall] {
+    __scratch_stdcall_hook_void("motion_movesteps", "STEPS", steps);
+}
+
+fn turn_right_by(num angle) [stdcall] {
+    __scratch_stdcall_hook_void("motion_turnright", "DEGREES", angle);
+}
+
+fn turn_left_by(num angle) [stdcall] {
+    __scratch_stdcall_hook_void("motion_turnleft", "DEGREES", angle);
+}
+
+fn move_to(num x, num y) [stdcall] {
+    __scratch_stdcall_hook_void("motion_gotoxy", "X", x, "Y", y);
+}
+
+fn move_to(str sprite) [stdcall] {
+    __scratch_stdcall_hook_void("motion_goto", "FIELD_BEGIN", "FIELD_END", "inputs", "motion_goto_menu", "TO", sprite);
+}
+
+fn move_to_random() [stdcall] {
+    __scratch_stdcall_hook_void("motion_goto", "FIELD_BEGIN", "FIELD_END", "inputs", "motion_goto_menu", "TO", "_random_");
+}
+
+fn move_to_mouse() [stdcall] {
+    __scratch_stdcall_hook_void("motion_goto", "FIELD_BEGIN", "FIELD_END", "inputs", "motion_goto_menu", "TO", "_mouse_");
+}
+
+fn glide_to(num x, num y, num time) [stdcall] {
+    __scratch_stdcall_hook_void("motion_glidesecstoxy", "X", x, "Y", y, "SECS", time);
+}
+
+fn glide_to(str sprite, num time) [stdcall] {
+    __scratch_stdcall_hook_void("motion_glideto", "FIELD_BEGIN", "FIELD_END", "inputs", "motion_glideto_menu", "TO", sprite, "SECS", time);
+}
+
+fn glide_to_random(num time) [stdcall] {
+    __scratch_stdcall_hook_void("motion_glideto", "FIELD_BEGIN", "FIELD_END", "inputs", "motion_glideto_menu", "TO", "_random_", "SECS", time);
+}
+
+fn glide_to_mouse(num time) [stdcall] {
+    __scratch_stdcall_hook_void("motion_glideto", "FIELD_BEGIN", "FIELD_END", "inputs", "motion_glideto_menu", "TO", "_mouse_", "SECS", time);
+}
+
+fn set_direction(num angle) [stdcall] {
+    __scratch_stdcall_hook_void("motion_pointindirection", "DIRECTION", angle);
+}
+
+fn point_towards(str sprite) [stdcall] {
+    __scratch_stdcall_hook_void("motion_pointtowards", "FIELD_BEGIN", "FIELD_END", "inputs", "motion_pointtowards_menu", "TOWARDS", sprite);
+}
+
+fn point_towards_mouse() [stdcall] {
+    __scratch_stdcall_hook_void("motion_pointtowards", "FIELD_BEGIN", "FIELD_END", "inputs", "motion_pointtowards_menu", "TOWARDS", "_mouse_");
+}
+
+fn change_x_by(num dx) [stdcall] {
+    __scratch_stdcall_hook_void("motion_changexby", "DX", dx);
+}
+
+fn change_y_by(num dy) [stdcall] {
+    __scratch_stdcall_hook_void("motion_changeyby", "DY", dy);
+}
+
+fn set_xpos(num x) [stdcall] {
+    __scratch_stdcall_hook_void("motion_setx", "X", x);
+}
+
+fn set_ypos(num y) [stdcall] {
+    __scratch_stdcall_hook_void("motion_sety", "Y", y);
+}
+
+fn if_on_edge_bounce() [stdcall] {
+    __scratch_stdcall_hook_void("motion_ifonedgebounce");
+}
+
+fn set_rotation_style(str style) [stdcall] {
+    __scratch_stdcall_hook_void("motion_setrotationstyle", "FIELD_BEGIN", "left-right", "don't rotate", "all around", "FIELD_END", "fields", "STYLE", style);
+}
+
+fn xpos() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("motion_xposition");
+}
+
+fn ypos() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("motion_yposition");
+}
+
+fn direction() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("motion_direction");
+}
+
+// Looks
+
+fn say(str message) [stdcall] {
+    __scratch_stdcall_hook_void("looks_say", "MESSAGE", message);
+}
+
+fn say_for(str message, num time) [stdcall] {
+    __scratch_stdcall_hook_void("looks_sayforsecs", "MESSAGE", message, "SECS", time);
+}
+
+fn think(str message) [stdcall] {
+    __scratch_stdcall_hook_void("looks_think", "MESSAGE", message);
+}
+
+fn think_for(str message, num time) [stdcall] {
+    __scratch_stdcall_hook_void("looks_thinkforsecs", "MESSAGE", message, "SECS", time);
+}
+
+fn say(num message) [stdcall] {
+    __scratch_stdcall_hook_void("looks_say", "MESSAGE", message);
+}
+
+fn say_for(num message, num time) [stdcall] {
+    __scratch_stdcall_hook_void("looks_sayforsecs", "MESSAGE", message, "SECS", time);
+}
+
+fn think(num message) [stdcall] {
+    __scratch_stdcall_hook_void("looks_think", "MESSAGE", message);
+}
+
+fn think_for(num message, num time) [stdcall] {
+    __scratch_stdcall_hook_void("looks_thinkforsecs", "MESSAGE", message, "SECS", time);
+}
+
+fn switch_costume(str name) [stdcall] {
+    __scratch_stdcall_hook_void("looks_switchcostumeto", "FIELD_BEGIN", "FIELD_END", "inputs", "looks_costume", "COSTUME", name);
+}
+
+fn switch_costume(num number) [stdcall] {
+    __scratch_stdcall_hook_void("looks_switchcostumeto", "FIELD_BEGIN", "FIELD_END", "inputs", "looks_costume", "COSTUME", number);
+}
+
+fn switch_to_next_costume() [stdcall] {
+    __scratch_stdcall_hook_void("looks_nextcostume");
+}
+
+fn costume_number() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("looks_costumenumbername", "FIELD_BEGIN", "number", "FIELD_END", "fields", "NUMBER_NAME", "number");
+}
+
+fn costume_name() -> str [stdcall] {
+    return __scratch_stdcall_hook_return("looks_costumenumbername", "FIELD_BEGIN", "name", "FIELD_END", "fields", "NUMBER_NAME", "name");
+}
+
+fn switch_backdrop(str name) [stdcall] {
+    __scratch_stdcall_hook_void("looks_switchbackdropto", "FIELD_BEGIN", "FIELD_END", "inputs", "looks_backdrops", "BACKDROP", name);
+}
+
+fn switch_backdrop(num number) [stdcall] {
+    __scratch_stdcall_hook_void("looks_switchbackdropto", "FIELD_BEGIN", "FIELD_END", "inputs", "looks_backdrops", "BACKDROP", number);
+}
+
+fn switch_to_next_backdrop() [stdcall] {
+    __scratch_stdcall_hook_void("looks_nextbackdrop");
+}
+
+fn backdrop_number() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("looks_backdropnumbername", "FIELD_BEGIN", "number", "FIELD_END", "fields", "NUMBER_NAME", "number");
+}
+
+fn backdrop_name() -> str [stdcall] {
+    return __scratch_stdcall_hook_return("looks_backdropnumbername", "FIELD_BEGIN", "name", "FIELD_END", "fields", "NUMBER_NAME", "name");
+}
+
+fn change_size_by(num dsize) [stdcall] {
+    __scratch_stdcall_hook_void("looks_changesizeby", "CHANGE", dsize);
+}
+
+fn set_size(num new_size) [stdcall] {
+    __scratch_stdcall_hook_void("looks_setsizeto", "SIZE", new_size);
+}
+
+fn size() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("looks_size");
+}
+
+fn change_visual_effect_by(str effect, num delta) [stdcall] {
+    __scratch_stdcall_hook_void("looks_changeeffectby", "FIELD_BEGIN", "COLOR", "FISHEYE", "WHIRL", "PIXELATE", "MOSAIC", "BRIGHTNESS", "GHOST", "FIELD_END", "fields", "EFFECT", effect, "CHANGE", delta);
+}
+
+fn set_visual_effect_to(str effect, num strength) [stdcall] {
+    __scratch_stdcall_hook_void("looks_seteffectto", "FIELD_BEGIN", "COLOR", "FISHEYE", "WHIRL", "PIXELATE", "MOSAIC", "BRIGHTNESS", "GHOST", "FIELD_END", "fields", "EFFECT", effect, "VALUE", strength);
+}
+
+fn clear_visual_effects() [stdcall] {
+    __scratch_stdcall_hook_void("looks_cleargraphiceffects");
+}
+
+fn show_sprite() [stdcall] {
+    __scratch_stdcall_hook_void("looks_show");
+}
+
+fn hide_sprite() [stdcall] {
+    __scratch_stdcall_hook_void("looks_hide");
+}
+
+fn go_to_front() [stdcall] {
+    __scratch_stdcall_hook_void("looks_gotofrontback", "FIELD_BEGIN", "front", "FIELD_END", "fields", "FRONT_BACK", "front");
+}
+
+fn go_to_back() [stdcall] {
+    __scratch_stdcall_hook_void("looks_gotofrontback", "FIELD_BEGIN", "back", "FIELD_END", "fields", "FRONT_BACK", "back");
+}
+
+fn go_forward(num layers) [stdcall] {
+    __scratch_stdcall_hook_void("looks_goforwardbackwardlayers", "FIELD_BEGIN", "forward", "FIELD_END", "fields", "FORWARD_BACKWARD", "forward", "NUM", layers);
+}
+
+fn go_backward(num layers) [stdcall] {
+    __scratch_stdcall_hook_void("looks_goforwardbackwardlayers", "FIELD_BEGIN", "backward", "FIELD_END", "fields", "FORWARD_BACKWARD", "backward", "NUM", layers);
+}
+
+// Sound
+
+fn stop_all_sounds() [stdcall] {
+    __scratch_stdcall_hook_void("sound_stopallsounds");
+}
+
+fn change_sound_effect_by(str effect, num delta) [stdcall] {
+    __scratch_stdcall_hook_void("sound_changeeffectby", "FIELD_BEGIN", "PITCH", "PAN", "FIELD_END", "fields", "EFFECT", effect, "VALUE", delta);
+}
+
+fn set_sound_effect_to(str effect, num value) [stdcall] {
+    __scratch_stdcall_hook_void("sound_seteffectto", "FIELD_BEGIN", "PITCH", "PAN", "FIELD_END", "fields", "EFFECT", effect, "VALUE", value);
+}
+
+fn clear_sound_effects() [stdcall] {
+    __scratch_stdcall_hook_void("sound_cleareffects");
+}
+
+fn change_volume_by(num volume) [stdcall] {
+    __scratch_stdcall_hook_void("sound_changevolumeby", "VOLUME", volume);
+}
+
+fn set_volume(num volume) [stdcall] {
+    __scratch_stdcall_hook_void("sound_setvolumeto", "VOLUME", volume);
+}
+
+fn volume() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sound_volume");
+}
+
+// Control
+
+fn sleep(num secs) [stdcall] {
+    __scratch_stdcall_hook_void("control_wait", "DURATION", secs);
+}
+
+fn create_clone() [stdcall] {
+    __scratch_stdcall_hook_void("control_create_clone_of", "FIELD_BEGIN", "FIELD_END", "inputs", "control_create_clone_of_menu", "CLONE_OPTION", "_myself_");
+}
+
+fn create_clone_of(str sprite) [stdcall] {
+    __scratch_stdcall_hook_void("control_create_clone_of", "FIELD_BEGIN", "FIELD_END", "inputs", "control_create_clone_of_menu", "CLONE_OPTION", sprite);
+}
+
+// Sensing
+
+fn touching(str sprite) -> bool [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_touchingobject", "FIELD_BEGIN", "FIELD_END", "inputs", "sensing_touchingobjectmenu", "TOUCHINGOBJECTMENU", sprite);
+}
+
+fn touching_mouse() -> bool [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_touchingobject", "FIELD_BEGIN", "FIELD_END", "inputs", "sensing_touchingobjectmenu", "TOUCHINGOBJECTMENU", "_mouse_");
+}
+
+fn touching_edge() -> bool [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_touchingobject", "FIELD_BEGIN", "FIELD_END", "inputs", "sensing_touchingobjectmenu", "TOUCHINGOBJECTMENU", "_edge_");
+}
+
+fn touching_color(str color) -> bool [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_touchingcolor", "COLOR", color);
+}
+
+fn color_touching_color(str own, str other) -> bool [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_coloristouchingcolor", "COLOR", own, "COLOR2", other);
+}
+
+fn distance_to(str sprite) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_distanceto", "FIELD_BEGIN", "FIELD_END", "inputs", "sensing_distancetomenu", "DISTANCETOMENU", sprite);
+}
+
+fn distance_to_mouse() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_distanceto", "FIELD_BEGIN", "FIELD_END", "inputs", "sensing_distancetomenu", "DISTANCETOMENU", "_mouse_");
+}
+
+fn ask_wait(str question) [stdcall] {
+    __scratch_stdcall_hook_void("sensing_askandwait", "QUESTION", question);
+}
+
+fn answer() -> str [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_answer");
+}
+
+// Asks again until the answer is a number.
+fn ask_number(str question) -> num {
+    ask_wait(question);
+    while (!is_num(answer())) {
+        ask_wait(question);
+    }
+    return num(answer());
+}
+
+fn key_pressed(str key) -> bool [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_keypressed", "FIELD_BEGIN", "space", "up arrow", "down arrow", "right arrow", "left arrow", "enter", "any", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "FIELD_END", "inputs", "sensing_keyoptions", "KEY_OPTION", key);
+}
+
+fn mouse_down() -> bool [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_mousedown");
+}
+
+fn mouse_x() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_mousex");
+}
+
+fn mouse_y() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_mousey");
+}
+
+fn set_drag_mode(str mode) [stdcall] {
+    __scratch_stdcall_hook_void("sensing_setdragmode", "FIELD_BEGIN", "draggable", "not draggable", "FIELD_END", "fields", "DRAG_MODE", mode);
+}
+
+fn set_draggable() [stdcall] {
+    __scratch_stdcall_hook_void("sensing_setdragmode", "FIELD_BEGIN", "draggable", "FIELD_END", "fields", "DRAG_MODE", "draggable");
+}
+
+fn set_not_draggable() [stdcall] {
+    __scratch_stdcall_hook_void("sensing_setdragmode", "FIELD_BEGIN", "not draggable", "FIELD_END", "fields", "DRAG_MODE", "not draggable");
+}
+
+fn loudness() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_loudness");
+}
+
+fn timer_time() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_timer");
+}
+
+fn reset_timer() [stdcall] {
+    __scratch_stdcall_hook_void("sensing_resettimer");
+}
+
+fn x_of(str sprite) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_of", "FIELD_BEGIN", "x position", "FIELD_END", "fields", "PROPERTY", "x position", "FIELD_BEGIN", "FIELD_END", "inputs", "sensing_of_object_menu", "OBJECT", sprite);
+}
+
+fn y_of(str sprite) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_of", "FIELD_BEGIN", "y position", "FIELD_END", "fields", "PROPERTY", "y position", "FIELD_BEGIN", "FIELD_END", "inputs", "sensing_of_object_menu", "OBJECT", sprite);
+}
+
+fn direction_of(str sprite) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_of", "FIELD_BEGIN", "direction", "FIELD_END", "fields", "PROPERTY", "direction", "FIELD_BEGIN", "FIELD_END", "inputs", "sensing_of_object_menu", "OBJECT", sprite);
+}
+
+fn size_of(str sprite) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_of", "FIELD_BEGIN", "size", "FIELD_END", "fields", "PROPERTY", "size", "FIELD_BEGIN", "FIELD_END", "inputs", "sensing_of_object_menu", "OBJECT", sprite);
+}
+
+fn volume_of(str sprite) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_of", "FIELD_BEGIN", "volume", "FIELD_END", "fields", "PROPERTY", "volume", "FIELD_BEGIN", "FIELD_END", "inputs", "sensing_of_object_menu", "OBJECT", sprite);
+}
+
+fn costume_number_of(str sprite) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_of", "FIELD_BEGIN", "costume #", "FIELD_END", "fields", "PROPERTY", "costume #", "FIELD_BEGIN", "FIELD_END", "inputs", "sensing_of_object_menu", "OBJECT", sprite);
+}
+
+fn costume_name_of(str sprite) -> str [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_of", "FIELD_BEGIN", "costume name", "FIELD_END", "fields", "PROPERTY", "costume name", "FIELD_BEGIN", "FIELD_END", "inputs", "sensing_of_object_menu", "OBJECT", sprite);
+}
+
+fn get_time_property(str property) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_current", "FIELD_BEGIN", "YEAR", "MONTH", "DATE", "DAYOFWEEK", "HOUR", "MINUTE", "SECOND", "FIELD_END", "fields", "CURRENTMENU", property);
+}
+
+fn get_year() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_current", "FIELD_BEGIN", "YEAR", "FIELD_END", "fields", "CURRENTMENU", "YEAR");
+}
+
+fn get_month() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_current", "FIELD_BEGIN", "MONTH", "FIELD_END", "fields", "CURRENTMENU", "MONTH");
+}
+
+fn get_day() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_current", "FIELD_BEGIN", "DATE", "FIELD_END", "fields", "CURRENTMENU", "DATE");
+}
+
+fn get_dayofweek() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_current", "FIELD_BEGIN", "DAYOFWEEK", "FIELD_END", "fields", "CURRENTMENU", "DAYOFWEEK");
+}
+
+fn get_hour() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_current", "FIELD_BEGIN", "HOUR", "FIELD_END", "fields", "CURRENTMENU", "HOUR");
+}
+
+fn get_minute() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_current", "FIELD_BEGIN", "MINUTE", "FIELD_END", "fields", "CURRENTMENU", "MINUTE");
+}
+
+fn get_second() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_current", "FIELD_BEGIN", "SECOND", "FIELD_END", "fields", "CURRENTMENU", "SECOND");
+}
+
+// Days since the start of 2000.
+fn time() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_dayssince2000");
+}
+
+fn get_username() -> str [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_username");
+}
+
+// Operators
+
+fn random(num a, num b) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("operator_random", "FROM", a, "TO", b);
+}
+
+fn round(num n) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("operator_round", "NUM", n);
+}
+
+fn length(str text) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("operator_length", "STRING", text);
+}
+
+fn letter_of(num position, str text) -> str [stdcall] {
+    return __scratch_stdcall_hook_return("operator_letter_of", "LETTER", position, "STRING", text);
+}
+
+fn contains(str text, str part) -> bool [stdcall] {
+    return __scratch_stdcall_hook_return("operator_contains", "STRING1", text, "STRING2", part);
+}
+
+fn apply_mathop(str operator, num n) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("operator_mathop", "FIELD_BEGIN", "abs", "floor", "ceiling", "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "ln", "log", "e ^", "10 ^", "FIELD_END", "fields", "OPERATOR", operator, "NUM", n);
+}
+
+fn abs(num n) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("operator_mathop", "FIELD_BEGIN", "abs", "FIELD_END", "fields", "OPERATOR", "abs", "NUM", n);
+}
+
+fn floor(num n) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("operator_mathop", "FIELD_BEGIN", "floor", "FIELD_END", "fields", "OPERATOR", "floor", "NUM", n);
+}
+
+fn ceil(num n) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("operator_mathop", "FIELD_BEGIN", "ceiling", "FIELD_END", "fields", "OPERATOR", "ceiling", "NUM", n);
+}
+
+fn sqrt(num n) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("operator_mathop", "FIELD_BEGIN", "sqrt", "FIELD_END", "fields", "OPERATOR", "sqrt", "NUM", n);
+}
+
+fn sin(num n) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("operator_mathop", "FIELD_BEGIN", "sin", "FIELD_END", "fields", "OPERATOR", "sin", "NUM", n);
+}
+
+fn cos(num n) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("operator_mathop", "FIELD_BEGIN", "cos", "FIELD_END", "fields", "OPERATOR", "cos", "NUM", n);
+}
+
+fn tan(num n) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("operator_mathop", "FIELD_BEGIN", "tan", "FIELD_END", "fields", "OPERATOR", "tan", "NUM", n);
+}
+
+fn asin(num n) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("operator_mathop", "FIELD_BEGIN", "asin", "FIELD_END", "fields", "OPERATOR", "asin", "NUM", n);
+}
+
+fn acos(num n) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("operator_mathop", "FIELD_BEGIN", "acos", "FIELD_END", "fields", "OPERATOR", "acos", "NUM", n);
+}
+
+fn atan(num n) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("operator_mathop", "FIELD_BEGIN", "atan", "FIELD_END", "fields", "OPERATOR", "atan", "NUM", n);
+}
+
+fn ln(num n) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("operator_mathop", "FIELD_BEGIN", "ln", "FIELD_END", "fields", "OPERATOR", "ln", "NUM", n);
+}
+
+fn log(num n) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("operator_mathop", "FIELD_BEGIN", "log", "FIELD_END", "fields", "OPERATOR", "log", "NUM", n);
+}
+
+fn epow(num n) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("operator_mathop", "FIELD_BEGIN", "e ^", "FIELD_END", "fields", "OPERATOR", "e ^", "NUM", n);
+}
+
+fn tenpow(num n) -> num [stdcall] {
+    return __scratch_stdcall_hook_return("operator_mathop", "FIELD_BEGIN", "10 ^", "FIELD_END", "fields", "OPERATOR", "10 ^", "NUM", n);
+}
+
+// Whole powers are multiplied out, which is exact. Scratch can only work out the others through e.
+fn pow(num base, num power) -> num {
+    if (floor(power) != power || abs(power) > 9007199254740991) {
+        if (base < 0) {
+            // Not a real number, such as the square root of -1.
+            return 0 / 0;
+        }
+        return epow(power * ln(base));
+    }
+    let result = 1;
+    let factor = base;
+    let left = abs(power);
+    while (left > 0) {
+        if (left % 2 == 1) {
+            result = result * factor;
+        }
+        factor = factor * factor;
+        left = floor(left / 2);
+    }
+    if (power < 0) {
+        return 1 / result;
+    }
+    return result;
+}

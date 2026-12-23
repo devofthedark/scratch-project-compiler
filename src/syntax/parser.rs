@@ -391,13 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn the_readme_parses() {
-        let readme = include_str!("../../README.md");
-        let blocks: Vec<&str> = readme.split("```").skip(1).step_by(2).collect();
-        assert!(!blocks.is_empty());
-        for block in blocks.iter().filter(|block| block.contains("fn ")) {
-            parse(block.trim_start_matches("spc"))
-                .unwrap_or_else(|e| panic!("{}", e.render("README", block)));
-        }
+    fn the_library_parses() {
+        parse(crate::LIBRARY).unwrap_or_else(|e| panic!("{}", e.render("library.spc", crate::LIBRARY)));
     }
 }
