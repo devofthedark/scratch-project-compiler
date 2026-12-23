@@ -114,3 +114,8 @@ impl BinaryOp {
         })
     }
 }
+
+/// How a number is written inside a Scratch project: never with an exponent, and without losing precision.
+pub fn number_text(value: f64) -> String {
+    value.to_string()
+}

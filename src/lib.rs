@@ -3,4 +3,5 @@
 pub mod cli;
 pub mod diagnostics;
 pub mod project;
+pub mod sema;
 pub mod syntax;
