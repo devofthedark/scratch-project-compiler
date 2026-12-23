@@ -54,8 +54,9 @@ Two things work differently from most languages, because of how Scratch runs pro
 - Function calls run before the rest of their statement, from left to right. In `a > 0 && check(a)`, `check` always
   runs. In `a + next()`, `a` is read after `next` has run. `[stdcall]` functions are part of the statement itself, so
   they do not run early.
-- Scratch starts the scripts of the sprites before the stage's. If a sprite needs a stage variable right away, have it
-  wait for one that the stage sets last: `while (ready == 0) { }`.
+- Scratch starts the scripts of the sprites before the stage's, and variables keep their values from the last run. If a
+  sprite needs a stage variable right away, end the stage's script with `num ready = 1;` and start the sprite's with
+  `ready = 0; while (ready == 0) { }`. Without `ready = 0;`, the sprite only waits the first time the project runs.
 
 A function that calls itself keeps its variables in a Scratch list, which holds 200,000 values. Going deeper than
 that gives wrong results without an error.
@@ -226,8 +227,12 @@ fn sleep(num secs) [stdcall] {
 
 // Sensing category
 
-fn ask_wait(num question) [stdcall] {
+fn ask_wait(str question) [stdcall] {
     __scratch_stdcall_hook_void("sensing_askandwait", "QUESTION", question);
+}
+
+fn answer() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("sensing_answer");
 }
 
 fn set_drag_mode(str mode) [stdcall] {
