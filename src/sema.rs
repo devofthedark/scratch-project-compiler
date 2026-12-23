@@ -233,6 +233,12 @@ pub enum Stmt {
     /// The second list runs if the condition is false.
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     While(Expr, Vec<Stmt>),
+    For {
+        start: Box<Stmt>,
+        condition: Expr,
+        step: Box<Stmt>,
+        body: Vec<Stmt>,
+    },
 }
 
 #[derive(Debug)]
@@ -711,6 +717,19 @@ impl Checker<'_> {
             StmtKind::While { condition, body } => {
                 self.pauses = true;
                 Stmt::While(self.expect(condition, Type::Bool)?, self.block(body)?)
+            }
+            StmtKind::For { start, condition, step, body } => {
+                self.pauses = true;
+                // The variable is there for the whole loop, but not after it.
+                let outside = self.visible.len();
+                let checked = Stmt::For {
+                    start: Box::new(self.statement(start)?),
+                    condition: self.expect(condition, Type::Bool)?,
+                    step: Box::new(self.statement(step)?),
+                    body: self.block(body)?,
+                };
+                self.visible.truncate(outside);
+                checked
             }
         })
     }

@@ -162,6 +162,16 @@ impl Parser {
                 let (condition, body) = self.condition_and_block()?;
                 StmtKind::While { condition, body }
             }
+            TokenKind::Symbol("for") => {
+                self.advance();
+                let (start, condition, step) = self.for_parts().map_err(|mut error| {
+                    if error.message.starts_with("expected ") {
+                        error.message += "; a `for` loop looks like `for (let i = 0; i < 10; i = i + 1) { }`";
+                    }
+                    error
+                })?;
+                StmtKind::For { start: Box::new(start), condition, step: Box::new(step), body: self.block()? }
+            }
             TokenKind::Symbol("fn") => {
                 return fail(start, "functions can only be declared at the top level");
             }
@@ -194,6 +204,30 @@ impl Parser {
         let condition = self.expression()?;
         self.expect(")")?;
         Ok((condition, self.block()?))
+    }
+
+    /// What a `for` loop has between its brackets.
+    fn for_parts(&mut self) -> Result<(Stmt, Expr, Stmt)> {
+        self.expect("(")?;
+        let start = self.for_part()?;
+        if !matches!(start.kind, StmtKind::Declare { .. } | StmtKind::Assign { .. }) {
+            return fail(start.span, "the first part of a `for` loop sets a variable, as in `let i = 0`");
+        }
+        self.expect(";")?;
+        let condition = self.expression()?;
+        self.expect(";")?;
+        let step = self.for_part()?;
+        if matches!(step.kind, StmtKind::Declare { .. } | StmtKind::Return(_)) {
+            return fail(step.span, "the last part of a `for` loop changes a variable, as in `i = i + 1`");
+        }
+        self.expect(")")?;
+        Ok((start, condition, step))
+    }
+
+    fn for_part(&mut self) -> Result<Stmt> {
+        let start = self.peek().span;
+        let kind = self.simple_statement()?;
+        Ok(Stmt { kind, span: start.to(self.previous_span()) })
     }
 
     fn simple_statement(&mut self) -> Result<StmtKind> {
@@ -439,6 +473,17 @@ mod tests {
         assert!(error("a + 1;").starts_with("expected `=` or `(`"));
         assert!(error(";").starts_with("expected a statement"));
         assert!(error("}").starts_with("expected a statement"));
+        assert!(parse("for (num i = 0; i < 3; i = i + 1) { }").is_ok());
+        assert!(parse("for (i = 0; go(); next(i)) { }").is_ok());
+        assert!(
+            error("for (i in list) { }")
+                .starts_with("expected `=` or `(`, found `in`; a `for` loop looks like")
+        );
+        assert!(error("for (let i = 0; i < 3; i + 1) { }").contains("a `for` loop looks like"));
+        assert!(error("for (let i = 0, i < 3, i = i + 1) { }").contains("a `for` loop looks like"));
+        assert!(error("for (next(); i < 3; i = i + 1) { }").contains("the first part"));
+        assert!(error("for (let i = 0; i < 3; let j = 1) { }").contains("the last part"));
+        assert!(error("for (let i = 0; i < 3; i = i + 1) x();").starts_with("expected `{`, found `x`"));
         assert!(parse("num[] a = []; a[1] = 2;").is_ok());
         assert!(error("x = [,];").starts_with("expected a value"));
         assert!(error("x = [1 2];").starts_with("expected `,` or `]`"));

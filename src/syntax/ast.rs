@@ -96,6 +96,15 @@ pub enum StmtKind {
         condition: Expr,
         body: Vec<Stmt>,
     },
+    /// `for (start; condition; step) { body }`
+    For {
+        /// Creates or sets a variable.
+        start: Box<Stmt>,
+        condition: Expr,
+        /// Runs after each round. Never a declaration or `return`.
+        step: Box<Stmt>,
+        body: Vec<Stmt>,
+    },
 }
 
 #[derive(Debug)]

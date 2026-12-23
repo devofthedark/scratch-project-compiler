@@ -619,18 +619,37 @@ impl Lowerer<'_> {
                 let otherwise = self.statements(otherwise, params);
                 out.push(Block::If(condition, body, otherwise));
             }
-            Stmt::While(condition, body) => {
-                let mut calls = Vec::new();
-                let condition = self.last_expr(condition, params, &mut calls);
-                let mut body = self.statements(body, params);
-                if !ends_script(body.last()) {
-                    // The calls in the condition have to run again before each check.
-                    body.extend(calls.iter().cloned());
-                }
-                out.append(&mut calls);
-                out.push(Block::RepeatUntil(not(condition), body));
+            Stmt::While(condition, body) => self.repeat(condition, body, None, params, out),
+            Stmt::For { start, condition, step, body } => {
+                self.statement(start, params, out);
+                self.next_temporary = 0;
+                self.repeat(condition, body, Some(step), params, out);
             }
         }
+    }
+
+    /// A loop that runs `body` and then `step` while `condition` holds.
+    fn repeat(
+        &mut self,
+        condition: &Expr,
+        body: &[Stmt],
+        step: Option<&Stmt>,
+        params: &Params,
+        out: &mut Vec<Block>,
+    ) {
+        let mut calls = Vec::new();
+        let condition = self.last_expr(condition, params, &mut calls);
+        let mut body = self.statements(body, params);
+        if let Some(step) = step.filter(|_| !ends_script(body.last())) {
+            self.next_temporary = 0;
+            self.statement(step, params, &mut body);
+        }
+        if !ends_script(body.last()) {
+            // The calls in the condition have to run again before each check.
+            body.extend(calls.iter().cloned());
+        }
+        out.append(&mut calls);
+        out.push(Block::RepeatUntil(not(condition), body));
     }
 
     /// Replaces the items of a list. They are worked out one after the other.

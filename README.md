@@ -88,11 +88,14 @@ which says when to run it:
   a number into text.
 - `if (...) { }` and `while (...) { }` need a `bool`, such as a comparison. After an `if` you can add
   `else if (...) { }` and `else { }`.
+- `for (let i = 0; i < 10; i = i + 1) { }` runs its block ten times, with `i` going from 0 to 9. The first part runs once
+  at the start. The second is checked before each round, and the loop ends when it is `false`. The third runs after each
+  round. A variable created in the first part only exists in the loop.
 - `&&` and `||` stop early: in `a > 0 && check(a)`, `check` only runs if `a > 0`.
 - `fn name(num a, str b) -> num { }` creates a function. Leave out `-> num` if it returns nothing. Functions have to
   come before the code that uses them, can call themselves, and can share a name if their parameter types differ.
 - A variable only exists inside the `{ }` that creates it, so two loops can both have an `i`. To use a variable after an
-  `if` or `while`, create it before. A name cannot be used again while its variable still exists, except that a function
+  `if` or a loop, create it before. A name cannot be used again while its variable still exists, except that a function
   can have its own variable with the name of one outside it.
 - To share a variable between `on` blocks, create it above them, outside every `{ }`. It has to start from a written-out
   value such as `0`, `"hi"` or `true`, and goes back to it each time the green flag is clicked, before any `on started`
@@ -127,10 +130,8 @@ on started {
     add(scores, 50);
     scores[0] = 35;
 
-    let i = 0;
-    while (i < length(scores)) {
+    for (let i = 0; i < length(scores); i = i + 1) {
         say_for(scores[i], 1);
-        i = i + 1;
     }
 }
 ```
