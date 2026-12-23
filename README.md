@@ -24,7 +24,7 @@ on started {
 }
 
 on clicked {
-    score = score + 1;
+    score++;
     if (score == 10) { send("game over"); }
 }
 
@@ -88,7 +88,9 @@ which says when to run it:
   a number into text.
 - `if (...) { }` and `while (...) { }` need a `bool`, such as a comparison. After an `if` you can add
   `else if (...) { }` and `else { }`.
-- `for (let i = 0; i < 10; i = i + 1) { }` runs its block ten times, with `i` going from 0 to 9. The first part runs once
+- `score += 5` adds 5 to a variable that holds a number, and `score++` adds 1. `-=`, `*=`, `/=`, `%=` and `--` work the
+  same way, also on a list item, as in `scores[0] += 5`. They are statements, so `let a = score++;` is an error.
+- `for (let i = 0; i < 10; i++) { }` runs its block ten times, with `i` going from 0 to 9. The first part runs once
   at the start. The second is checked before each round, and the loop ends when it is `false`. The third runs after each
   round. A variable created in the first part only exists in the loop.
 - `&&` and `||` stop early: in `a > 0 && check(a)`, `check` only runs if `a > 0`.
@@ -130,7 +132,7 @@ on started {
     add(scores, 50);
     scores[0] = 35;
 
-    for (let i = 0; i < length(scores); i = i + 1) {
+    for (let i = 0; i < length(scores); i++) {
         say_for(scores[i], 1);
     }
 }

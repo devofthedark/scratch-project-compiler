@@ -74,14 +74,17 @@ pub enum StmtKind {
         is_list: bool,
         value: Expr,
     },
+    /// With an operator, `name += value;` or `name++;`, where the value is 1.
     Assign {
         name: Name,
+        op: Option<BinaryOp>,
         value: Expr,
     },
-    /// `list[index] = value;`
+    /// The same for `list[index]`.
     AssignItem {
         list: Name,
         index: Expr,
+        op: Option<BinaryOp>,
         value: Expr,
     },
     Call(Call),

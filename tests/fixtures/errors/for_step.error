@@ -1,0 +1,1 @@
+1:39: expected `=` or `(`, found `+`; a `for` loop looks like `for (let i = 0; i < 10; i++) { }`

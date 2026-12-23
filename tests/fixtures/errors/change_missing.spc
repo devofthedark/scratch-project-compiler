@@ -1,0 +1,1 @@
+on started { a++; }

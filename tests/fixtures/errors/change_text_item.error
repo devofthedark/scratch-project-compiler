@@ -1,0 +1,1 @@
+1:29: only a num can be changed like this, but `a[...]` is a str; to add text, write `a[...] = join(a[...], ...)`

@@ -25,10 +25,10 @@ pub const KEYWORDS: [&str; 14] = [
     "stdcall",
 ];
 
-/// Longer spellings come first, so that `<=` is not read as `<` and `=`.
-pub const SYMBOLS: [&str; 24] = [
-    "==", "!=", ">=", "<=", "->", "&&", "||", "+", "-", "*", "/", "%", "=", ">", "<", "!", "(", ")", "{",
-    "}", "[", "]", ";", ",",
+/// Longer spellings come first, so that `<=` is not read as `<` and `=`. `--` is not here, because `5--3` is 5 minus -3.
+pub const SYMBOLS: [&str; 29] = [
+    "+=", "-=", "*=", "/=", "%=", "==", "!=", ">=", "<=", "->", "&&", "||", "+", "-", "*", "/", "%", "=",
+    ">", "<", "!", "(", ")", "{", "}", "[", "]", ";", ",",
 ];
 
 impl fmt::Display for TokenKind {

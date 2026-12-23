@@ -220,12 +220,16 @@ pub struct Call {
 #[derive(Debug)]
 pub enum Stmt {
     Set(VarId, Expr),
+    /// Adds to a variable.
+    Change(VarId, Expr),
     /// Replaces everything in a list.
     Fill(VarId, Vec<Expr>),
     Add(VarId, Expr),
     /// List, index, value.
     Insert(VarId, Expr, Expr),
     Replace(VarId, Expr, Expr),
+    /// `list[index] += value`, or with another operator. The index is only worked out once.
+    Update(VarId, Expr, BinaryOp, Expr),
     Remove(VarId, Expr),
     Call(Call),
     Hook(Hook),
@@ -670,7 +674,7 @@ impl Checker<'_> {
                 };
                 Stmt::Set(self.declare(&name.text, ty, false, scope), value)
             }
-            StmtKind::Assign { name, value } => {
+            StmtKind::Assign { name, op, value } => {
                 if self.find_param(&name.text).is_some() {
                     return fail(name.span, format!("cannot assign to parameter `{}`", name.text));
                 }
@@ -684,11 +688,32 @@ impl Checker<'_> {
                     );
                     return fail(name.span, message);
                 }
-                Stmt::Set(variable, self.expect(value, self.variables[variable.0].ty)?)
+                let ty = self.variables[variable.0].ty;
+                let Some(op) = op else {
+                    return Ok(Stmt::Set(variable, self.expect(value, ty)?));
+                };
+                check_changes_number(*op, ty, name.span, &name.text)?;
+                match (op, self.expect(value, Type::Num)?) {
+                    (BinaryOp::Add, value) => Stmt::Change(variable, value),
+                    (BinaryOp::Subtract, Expr::Number(number)) => {
+                        Stmt::Change(variable, Expr::Number(0.0 - number))
+                    }
+                    (op, value) => {
+                        let current = Box::new(Expr::Variable(variable));
+                        Stmt::Set(variable, Expr::Binary(*op, current, Box::new(value)))
+                    }
+                }
             }
-            StmtKind::AssignItem { list, index, value } => {
+            StmtKind::AssignItem { list, index, op, value } => {
                 let (id, ty) = self.list_variable(list)?;
-                Stmt::Replace(id, self.list_index(list, index)?, self.expect(value, ty)?)
+                if let Some(op) = op {
+                    check_changes_number(*op, ty, list.span, &format!("{}[...]", list.text))?;
+                }
+                let (index, value) = (self.list_index(list, index)?, self.expect(value, ty)?);
+                match op {
+                    Some(op) => Stmt::Update(id, index, *op, value),
+                    None => Stmt::Replace(id, index, value),
+                }
             }
             StmtKind::Call(call) if self.is_list_call(call) => self.list_command(call)?,
             StmtKind::Call(call) if self.built_in(call)?.is_some() => {
@@ -1316,6 +1341,18 @@ impl HookArgs<'_> {
             None => fail(self.call, format!("this call ends before {what}")),
         }
     }
+}
+
+/// Fails if a variable or item that is changed with `+=` or the like does not hold a number.
+fn check_changes_number(op: BinaryOp, ty: Type, span: Span, name: &str) -> Result<()> {
+    if ty == Type::Num {
+        return Ok(());
+    }
+    let hint = match (op, ty) {
+        (BinaryOp::Add, Type::Str) => format!("; to add text, write `{name} = join({name}, ...)`"),
+        _ => String::new(),
+    };
+    fail(span, format!("only a num can be changed like this, but `{name}` is a {ty}{hint}"))
 }
 
 /// Remembers a written-out name, to be checked once the rest of the project is known.

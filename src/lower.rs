@@ -92,6 +92,8 @@ pub struct Procedure {
 #[derive(Debug, Clone)]
 pub enum Block {
     Set(VarRef, Value),
+    /// Adds to a variable.
+    Change(VarRef, Value),
     Call {
         proccode: String,
         args: Vec<Value>,
@@ -566,6 +568,10 @@ impl Lowerer<'_> {
                 let value = self.last_expr(value, params, out);
                 out.push(Block::Set(self.variable(*variable), value));
             }
+            Stmt::Change(variable, value) => {
+                let value = self.last_expr(value, params, out);
+                out.push(Block::Change(self.variable(*variable), value));
+            }
             Stmt::Fill(list, items) => {
                 let list = self.variable(*list);
                 self.fill(&list, items, params, out);
@@ -582,6 +588,18 @@ impl Lowerer<'_> {
                     Stmt::Insert(..) => Block::Insert(list, position, value),
                     _ => Block::Replace(list, position, value),
                 });
+            }
+            Stmt::Update(list, index, op, value) => {
+                let index = self.expr(index, params, out);
+                let mut position = position(index);
+                if contains_hook(&position) {
+                    // A reporter such as `random` can differ each time it runs, but this is one item.
+                    position = self.reusable(position);
+                }
+                let value = self.last_expr(value, params, out);
+                let list = self.variable(*list);
+                let current = Value::Item(list.clone(), Box::new(position.clone()));
+                out.push(Block::Replace(list, position, binary(*op, current, value)));
             }
             Stmt::Remove(list, index) => {
                 let index = self.last_expr(index, params, out);
@@ -816,19 +834,23 @@ impl Lowerer<'_> {
                 literal_bool(false)
             }
             Expr::IsNum(operand) => {
-                let mut value = self.expr(operand, params, out);
-                // The value is used twice, so anything that takes blocks to work out is kept in a variable.
-                if !matches!(value, Value::Number(_) | Value::Text(_) | Value::Variable(_) | Value::Param(_))
-                {
-                    let temporary = self.temporary();
-                    self.delayed.push((temporary.clone(), value));
-                    value = Value::Variable(temporary);
-                }
+                let value = self.expr(operand, params, out);
+                let value = self.reusable(value);
                 // Adding 0 turns text that is not a number into 0, which is then not equal to the text.
                 let number = operator(Operator::Add, Value::Number(0.0), value.clone());
                 operator(Operator::Equal, number, value)
             }
         }
+    }
+
+    /// For a value that is used twice. Anything that takes blocks to work out is kept in a variable.
+    fn reusable(&mut self, value: Value) -> Value {
+        if matches!(value, Value::Number(_) | Value::Text(_) | Value::Variable(_) | Value::Param(_)) {
+            return value;
+        }
+        let temporary = self.temporary();
+        self.delayed.push((temporary.clone(), value));
+        Value::Variable(temporary)
     }
 
     /// `left && right` if `is_and`, else `left || right`, where `right` has calls that may have to be skipped.
@@ -1160,7 +1182,7 @@ fn keep_going_after_caps(blocks: Vec<Block>) -> Vec<Block> {
 fn collect_used(blocks: &[Block], used: &mut BTreeSet<VarRef>) {
     for block in blocks {
         match block {
-            Block::Set(variable, value) => {
+            Block::Set(variable, value) | Block::Change(variable, value) => {
                 used.insert(variable.clone());
                 collect_reads(value, used);
             }
@@ -1247,6 +1269,10 @@ impl Recursion<'_> {
         match block {
             Block::Set(variable, value) => {
                 live.remove(variable);
+                collect_reads(value, &mut live);
+            }
+            Block::Change(variable, value) => {
+                live.insert(variable.clone());
                 collect_reads(value, &mut live);
             }
             Block::Call { args, .. } => args.iter().for_each(|arg| collect_reads(arg, &mut live)),

@@ -166,7 +166,7 @@ impl Parser {
                 self.advance();
                 let (start, condition, step) = self.for_parts().map_err(|mut error| {
                     if error.message.starts_with("expected ") {
-                        error.message += "; a `for` loop looks like `for (let i = 0; i < 10; i = i + 1) { }`";
+                        error.message += "; a `for` loop looks like `for (let i = 0; i < 10; i++) { }`";
                     }
                     error
                 })?;
@@ -210,7 +210,7 @@ impl Parser {
     fn for_parts(&mut self) -> Result<(Stmt, Expr, Stmt)> {
         self.expect("(")?;
         let start = self.for_part()?;
-        if !matches!(start.kind, StmtKind::Declare { .. } | StmtKind::Assign { .. }) {
+        if !matches!(start.kind, StmtKind::Declare { .. } | StmtKind::Assign { op: None, .. }) {
             return fail(start.span, "the first part of a `for` loop sets a variable, as in `let i = 0`");
         }
         self.expect(";")?;
@@ -218,7 +218,7 @@ impl Parser {
         self.expect(";")?;
         let step = self.for_part()?;
         if matches!(step.kind, StmtKind::Declare { .. } | StmtKind::Return(_)) {
-            return fail(step.span, "the last part of a `for` loop changes a variable, as in `i = i + 1`");
+            return fail(step.span, "the last part of a `for` loop changes a variable, as in `i++`");
         }
         self.expect(")")?;
         Ok((start, condition, step))
@@ -246,19 +246,58 @@ impl Parser {
             let value = if self.at(";") { None } else { Some(self.expression()?) };
             return Ok(StmtKind::Return(value));
         }
+        if let Some(sign) = self.double_sign(self.pos) {
+            return fail(
+                self.peek().span,
+                format!("write the `{sign}{sign}` after the name, as in `i{sign}{sign}`"),
+            );
+        }
         let name = self.expect_name("a statement")?;
         if self.at("(") {
             return Ok(StmtKind::Call(self.call(name)?));
         }
         if self.at("[") {
             let index = self.index()?;
-            self.expect("=")?;
-            return Ok(StmtKind::AssignItem { list: name, index, value: self.expression()? });
+            let (op, value) = self.assigned("`=`")?;
+            return Ok(StmtKind::AssignItem { list: name, index, op, value });
         }
-        if self.accept("=").is_none() {
-            return Err(self.expected("`=` or `(`"));
+        let (op, value) = self.assigned("`=` or `(`")?;
+        Ok(StmtKind::Assign { name, op, value })
+    }
+
+    /// What follows the variable in `x = 1`, `x += 1` or `x++`.
+    fn assigned(&mut self, expected: &str) -> Result<(Option<BinaryOp>, Expr)> {
+        if self.accept("=").is_some() {
+            return Ok((None, self.expression()?));
         }
-        Ok(StmtKind::Assign { name, value: self.expression()? })
+        if let Some(sign) = self.double_sign(self.pos) {
+            let span = self.advance().span.to(self.advance().span);
+            let (op, _) = BinaryOp::from_symbol(sign).expect("both signs are operators");
+            return Ok((Some(op), Expr { kind: ExprKind::Number(1.0), span, depth: 0 }));
+        }
+        let TokenKind::Symbol(symbol) = self.peek().kind else { return Err(self.expected(expected)) };
+        let Some((op, _)) = symbol.strip_suffix('=').and_then(BinaryOp::from_symbol) else {
+            return Err(self.expected(expected));
+        };
+        self.advance();
+        let value = self.expression()?;
+        // The operator adds a level.
+        check_depth(value.depth, value.span)?;
+        Ok((Some(op), value))
+    }
+
+    /// The sign, if there is `++` or `--` at this token. Only the start of a statement can have one, so this is not a
+    /// symbol of its own.
+    fn double_sign(&self, pos: usize) -> Option<&'static str> {
+        let (first, second) = (self.tokens.get(pos)?, self.tokens.get(pos + 1)?);
+        match (&first.kind, &second.kind) {
+            (TokenKind::Symbol(sign @ ("+" | "-")), TokenKind::Symbol(other))
+                if sign == other && first.span.end == second.span.start =>
+            {
+                Some(sign)
+            }
+            _ => None,
+        }
     }
 
     fn end_of_statement(&mut self) -> Result<()> {
@@ -393,7 +432,17 @@ impl Parser {
                 self.expect(")")?;
                 return Ok(inner);
             }
-            _ => return Err(self.expected("a value")),
+            _ => {
+                // For `x = i++;`, the first sign is read as an operator, and so is a second minus.
+                let before = [1, 2].into_iter().filter_map(|back| self.pos.checked_sub(back));
+                if let Some(sign) = before.into_iter().find_map(|pos| self.double_sign(pos)) {
+                    let message = format!(
+                        "`{sign}{sign}` has no value; it has to be a statement of its own, as in `i{sign}{sign};`"
+                    );
+                    return fail(start, message);
+                }
+                return Err(self.expected("a value"));
+            }
         };
         node(kind, start.to(self.previous_span()), depth)
     }
@@ -403,10 +452,13 @@ impl Parser {
     }
 }
 
+/// Whether another operator fits around an expression.
+fn check_depth(depth: usize, span: Span) -> Result<()> {
+    if depth == MAX_EXPR_DEPTH { fail(span, "this expression is too long") } else { Ok(()) }
+}
+
 fn node(kind: ExprKind, span: Span, deepest_child: usize) -> Result<Expr> {
-    if deepest_child == MAX_EXPR_DEPTH {
-        return fail(span, "this expression is too long");
-    }
+    check_depth(deepest_child, span)?;
     Ok(Expr { kind, span, depth: deepest_child + 1 })
 }
 
@@ -483,6 +535,18 @@ mod tests {
         assert!(error("for (let i = 0, i < 3, i = i + 1) { }").contains("a `for` loop looks like"));
         assert!(error("for (next(); i < 3; i = i + 1) { }").contains("the first part"));
         assert!(error("for (let i = 0; i < 3; let j = 1) { }").contains("the last part"));
+        assert!(parse("for (let i = 0; i < 3; i++) { a[i]--; a[0] *= 2; b %= 1 + 2; }").is_ok());
+        assert!(error("for (i += 1; i < 3; i++) { }").contains("the first part"));
+        assert_eq!(expr("5--3"), "(Subtract 5 -3)");
+        assert_eq!(expr("a--b"), "(Subtract a (neg b))");
+        assert!(error("++i;").starts_with("write the `++` after the name"));
+        assert!(error("x = i++;").starts_with("`++` has no value"));
+        assert!(error("x = a[f(i--)];").starts_with("`--` has no value"));
+        assert!(error("x = 1 + + 2;").starts_with("expected a value, found `+`"));
+        assert!(error("i + + ;").starts_with("expected `=` or `(`, found `+`"));
+        assert!(error("i++ + 1;").starts_with("expected `;`, found `+`"));
+        assert!(error("i =+ 1;").starts_with("expected a value, found `+`"));
+        assert!(error(&format!("x += 1{};", " + 1".repeat(MAX_EXPR_DEPTH))).contains("too long"));
         assert!(error("for (let i = 0; i < 3; i = i + 1) x();").starts_with("expected `{`, found `x`"));
         assert!(parse("num[] a = []; a[1] = 2;").is_ok());
         assert!(error("x = [,];").starts_with("expected a value"));

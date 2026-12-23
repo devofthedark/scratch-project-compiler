@@ -226,6 +226,9 @@ impl Generator<'_> {
 
     fn block(&mut self, block: &Block, id: &str) -> Contents {
         match block {
+            Block::Change(variable, value) => Contents::new("data_changevariableby")
+                .input("VALUE", self.input(value, id, Type::Num))
+                .field("VARIABLE", reference(variable)),
             Block::Set(variable, value) => Contents::new("data_setvariableto")
                 .input("VALUE", self.input(value, id, Type::Num))
                 .field("VARIABLE", reference(variable)),
@@ -404,7 +407,7 @@ impl Generator<'_> {
 fn height(blocks: &[Block]) -> usize {
     let heights = blocks.iter().map(|block| {
         let (nesting, body) = match block {
-            Block::Set(_, value) => (size(value).0, 0),
+            Block::Set(_, value) | Block::Change(_, value) => (size(value).0, 0),
             Block::Call { args, .. } => (args.iter().map(|arg| size(arg).0).max().unwrap_or(0), 0),
             Block::Hook(hook) => (hook_size(hook).0, 0),
             Block::If(condition, body, otherwise) => (
