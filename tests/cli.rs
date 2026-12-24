@@ -496,6 +496,119 @@ fn unused_functions_are_reported() {
     assert_eq!(blocks.filter(|block| block["opcode"] == "procedures_definition").count(), 1);
 }
 
+/// The functions that `spc` suggests `[no_refresh]` for, if these are the scripts of the stage and a sprite.
+fn hints(stage: &str, sprite: &str) -> Vec<String> {
+    let dir = project();
+    let path = dir.path();
+    ok(path, &["sprite", "new", "cat"]);
+    fs::write(path.join("script.spc"), stage).unwrap();
+    fs::write(path.join("cat/script.spc"), sprite).unwrap();
+    let out = spc(path, &[]);
+    let output = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{output}");
+    let hints = output.lines().filter(|line| line.starts_with("hint: "));
+    hints.map(|line| line.split('`').nth(1).unwrap().to_owned()).collect()
+}
+
+const MOVING: &str = "on started { while (true) { move_steps(1); } }\n";
+const SUM: &str = "fn sum(num n) -> num { let t = 0; for (let i = 0; i < n; i++) { t += i; } return t; }\n";
+
+#[test]
+fn slow_calculations_get_a_hint() {
+    let dir = project();
+    let path = dir.path();
+    ok(path, &["sprite", "new", "cat"]);
+    fs::write(path.join("script.spc"), format!("{SUM}on started {{ let a = sum(9); }}\n")).unwrap();
+    fs::write(path.join("cat/script.spc"), MOVING).unwrap();
+    let out = spc(path, &[]);
+    let output = String::from_utf8_lossy(&out.stderr);
+    let hint = "hint: script.spc:1:4: `sum` only calculates, but waits for the screen in every round while something \
+                moves; write `[no_refresh]` before its `{` to make it faster\n";
+    assert!(output.starts_with(hint), "{output}");
+
+    let sum = |functions: &str, body: &str| {
+        hints("", &format!("{SUM}{functions}on started {{ {body} }}\n{MOVING}"))
+    };
+    // Only the outermost calculation needs it.
+    let twice = "fn twice(num n) -> num { return sum(n) + sum(n); }\n";
+    assert_eq!(sum(twice, "let a = twice(9);"), ["twice"]);
+    assert_eq!(sum(twice, "let a = twice(9) + sum(1);"), ["sum", "twice"]);
+    let show = "fn show(num n) { say(sum(n)); }\n";
+    assert_eq!(sum(show, "show(9);"), ["sum"]);
+    let fib = "fn fib(num n) -> num { if (n < 2) { return n; } return fib(n - 1) + fib(n - 2); }\n";
+    assert_eq!(sum(fib, "let a = fib(9);"), ["fib"]);
+    let halve = "fn halve(num n) -> num { let left = n; while (left > 1) { left = floor(left / 2); } return left; }\n";
+    assert_eq!(sum(halve, "let a = halve(9);"), ["halve"]);
+}
+
+#[test]
+fn hints_need_something_that_keeps_moving() {
+    let use_sum = format!("{SUM}on started {{ let a = sum(9); }}\n");
+    let with = |other: &str| hints("", &format!("{use_sum}{other}"));
+    assert_eq!(with(""), [""; 0]);
+    assert_eq!(with("on started { while (true) { move_steps(1); sleep(0.1); } }"), [""; 0]);
+    assert_eq!(with("on started { move_steps(1); }"), [""; 0]);
+    assert_eq!(with("on started { let c = 0; while (true) { c++; } }"), [""; 0]);
+    let at_once = "fn jump() [no_refresh] { for (let i = 0; i < 9; i++) { move_steps(1); } }\n";
+    assert_eq!(with(&format!("{at_once}on clicked {{ jump(); }}")), [""; 0]);
+    assert_eq!(with(&format!("{at_once}on clicked {{ while (true) {{ jump(); }} }}")), ["sum"]);
+    assert_eq!(
+        with("on clicked { while (true) { for (let i = 0; i < 9; i++) { move_steps(1); } sleep(1); } }"),
+        ["sum"]
+    );
+    assert_eq!(with("on clicked { while (true) { glide_to(0, 0, 1); glide_to(9, 9, 1); } }"), ["sum"]);
+    // One script does not slow itself down, but the one of another clone does.
+    let same = "while (true) { move_steps(1); let a = sum(9); }";
+    assert_eq!(hints("", &format!("{SUM}on started {{ {same} }}")), [""; 0]);
+    assert_eq!(hints("", &format!("{SUM}on cloned {{ {same} }}")), ["sum"]);
+}
+
+#[test]
+fn functions_that_show_their_progress_get_no_hint() {
+    let count = "fn count() { for (let i = 0; i < 99; i++) { done = i; } }\non started { count(); }\n";
+    let with = |other: &str| hints("", &format!("let done = 0;\n{count}{MOVING}{other}"));
+    assert_eq!(with(""), ["count"]);
+    assert_eq!(with("on clicked { say(done); }"), [""; 0]);
+    assert_eq!(with("fn show() { say(done); }\non clicked { show(); }"), [""; 0]);
+    // Also if the script that shows it uses the function too.
+    assert_eq!(with("on clicked { count(); say(done); }"), [""; 0]);
+    // Every sprite can see the variables of the stage.
+    assert_eq!(hints("let done = 0;", &format!("{count}{MOVING}")), [""; 0]);
+    assert_eq!(hints(&format!("let done = 0;\n{count}"), MOVING), [""; 0]);
+    // It does not matter if a variable changes once at the end, or if another script could see a list that is half done.
+    let once = count.replace("done = i; }", "} done = 1;").replace("{ }", "{ let k = i; }");
+    assert_eq!(hints("let done = 0;", &format!("{once}{MOVING}")), ["count"]);
+    let list = count.replace("done = i;", "add(items, i);");
+    assert_eq!(hints("num[] items = [];", &format!("{list}{MOVING}")), ["count"]);
+}
+
+#[test]
+fn functions_that_could_wait_get_no_hint() {
+    let with = |function: &str, call: &str| {
+        hints("", &format!("let ready = false;\n{function}\non started {{ {call} }}\n{MOVING}"))
+    };
+    for body in [
+        "while (!ready) { }",
+        "let rounds = 0; while (!ready) { rounds++; }",
+        "while (!mouse_down()) { }",
+        "for (let i = 0; i < 30; i++) { }",
+        "for (let i = 0; i < 9; i++) { say(i); }",
+        "for (let i = 0; i < 9; i++) { sleep(0.1); }",
+        "let x = 0; while (x < 9) { x = mouse_x(); }",
+        "while (true) { ready = true; if (ready) { return; } }",
+        "if (!ready) { f(); }",
+        "wait_until(ready);",
+        "let once = 1;",
+    ] {
+        assert_eq!(with(&format!("fn f() {{ {body} }}"), "f();"), [""; 0], "{body}");
+    }
+    let at_once = SUM.replace("-> num {", "-> num [no_refresh] {");
+    assert_eq!(with(&at_once, "let a = sum(9);"), [""; 0]);
+    let outer = format!("{SUM}fn outer() [no_refresh] {{ let a = sum(9); }}");
+    assert_eq!(with(&outer, "outer();"), [""; 0]);
+    assert_eq!(with(SUM, "let a = pow(2, 9);"), [""; 0]);
+}
+
 #[test]
 fn misspelled_messages_are_reported() {
     let dir = project();

@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::blocks;
 use crate::diagnostics::{Diagnostic, Result, Span};
+use crate::hints::{self, Timing};
 use crate::optimize;
 use crate::sema::{
     self, Call, Event, Expr, FunctionBody, FunctionId, Hook, Initial, NameUse, Scope, Script, Search, Shared,
@@ -63,6 +64,7 @@ pub struct Program {
     pub names: Vec<NameUse>,
     /// The functions of the script that are left out because nothing needs them, and where they are.
     pub unused: Vec<(String, Span)>,
+    pub timing: Timing,
 }
 
 /// A value that is written out in the script.
@@ -326,6 +328,7 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
     Ok(Program {
         is_stage: target == ".",
         unused: unused.map(|function| (function.name.clone(), function.span)).collect(),
+        timing: hints::timing(script, target == "."),
         variables,
         initial,
         lists,

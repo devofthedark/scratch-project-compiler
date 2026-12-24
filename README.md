@@ -173,6 +173,8 @@ on started { say(sum_up_to(1000)); }
 
 - This is the "Run without screen refresh" setting of a custom block. The functions that it calls also run that way while
   it calls them.
+- `spc` gives a hint if a function only calculates, but has to wait because another script keeps moving something. It
+  leaves out functions that could be waiting for something or showing their progress, so it does not find all of them.
 - Nothing else in the project can run at the same time, so keep these functions short. After half a second, Scratch lets
   the other scripts run and updates the screen once, and then goes on.
 - For the same reason, do not use one for a loop that waits for something, such as `while (!mouse_down()) { }`, or for

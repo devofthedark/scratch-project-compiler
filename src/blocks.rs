@@ -197,6 +197,13 @@ pub fn needs_refresh(opcode: &str) -> bool {
     CHECKS_AGAIN.contains(&opcode)
 }
 
+/// Whether this block changes something that is visible, so that Scratch updates the screen.
+pub fn redraws(opcode: &str) -> bool {
+    matches!(opcode, "pen_clear" | "pen_stamp")
+        || (opcode.starts_with("motion_") || opcode.starts_with("looks_"))
+            && find(opcode).is_some_and(|block| !block.returns_value)
+}
+
 /// The extension that a block belongs to.
 pub fn extension(opcode: &str) -> Option<&str> {
     let (extension, _) = opcode.split_once('_')?;

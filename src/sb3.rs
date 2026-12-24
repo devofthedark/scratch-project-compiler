@@ -95,6 +95,7 @@ pub fn build(dir: &Path) -> Result<(), String> {
     write_atomic(&dir.join(OUTPUT_FILE), &archive)?;
     warn_about_functions(&scripts);
     warn_about_messages(&scripts);
+    suggest_no_refresh(&scripts);
     for (index, script) in scripts.iter().enumerate() {
         warn_about_names(script, &targets, index);
     }
@@ -123,6 +124,31 @@ fn warn_about_functions(scripts: &[Compiled]) {
         for (name, span) in &program.unused {
             let message = format!("no `on` block uses `{name}`, so it is left out of the project");
             eprintln!("warning: {}", Diagnostic { span: *span, message }.render(shown_path, source));
+        }
+    }
+}
+
+/// Calculations wait for the screen, but only while another script moves something.
+fn suggest_no_refresh(scripts: &[Compiled]) {
+    let timings = || scripts.iter().map(|script| &script.program.timing).enumerate();
+    for (own, Compiled { program, shown_path, source }) in scripts.iter().enumerate() {
+        for calculation in &program.timing.calculations {
+            let is_slowed = |event: &usize| {
+                timings().any(|(target, timing)| {
+                    let is_other = |other: &usize| target != own || timing.has_clones || other != event;
+                    timing.animations.iter().any(is_other)
+                })
+            };
+            if !calculation.events.iter().any(is_slowed) {
+                continue;
+            }
+            let message = format!(
+                "`{}` only calculates, but waits for the screen in every round while something moves; write \
+                 `[no_refresh]` before its `{{` to make it faster",
+                calculation.name
+            );
+            let hint = Diagnostic { span: calculation.span, message };
+            eprintln!("hint: {}", hint.render(shown_path, source));
         }
     }
 }
