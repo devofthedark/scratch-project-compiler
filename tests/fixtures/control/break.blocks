@@ -1,7 +1,6 @@
 define "next" ()
   data_changevariableby VALUE=1 VARIABLE=n
   data_setvariableto VALUE=$n VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
 event_whenflagclicked
   data_setvariableto VALUE=0 VARIABLE=n
   data_setvariableto VALUE="" VARIABLE=__scratch_compiler_loop_0_.

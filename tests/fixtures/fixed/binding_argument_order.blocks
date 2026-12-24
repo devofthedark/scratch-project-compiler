@@ -1,14 +1,11 @@
 define "bump %s" (n)
   data_setvariableto VALUE=10 VARIABLE=g
   data_setvariableto VALUE=@n VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
 define "bump" ()
   data_setvariableto VALUE=10 VARIABLE=g
   data_setvariableto VALUE=0 VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
 define "keep %s" (n)
   data_setvariableto VALUE=@n VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
 event_whenflagclicked
   data_setvariableto VALUE=1 VARIABLE=g
   procedures_call "bump"
@@ -17,25 +14,21 @@ event_whenflagclicked
   data_setvariableto VALUE=(operator_add NUM1=(operator_add NUM1=$__scratch_compiler_tmp_var_0_. NUM2=$__scratch_compiler_tmp_var_0_.) NUM2=$__scratch_compiler_tmp_var_1_.) VARIABLE=a
   data_setvariableto VALUE=1 VARIABLE=g
   procedures_call "bump"
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
-  data_setvariableto VALUE=(operator_add NUM1=(operator_add NUM1=$g NUM2=$g) NUM2=$__scratch_compiler_tmp_var_0_.) VARIABLE=b
+  data_setvariableto VALUE=(operator_add NUM1=(operator_add NUM1=$g NUM2=$g) NUM2=$__scratch_compiler_function_return_value_.) VARIABLE=b
   data_setvariableto VALUE=1 VARIABLE=g
   data_setvariableto VALUE=$g VARIABLE=__scratch_compiler_tmp_var_0_.
   procedures_call "bump %s" arg_0=$__scratch_compiler_tmp_var_0_.
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_1_.
-  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_tmp_var_1_. NUM2=$__scratch_compiler_tmp_var_0_.) VARIABLE=c
+  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_function_return_value_. NUM2=$__scratch_compiler_tmp_var_0_.) VARIABLE=c
   data_setvariableto VALUE=1 VARIABLE=g
   data_setvariableto VALUE=(operator_add NUM1=$g NUM2=0) VARIABLE=__scratch_compiler_tmp_var_0_.
   procedures_call "bump %s" arg_0=$__scratch_compiler_tmp_var_0_.
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_1_.
-  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_tmp_var_1_. NUM2=$__scratch_compiler_tmp_var_0_.) VARIABLE=d
+  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_function_return_value_. NUM2=$__scratch_compiler_tmp_var_0_.) VARIABLE=d
   data_setvariableto VALUE=1 VARIABLE=g
   procedures_call "bump"
   data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
   data_setvariableto VALUE=(operator_add NUM1=$g NUM2=0) VARIABLE=__scratch_compiler_tmp_var_1_.
   procedures_call "keep %s" arg_0=(operator_add NUM1=$__scratch_compiler_tmp_var_1_. NUM2=$__scratch_compiler_tmp_var_1_.)
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_2_.
-  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_tmp_var_0_. NUM2=$__scratch_compiler_tmp_var_2_.) VARIABLE=e
+  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_tmp_var_0_. NUM2=$__scratch_compiler_function_return_value_.) VARIABLE=e
   data_setvariableto VALUE=0 VARIABLE=rounds
   procedures_call "bump"
   data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_1_.

@@ -1,6 +1,5 @@
 define "abs %s" (n)
   data_setvariableto VALUE=@n VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
 define "pow %s %s" (base, power) at once
   control_if CONDITION=(operator_or OPERAND1=(operator_not OPERAND=(operator_equals OPERAND1=(operator_mathop NUM=@power OPERATOR="floor") OPERAND2=@power)) OPERAND2=(operator_gt OPERAND1=(operator_mathop NUM=@power OPERATOR="abs") OPERAND2=9007199254740991))
     control_if CONDITION=(operator_lt OPERAND1=@base OPERAND2=0)
@@ -20,11 +19,8 @@ define "pow %s %s" (base, power) at once
     data_setvariableto VALUE=(operator_divide NUM1=1 NUM2=$pow.result) VARIABLE=__scratch_compiler_function_return_value_.
     control_stop STOP_OPTION="this script"
   data_setvariableto VALUE=$pow.result VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
 event_whenflagclicked
   procedures_call "pow %s %s" arg_0=2 arg_1=3
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
-  data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_. VARIABLE=result
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=result
   procedures_call "abs %s" arg_0=$result
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
-  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_tmp_var_0_. NUM2=(operator_mathop NUM=1.5 OPERATOR="floor")) VARIABLE=a
+  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_function_return_value_. NUM2=(operator_mathop NUM=1.5 OPERATOR="floor")) VARIABLE=a

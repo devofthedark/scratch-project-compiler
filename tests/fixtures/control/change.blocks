@@ -1,7 +1,6 @@
 define "next" ()
   data_changevariableby VALUE=1 VARIABLE=score
   data_setvariableto VALUE=$score VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
 event_whenflagclicked
   data_setvariableto VALUE=0 VARIABLE=score
   data_deletealloflist LIST=list
@@ -18,8 +17,7 @@ event_whenflagclicked
   data_setvariableto VALUE=(operator_divide NUM1=$i NUM2=2) VARIABLE=i
   data_setvariableto VALUE=(operator_mod NUM1=$i NUM2=5) VARIABLE=i
   procedures_call "next"
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
-  data_changevariableby VALUE=$__scratch_compiler_tmp_var_0_. VARIABLE=score
+  data_changevariableby VALUE=$__scratch_compiler_function_return_value_. VARIABLE=score
   data_replaceitemoflist INDEX=1 ITEM=(operator_add NUM1=(data_itemoflist INDEX=1 LIST=list) NUM2=1) LIST=list
   data_replaceitemoflist INDEX=(operator_add NUM1=$i NUM2=1) ITEM=(operator_subtract NUM1=(data_itemoflist INDEX=(operator_add NUM1=$i NUM2=1) LIST=list) NUM2=1) LIST=list
   data_replaceitemoflist INDEX=$i ITEM=(operator_add NUM1=(data_itemoflist INDEX=$i LIST=list) NUM2=5) LIST=list
@@ -28,8 +26,7 @@ event_whenflagclicked
   procedures_call "next"
   data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
   procedures_call "next"
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_1_.
-  data_replaceitemoflist INDEX=(operator_add NUM1=$__scratch_compiler_tmp_var_0_. NUM2=1) ITEM=(operator_subtract NUM1=(data_itemoflist INDEX=(operator_add NUM1=$__scratch_compiler_tmp_var_0_. NUM2=1) LIST=list) NUM2=$__scratch_compiler_tmp_var_1_.) LIST=list
+  data_replaceitemoflist INDEX=(operator_add NUM1=$__scratch_compiler_tmp_var_0_. NUM2=1) ITEM=(operator_subtract NUM1=(data_itemoflist INDEX=(operator_add NUM1=$__scratch_compiler_tmp_var_0_. NUM2=1) LIST=list) NUM2=$__scratch_compiler_function_return_value_.) LIST=list
   data_setvariableto VALUE=(operator_subtract NUM1=5 NUM2=-3) VARIABLE=k
   control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$k OPERAND2=10))
     data_changevariableby VALUE=1 VARIABLE=k

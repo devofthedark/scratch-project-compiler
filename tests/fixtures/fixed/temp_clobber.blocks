@@ -1,16 +1,10 @@
 define "add %s %s" (a, b)
   data_setvariableto VALUE=(operator_add NUM1=@a NUM2=@b) VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
 define "h %s" (x)
   procedures_call "add %s %s" arg_0=@x arg_1=1
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_._h
-  procedures_call "add %s %s" arg_0=$__scratch_compiler_tmp_var_0_._h arg_1=2
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_1_._h
-  data_setvariableto VALUE=$__scratch_compiler_tmp_var_1_._h VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
+  procedures_call "add %s %s" arg_0=$__scratch_compiler_function_return_value_. arg_1=2
 event_whenflagclicked
   procedures_call "h %s" arg_0=1
   data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
   procedures_call "h %s" arg_0=10
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_1_.
-  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_tmp_var_0_. NUM2=$__scratch_compiler_tmp_var_1_.) VARIABLE=r
+  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_tmp_var_0_. NUM2=$__scratch_compiler_function_return_value_.) VARIABLE=r

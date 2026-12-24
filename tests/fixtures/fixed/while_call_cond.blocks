@@ -1,6 +1,5 @@
 define "add %s %s" (a, b)
   data_setvariableto VALUE=(operator_add NUM1=@a NUM2=@b) VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
 event_whenflagclicked
   data_setvariableto VALUE=0 VARIABLE=a
   procedures_call "add %s %s" arg_0=$a arg_1=1

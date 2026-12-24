@@ -1,12 +1,10 @@
 define "four" ()
   data_setvariableto VALUE=4 VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
 event_whenflagclicked
   data_setvariableto VALUE=4 VARIABLE=a
   data_setvariableto VALUE="4" VARIABLE=b
   data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=c
   data_setvariableto VALUE=(operator_not OPERAND=(operator_equals OPERAND1=1 OPERAND2=0)) VARIABLE=d
   procedures_call "four"
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
   data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=e
   data_setvariableto VALUE=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=(sensing_answer)) OPERAND2="x4") VARIABLE=f

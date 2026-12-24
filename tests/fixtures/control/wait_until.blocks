@@ -1,7 +1,6 @@
 define "next" ()
   data_changevariableby VALUE=1 VARIABLE=score
   data_setvariableto VALUE=$score VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
 define "wait_for %s" (wanted)
   control_wait_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$score OPERAND2=@wanted))
 event_whenflagclicked

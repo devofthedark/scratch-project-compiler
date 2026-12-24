@@ -1,8 +1,8 @@
 //! Rewrites a checked script into things Scratch has blocks for.
 //!
 //! Scratch custom blocks cannot be used as values, so every call to one is moved in front of the statement that
-//! needs it, and its result is kept in a temporary variable. A consequence is that calls run before the rest of
-//! their statement, left to right. Everything else is read after them.
+//! needs it, and its result is kept in a temporary variable, unless the next block can read it right away. A
+//! consequence is that calls run before the rest of their statement, left to right. Everything else is read after them.
 //!
 //! The exception is a call on the right of `&&` or `||`. The left side is worked out first, and the call goes inside
 //! an `if` block, so that it only runs if the left side does not decide the result.
@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostics::{Diagnostic, Result, Span};
+use crate::optimize;
 use crate::sema::{
     self, Call, Event, Expr, FunctionBody, FunctionId, Hook, Initial, NameUse, Scope, Script, Search, Shared,
     SlotKind, Stmt, Type, VarId,
@@ -240,6 +241,9 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
             lowerer.function = Some(FunctionId(index));
             lowerer.temporaries.clear();
             let mut body = lowerer.statements(statements, &Params::Own(function));
+            // Before looking for what to save around calls, so that nothing is saved for a copy that is gone.
+            optimize::read_results_directly(&mut body, &lowerer.return_value, &lowerer.temporaries);
+            optimize::drop_last_stop(&mut body);
             let proccode = lowerer.proccodes[&(index, event)].clone();
             if *calls_itself {
                 let owned = lowerer.owned_variables(FunctionId(index));
@@ -263,6 +267,7 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
     for (index, event) in script.events.iter().enumerate() {
         lowerer.event = index;
         let mut body = lowerer.statements(&event.body, &Params::Filled(Vec::new()));
+        optimize::read_results_directly(&mut body, &lowerer.return_value, &lowerer.temporaries);
         if let Some(stack) = stacks.get(&index) {
             // Stopping a script in the middle of a call leaves values behind.
             body.insert(0, Block::Clear(stack.clone()));
@@ -1178,7 +1183,7 @@ fn contains_hook(value: &Value) -> bool {
 }
 
 /// Adds every variable a value reads to `reads`.
-fn collect_reads(value: &Value, reads: &mut BTreeSet<VarRef>) {
+pub fn collect_reads(value: &Value, reads: &mut BTreeSet<VarRef>) {
     match value {
         Value::Number(_) | Value::Text(_) | Value::Param(_) => {}
         Value::Variable(variable) | Value::Length(variable) => {
@@ -1360,7 +1365,8 @@ struct Recursion<'a> {
     stack: &'a VarRef,
 }
 
-type Live = BTreeSet<VarRef>;
+/// Variables whose values are still needed.
+pub type Live = BTreeSet<VarRef>;
 
 impl Recursion<'_> {
     /// Adds the saving and restoring. `live` is what is still needed after `blocks`. Returns whether any was added.
@@ -1372,7 +1378,7 @@ impl Recursion<'_> {
                 Block::Call { proccode, .. } if proccode == self.proccode => {
                     let saved: Vec<VarRef> = live.intersection(&self.owned).cloned().collect();
                     changed |= !saved.is_empty();
-                    live = Self::before(&block, live);
+                    live = needed_before(&block, live);
                     for variable in &saved {
                         blocks.push(Block::RemoveLast(self.stack.clone()));
                         blocks.push(Block::Restore(self.stack.clone(), variable.clone()));
@@ -1387,60 +1393,60 @@ impl Recursion<'_> {
                     changed |= self.protect(otherwise, live.clone());
                 }
                 Block::RepeatUntil(..) => {
-                    let at_check = Self::before(&block, live.clone());
+                    let at_check = needed_before(&block, live.clone());
                     if let Block::RepeatUntil(_, body) = &mut block {
                         changed |= self.protect(body, at_check);
                     }
                 }
                 _ => {}
             }
-            live = Self::before(&block, live);
+            live = needed_before(&block, live);
             blocks.push(block);
         }
         blocks.reverse();
         changed
     }
+}
 
-    fn before_all(blocks: &[Block], live: Live) -> Live {
-        blocks.iter().rev().fold(live, |live, block| Self::before(block, live))
-    }
+fn needed_before_all(blocks: &[Block], live: Live) -> Live {
+    blocks.iter().rev().fold(live, |live, block| needed_before(block, live))
+}
 
-    /// What is needed before `block`, given what is needed after it.
-    fn before(block: &Block, mut live: Live) -> Live {
-        match block {
-            Block::Set(variable, value) => {
-                live.remove(variable);
-                collect_reads(value, &mut live);
-            }
-            Block::Change(variable, value) => {
-                live.insert(variable.clone());
-                collect_reads(value, &mut live);
-            }
-            Block::Call { args, .. } => args.iter().for_each(|arg| collect_reads(arg, &mut live)),
-            Block::Hook(hook) => collect_hook_reads(hook, &mut live),
-            Block::If(condition, body, otherwise) => {
-                let mut either = Self::before_all(body, live.clone());
-                live = Self::before_all(otherwise, live);
-                live.append(&mut either);
-                collect_reads(condition, &mut live);
-            }
-            Block::RepeatUntil(condition, body) => {
-                // Whatever the body reads before writing is needed from one round to the next.
-                live.append(&mut Self::before_all(body, Live::new()));
-                collect_reads(condition, &mut live);
-            }
-            Block::Stop => live.clear(),
-            Block::Jump(_) => unreachable!("loops replace their jumps"),
-            Block::Append(_, value) | Block::Remove(_, value) => collect_reads(value, &mut live),
-            Block::Insert(_, position, value) | Block::Replace(_, position, value) => {
-                collect_reads(position, &mut live);
-                collect_reads(value, &mut live);
-            }
-            Block::Restore(_, variable) => {
-                live.remove(variable);
-            }
-            Block::RemoveLast(_) | Block::Clear(_) => {}
+/// What is needed before `block`, given what is needed after it.
+pub fn needed_before(block: &Block, mut live: Live) -> Live {
+    match block {
+        Block::Set(variable, value) => {
+            live.remove(variable);
+            collect_reads(value, &mut live);
         }
-        live
+        Block::Change(variable, value) => {
+            live.insert(variable.clone());
+            collect_reads(value, &mut live);
+        }
+        Block::Call { args, .. } => args.iter().for_each(|arg| collect_reads(arg, &mut live)),
+        Block::Hook(hook) => collect_hook_reads(hook, &mut live),
+        Block::If(condition, body, otherwise) => {
+            let mut either = needed_before_all(body, live.clone());
+            live = needed_before_all(otherwise, live);
+            live.append(&mut either);
+            collect_reads(condition, &mut live);
+        }
+        Block::RepeatUntil(condition, body) => {
+            // Whatever the body reads before writing is needed from one round to the next.
+            live.append(&mut needed_before_all(body, Live::new()));
+            collect_reads(condition, &mut live);
+        }
+        Block::Stop => live.clear(),
+        Block::Jump(_) => unreachable!("loops replace their jumps"),
+        Block::Append(_, value) | Block::Remove(_, value) => collect_reads(value, &mut live),
+        Block::Insert(_, position, value) | Block::Replace(_, position, value) => {
+            collect_reads(position, &mut live);
+            collect_reads(value, &mut live);
+        }
+        Block::Restore(_, variable) => {
+            live.remove(variable);
+        }
+        Block::RemoveLast(_) | Block::Clear(_) => {}
     }
+    live
 }

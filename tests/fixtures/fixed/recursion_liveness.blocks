@@ -1,6 +1,5 @@
 define "id %s" (n)
   data_setvariableto VALUE=@n VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
 define "needed_after_if %s" (n)
   data_setvariableto VALUE=@n VARIABLE=needed_after_if.t
   control_if CONDITION=(operator_gt OPERAND1=@n OPERAND2=0)
@@ -9,7 +8,6 @@ define "needed_after_if %s" (n)
     data_setvariableto VALUE=(data_itemoflist INDEX=last LIST=__scratch_compiler_stack_.) VARIABLE=needed_after_if.t
     data_deleteoflist INDEX=last LIST=__scratch_compiler_stack_.
   data_setvariableto VALUE=$needed_after_if.t VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
 define "needed_by_loop_body %s" (n)
   data_setvariableto VALUE=(operator_multiply NUM1=@n NUM2=10) VARIABLE=t
   data_setvariableto VALUE=0 VARIABLE=s
@@ -29,7 +27,6 @@ define "needed_by_loop_body %s" (n)
       data_setvariableto VALUE=(data_itemoflist INDEX=last LIST=__scratch_compiler_stack_.) VARIABLE=i
       data_deleteoflist INDEX=last LIST=__scratch_compiler_stack_.
   data_setvariableto VALUE=$s VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
 define "needed_in_argument %s" (n)
   control_if CONDITION=(operator_lt OPERAND1=@n OPERAND2=1)
     data_setvariableto VALUE=0 VARIABLE=__scratch_compiler_function_return_value_.
@@ -39,12 +36,9 @@ define "needed_in_argument %s" (n)
   procedures_call "needed_in_argument %s" arg_0=(operator_subtract NUM1=@n NUM2=1)
   data_setvariableto VALUE=(data_itemoflist INDEX=last LIST=__scratch_compiler_stack_.) VARIABLE=needed_in_argument.t
   data_deleteoflist INDEX=last LIST=__scratch_compiler_stack_.
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_._needed_in_argument
-  data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_._needed_in_argument VARIABLE=u
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=u
   procedures_call "id %s" arg_0=$needed_in_argument.t
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_._needed_in_argument
-  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_tmp_var_0_._needed_in_argument NUM2=$u) VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
+  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_function_return_value_. NUM2=$u) VARIABLE=__scratch_compiler_function_return_value_.
 define "needed_in_block %s" (n)
   control_if CONDITION=(operator_lt OPERAND1=@n OPERAND2=1)
     control_stop STOP_OPTION="this script"
@@ -74,7 +68,6 @@ define "needed_in_if %s" (n)
     data_setvariableto VALUE=$needed_in_if.t VARIABLE=__scratch_compiler_function_return_value_.
     control_stop STOP_OPTION="this script"
   data_setvariableto VALUE=0 VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
 define "needed_in_next_round %s" (n)
   data_setvariableto VALUE=0 VARIABLE=total
   data_setvariableto VALUE=0 VARIABLE=needed_in_next_round.i
@@ -87,51 +80,39 @@ define "needed_in_next_round %s" (n)
     data_deleteoflist INDEX=last LIST=__scratch_compiler_stack_.
     data_setvariableto VALUE=(data_itemoflist INDEX=last LIST=__scratch_compiler_stack_.) VARIABLE=needed_in_next_round.i
     data_deleteoflist INDEX=last LIST=__scratch_compiler_stack_.
-    data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_._needed_in_next_round
-    data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_._needed_in_next_round VARIABLE=below
+    data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=below
     data_setvariableto VALUE=(operator_add NUM1=$total NUM2=$below) VARIABLE=total
     data_setvariableto VALUE=(operator_add NUM1=$needed_in_next_round.i NUM2=1) VARIABLE=needed_in_next_round.i
     control_if CONDITION=(operator_equals OPERAND1=$needed_in_next_round.i OPERAND2=@n)
       data_setvariableto VALUE=(operator_add NUM1=$total NUM2=1) VARIABLE=total
   data_setvariableto VALUE=$total VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
 define "overload %s" (n)
   procedures_call "id %s" arg_0=@n
   data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_._overload
   procedures_call "id %s" arg_0=@n
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_1_._overload
-  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_tmp_var_0_._overload NUM2=$__scratch_compiler_tmp_var_1_._overload) VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
+  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_tmp_var_0_._overload NUM2=$__scratch_compiler_function_return_value_.) VARIABLE=__scratch_compiler_function_return_value_.
 define "overload(str) %s" (s)
   procedures_call "id %s" arg_0=1
   data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_._overload(str)
   procedures_call "overload %s" arg_0=5
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_1_._overload(str)
-  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_tmp_var_0_._overload(str) NUM2=$__scratch_compiler_tmp_var_1_._overload(str)) VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
+  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_tmp_var_0_._overload(str) NUM2=$__scratch_compiler_function_return_value_.) VARIABLE=__scratch_compiler_function_return_value_.
 define "see %s" (n)
   data_setvariableto VALUE=(operator_add NUM1=$seen NUM2=@n) VARIABLE=seen
 event_whenflagclicked
   data_setvariableto VALUE=0 VARIABLE=seen
   data_deletealloflist LIST=__scratch_compiler_stack_.
   procedures_call "needed_by_loop_body %s" arg_0=2
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
-  data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_. VARIABLE=a
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=a
   procedures_call "needed_after_if %s" arg_0=3
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
-  data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_. VARIABLE=b
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=b
   procedures_call "needed_in_if %s" arg_0=3
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
-  data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_. VARIABLE=c
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=c
   procedures_call "overload(str) %s" arg_0="x"
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
-  data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_. VARIABLE=d
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=d
   procedures_call "needed_in_argument %s" arg_0=3
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
-  data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_. VARIABLE=e
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=e
   procedures_call "needed_in_next_round %s" arg_0=3
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
-  data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_. VARIABLE=f
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=f
   procedures_call "needed_in_hook %s" arg_0=3
   data_setvariableto VALUE=$seen VARIABLE=g
   procedures_call "needed_in_block %s" arg_0=3

@@ -5,6 +5,7 @@ pub mod cli;
 pub mod codegen;
 pub mod diagnostics;
 pub mod lower;
+mod optimize;
 mod picture;
 pub mod project;
 pub mod sb3;

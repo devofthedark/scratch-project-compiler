@@ -1,13 +1,9 @@
 define "has %s" (code)
   procedures_call "position of %s in codes" arg_0=@code
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_._has
-  data_setvariableto VALUE=(operator_gt OPERAND1=$__scratch_compiler_tmp_var_0_._has OPERAND2=0) VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
+  data_setvariableto VALUE=(operator_gt OPERAND1=$__scratch_compiler_function_return_value_. OPERAND2=0) VARIABLE=__scratch_compiler_function_return_value_.
 define "has (clicked) %s" (code)
   procedures_call "position of %s in codes (clicked)" arg_0=@code
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_._has (clicked)
-  data_setvariableto VALUE=(operator_gt OPERAND1=$__scratch_compiler_tmp_var_0_._has (clicked) OPERAND2=0) VARIABLE=__scratch_compiler_function_return_value_.
-  control_stop STOP_OPTION="this script"
+  data_setvariableto VALUE=(operator_gt OPERAND1=$__scratch_compiler_function_return_value_. OPERAND2=0) VARIABLE=__scratch_compiler_function_return_value_.
 define "position of %s in codes (clicked)" (text) at once
   data_setvariableto VALUE=(data_itemnumoflist ITEM=@text LIST=codes) VARIABLE=__scratch_compiler_position_._on clicked
   control_if CONDITION=(operator_gt OPERAND1=$__scratch_compiler_position_._on clicked OPERAND2=0)
@@ -27,15 +23,12 @@ define "position of %s in codes" (text) at once
 event_whenflagclicked
   data_deletealloflist LIST=codes
   procedures_call "position of %s in codes" arg_0="07"
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
-  data_setvariableto VALUE=(operator_subtract NUM1=$__scratch_compiler_tmp_var_0_. NUM2=1) VARIABLE=a
+  data_setvariableto VALUE=(operator_subtract NUM1=$__scratch_compiler_function_return_value_. NUM2=1) VARIABLE=a
   data_setvariableto VALUE=(data_listcontainsitem ITEM="dog" LIST=codes) VARIABLE=__scratch_compiler_tmp_var_0_.
   control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$__scratch_compiler_tmp_var_0_. OPERAND2="true"))
     procedures_call "has %s" arg_0="7"
-    data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_1_.
-    data_setvariableto VALUE=$__scratch_compiler_tmp_var_1_. VARIABLE=__scratch_compiler_tmp_var_0_.
+    data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
   data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_. VARIABLE=b
 event_whenstageclicked
   procedures_call "has (clicked) %s" arg_0="8"
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_._on clicked
-  data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_._on clicked VARIABLE=clicked.a
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=clicked.a

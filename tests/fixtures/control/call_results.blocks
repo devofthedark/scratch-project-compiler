@@ -1,0 +1,56 @@
+define "next %s" (n)
+  data_setvariableto VALUE=(operator_add NUM1=@n NUM2=1) VARIABLE=__scratch_compiler_function_return_value_.
+define "nothing %s" (early)
+  control_if CONDITION=(operator_equals OPERAND1=@early OPERAND2="true")
+    control_stop STOP_OPTION="this script"
+define "same %s" (n)
+  procedures_call "next %s" arg_0=@n
+define "sign %s" (n)
+  control_if_else CONDITION=(operator_lt OPERAND1=@n OPERAND2=0)
+    data_setvariableto VALUE=(operator_subtract NUM1=0 NUM2=1) VARIABLE=below
+    data_setvariableto VALUE=$below VARIABLE=__scratch_compiler_function_return_value_.
+  else
+    data_setvariableto VALUE=1 VARIABLE=__scratch_compiler_function_return_value_.
+define "word" ()
+  data_setvariableto VALUE="12" VARIABLE=__scratch_compiler_function_return_value_.
+define "yes" ()
+  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=__scratch_compiler_function_return_value_.
+event_whenflagclicked
+  procedures_call "next %s" arg_0=1
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+  procedures_call "next %s" arg_0=2
+  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_tmp_var_0_. NUM2=$__scratch_compiler_function_return_value_.) VARIABLE=a
+  procedures_call "next %s" arg_0=3
+  procedures_call "next %s" arg_0=$__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=a
+  procedures_call "next %s" arg_0=4
+  data_changevariableby VALUE=$__scratch_compiler_function_return_value_. VARIABLE=a
+  procedures_call "next %s" arg_0=5
+  looks_say MESSAGE=$__scratch_compiler_function_return_value_.
+  procedures_call "next %s" arg_0=6
+  looks_sayforsecs MESSAGE=$__scratch_compiler_function_return_value_. SECS=1
+  procedures_call "next %s" arg_0=7
+  control_if CONDITION=(operator_gt OPERAND1=$__scratch_compiler_function_return_value_. OPERAND2=7)
+    data_setvariableto VALUE=0 VARIABLE=a
+  procedures_call "word"
+  data_setvariableto VALUE=(operator_equals OPERAND1=(operator_add NUM1=0 NUM2=$__scratch_compiler_function_return_value_.) OPERAND2=$__scratch_compiler_function_return_value_.) VARIABLE=b
+  procedures_call "yes"
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_1_.
+  control_if CONDITION=(operator_equals OPERAND1=$__scratch_compiler_tmp_var_1_. OPERAND2="true")
+    procedures_call "yes"
+    data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_1_.
+  data_setvariableto VALUE=$__scratch_compiler_tmp_var_1_. VARIABLE=b
+  procedures_call "next %s" arg_0=8
+  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=b
+  procedures_call "next %s" arg_0=$a
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$__scratch_compiler_tmp_var_0_. OPERAND2=9))
+    data_changevariableby VALUE=1 VARIABLE=a
+    procedures_call "next %s" arg_0=$a
+    data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+  procedures_call "yes"
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+  control_wait_until CONDITION=(operator_equals OPERAND1=$__scratch_compiler_tmp_var_0_. OPERAND2="true")
+  procedures_call "next %s" arg_0=9
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+  control_wait DURATION=$__scratch_compiler_tmp_var_0_.
