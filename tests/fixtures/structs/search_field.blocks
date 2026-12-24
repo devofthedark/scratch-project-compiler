@@ -1,0 +1,37 @@
+define "position of %s %s in pets.at" (x, y) at once
+  data_setvariableto VALUE=1 VARIABLE=found position
+  control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$found position OPERAND2=(data_lengthoflist LIST=pets.at.x)) OPERAND2=(operator_and OPERAND1=(operator_equals OPERAND1=@x OPERAND2=(data_itemoflist INDEX=$found position LIST=pets.at.x)) OPERAND2=(operator_equals OPERAND1=@y OPERAND2=(data_itemoflist INDEX=$found position LIST=pets.at.y))))
+    data_changevariableby VALUE=1 VARIABLE=found position
+  control_if CONDITION=(operator_gt OPERAND1=$found position OPERAND2=(data_lengthoflist LIST=pets.at.x))
+    data_setvariableto VALUE=0 VARIABLE=found position
+  data_setvariableto VALUE=$found position VARIABLE=return value
+define "position of %s %s in pets.home" (x, y) at once
+  data_setvariableto VALUE=1 VARIABLE=found position
+  control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$found position OPERAND2=(data_lengthoflist LIST=pets.home.x)) OPERAND2=(operator_and OPERAND1=(operator_equals OPERAND1=@x OPERAND2=(data_itemoflist INDEX=$found position LIST=pets.home.x)) OPERAND2=(operator_equals OPERAND1=@y OPERAND2=(data_itemoflist INDEX=$found position LIST=pets.home.y))))
+    data_changevariableby VALUE=1 VARIABLE=found position
+  control_if CONDITION=(operator_gt OPERAND1=$found position OPERAND2=(data_lengthoflist LIST=pets.home.x))
+    data_setvariableto VALUE=0 VARIABLE=found position
+  data_setvariableto VALUE=$found position VARIABLE=return value
+event_whenflagclicked
+  data_deletealloflist LIST=pets.name
+  data_addtolist ITEM="Bo" LIST=pets.name
+  data_deletealloflist LIST=pets.age
+  data_addtolist ITEM=3 LIST=pets.age
+  data_deletealloflist LIST=pets.at.x
+  data_addtolist ITEM=1 LIST=pets.at.x
+  data_deletealloflist LIST=pets.at.y
+  data_addtolist ITEM=2 LIST=pets.at.y
+  data_deletealloflist LIST=pets.home.x
+  data_addtolist ITEM=0 LIST=pets.home.x
+  data_deletealloflist LIST=pets.home.y
+  data_addtolist ITEM=0 LIST=pets.home.y
+  data_setvariableto VALUE=1 VARIABLE=p.x
+  data_setvariableto VALUE=2 VARIABLE=p.y
+  control_if CONDITION=(data_listcontainsitem ITEM=$p.x LIST=pets.age)
+    looks_say MESSAGE="a"
+  looks_say MESSAGE=(operator_subtract NUM1=(data_itemnumoflist ITEM=2 LIST=pets.at.y) NUM2=1)
+  procedures_call "position of %s %s in pets.at" arg_0=$p.x arg_1=$p.y
+  looks_say MESSAGE=(operator_subtract NUM1=$return value NUM2=1)
+  procedures_call "position of %s %s in pets.home" arg_0=$p.x arg_1=$p.y
+  control_if CONDITION=(operator_gt OPERAND1=$return value OPERAND2=0)
+    looks_say MESSAGE="b"

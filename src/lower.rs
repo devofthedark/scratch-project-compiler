@@ -1068,12 +1068,11 @@ impl Lowerer<'_> {
         let key = (lists.clone(), self.event);
         if !self.searches.contains_key(&key) {
             let script = self.script;
-            // Called `enemies.pos.x` in the script, for the part `pos.x` of the list `enemies`.
-            let names = ids.iter().map(|id| script.variables[id.0].name.split_once('.'));
-            let (name, params): (Vec<&str>, Vec<String>) = names
-                .map(|name| name.expect("this is a part"))
-                .map(|(list, part)| (list, part.into()))
-                .unzip();
+            // Called `enemies.pos.x` in the script. That is the part `pos.x` of the list `enemies`, or the part `x` if
+            // this only looks for the field `pos`.
+            let names: Vec<&str> = ids.iter().map(|id| script.variables[id.0].name.as_str()).collect();
+            let name = shared_path(&names);
+            let params: Vec<String> = names.iter().map(|part| part[name.len() + 1..].into()).collect();
             let types: Vec<Type> = ids.iter().map(|id| script.variables[id.0].ty).collect();
             let here = || Value::Variable(at.clone());
             let part = |index: usize| {
@@ -1110,7 +1109,7 @@ impl Lowerer<'_> {
             body.push(Block::If(is_past_end(), vec![Block::Set(at.clone(), Value::Number(0.0))], Vec::new()));
             body.push(Block::Set(result.clone(), here()));
             let slots = vec!["%s"; params.len()].join(" ");
-            let label = format!("position of {slots} in {}{}", name[0], self.search_suffix(&lists));
+            let label = format!("position of {slots} in {name}{}", self.search_suffix(&lists));
             // Functions can have lists with the same name.
             let numbered = (2..).map(|number| format!("{label} {number}"));
             let is_free = |label: &String| !self.searches.values().any(|other| other.proccode == *label);
@@ -1848,6 +1847,19 @@ fn same_value(left: Value, right: Value, ty: Type) -> Value {
         other => operator(Operator::Join, Value::Text(TEXT_LETTER.into()), other),
     };
     operator(Operator::Equal, never_number(left), never_number(right))
+}
+
+/// What all of these paths start with, such as `enemies.pos` for `enemies.pos.x` and `enemies.pos.y`. Leaves at least
+/// the last name of each.
+fn shared_path<'a>(paths: &[&'a str]) -> &'a str {
+    let mut shared = paths[0];
+    while let Some((shorter, _)) = shared.rsplit_once('.') {
+        shared = shorter;
+        if paths.iter().all(|path| path.strip_prefix(shared).is_some_and(|rest| rest.starts_with('.'))) {
+            break;
+        }
+    }
+    shared
 }
 
 /// Whether all of these conditions hold. There is at least one.

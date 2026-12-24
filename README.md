@@ -299,6 +299,9 @@ every number is one higher. The letters of a text also start at 1, as in `letter
   list for each value, such as `enemies.hp`.
 - `contains` and `index_of` also look for structs, and compare them as `==` does. If the struct has more than one value,
   they become a custom block that goes through the items one by one.
+- To look for one field, write it behind the list: `index_of(enemies.name, "Bo")` is the number of the first enemy with
+  that name, or -1. The field can be a struct too, as in `contains(enemies.pos, Point(0, 0))`. Only `contains` and
+  `index_of` can do this.
 
 ## Scratch blocks
 

@@ -37,6 +37,9 @@ const LIST_FUNCTIONS: [(&str, &[&str]); 7] = [
     ("remove", &["0"]),
 ];
 
+/// The ones of these that can also look at one field of every item, as in `index_of(enemies.name, "Bo")`.
+const FIELD_FUNCTIONS: [&str; 2] = ["contains", "index_of"];
+
 /// Goes behind the error for a name that a sprite cannot use again.
 const SHARED_BY_STAGE: &str = ": the stage's script declares it, and shares it with every sprite";
 
@@ -1353,26 +1356,37 @@ impl Checker<'_> {
     }
 
     fn is_list_call(&self, call: &ast::Call) -> bool {
-        let is_list = |arg: &ast::Expr| match &arg.kind {
-            ast::ExprKind::Variable(name) if self.find_param(name).is_none() => {
-                self.find_variable(name).is_some_and(|binding| binding.is_list)
-            }
-            _ => false,
+        let is_list = |arg: &ast::Expr| {
+            list_path(arg).is_some_and(|(name, _)| {
+                self.find_param(&name.text).is_none()
+                    && self.find_variable(&name.text).is_some_and(|binding| binding.is_list)
+            })
         };
         LIST_FUNCTIONS.iter().any(|(name, _)| *name == call.name.text)
             && call.args.first().is_some_and(is_list)
     }
 
-    /// The list that a call is about, the type of its items, and the other arguments.
+    /// The list that a call is about, the type of its items, and the other arguments. If it is about a field of the
+    /// items, these are the Scratch lists for that field, and its type.
     fn list_call<'c>(&self, call: &'c ast::Call) -> Result<(ast::Name, Vec<VarId>, Ty, &'c [ast::Expr])> {
-        let (list, args) = call.args.split_first().expect("`is_list_call` found a list");
-        let ast::ExprKind::Variable(text) = &list.kind else { unreachable!("`is_list_call` found a list") };
-        let list = ast::Name { text: text.clone(), span: list.span };
+        let (first, args) = call.args.split_first().expect("`is_list_call` found a list");
+        let (list, fields) = list_path(first).expect("`is_list_call` found a list");
         let (lists, ty) = self.list_variable(&list)?;
+        let (range, ty) = self.fields(ty, &fields)?;
+        let lists = lists[range].to_vec();
+        if !fields.is_empty() && !FIELD_FUNCTIONS.contains(&call.name.text.as_str()) {
+            let message = format!(
+                "`{0}` needs the whole list `{1}`, and not a field of its items; only `contains` and `index_of` can \
+                 take one",
+                call.name.text, list.text
+            );
+            return fail(first.span, message);
+        }
         let (_, params) = LIST_FUNCTIONS.iter().find(|(name, _)| *name == call.name.text).expect("checked");
         if args.len() != params.len() {
             let params: String = params.iter().map(|param| format!(", {param}")).collect();
-            let message = format!("write this as `{}({}{params})`", call.name.text, list.text);
+            let path: String = fields.iter().map(|field| format!(".{}", field.text)).collect();
+            let message = format!("write this as `{}({}{path}{params})`", call.name.text, list.text);
             return fail(call.name.span, message);
         }
         Ok((list, lists, ty, args))
@@ -2074,6 +2088,21 @@ impl HookArgs<'_> {
             Some(literal) => Ok(literal),
             None => fail(self.call, format!("this call ends before {what}")),
         }
+    }
+}
+
+/// The name in front of `name.a.b`, and the fields behind it. Nothing for anything else.
+fn list_path(expr: &ast::Expr) -> Option<(ast::Name, Vec<ast::Name>)> {
+    let mut fields = Vec::new();
+    let mut inner = expr;
+    while let ast::ExprKind::Field { object, field } = &inner.kind {
+        fields.push(field.clone());
+        inner = object;
+    }
+    fields.reverse();
+    match &inner.kind {
+        ast::ExprKind::Variable(text) => Some((ast::Name { text: text.clone(), span: inner.span }, fields)),
+        _ => None,
     }
 }
 
