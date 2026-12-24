@@ -574,6 +574,68 @@ fn structs_that_are_not_used_are_reported() {
     assert_eq!(warnings.matches("warning:").count(), 2, "{warnings}");
 }
 
+/// Setting a variable to a struct copies it, so changing a field of the variable is not enough.
+#[test]
+fn changes_to_copies_that_nothing_uses_are_reported() {
+    let dir = project();
+    let path = dir.path();
+    let warnings = |functions: &str, body: &str| {
+        let script = format!(
+            "struct Point {{ num x; num y; }} struct Enemy {{ num hp; Point pos; str name; }}\n\
+             Enemy[] all = [Enemy(3, Point(1, 2), \"a\")]; Enemy boss = Enemy(5, Point(1, 2), \"b\"); num n = 0;\n\
+             {functions}\n\
+             on started {{ {body} }}\n"
+        );
+        fs::write(path.join("script.spc"), script).unwrap();
+        let out = spc(path, &[]);
+        let output = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{output}");
+        let warnings = output.lines().filter(|line| line.starts_with("warning: "));
+        warnings.map(|line| line.trim_start_matches("warning: script.spc:").to_owned()).collect::<Vec<_>>()
+    };
+    let lost = |place: &str, copy: &str, original: &str, hint: &str| {
+        [format!(
+            "{place}: `{copy}` is a copy of `{original}`, and nothing uses this change to it; to keep the change, {hint}"
+        )]
+    };
+    let item = |place: &str| lost(place, "e", "all[...]", "add `all[...] = e;` after it");
+    // Reading it before the change does not help, and one warning for each copy is enough.
+    let body = "let e = all[0]; if (e.hp > 0) { e.hp -= 1; e.name += \"!\"; }";
+    assert_eq!(warnings("", body), item("4:46"));
+    // Every round makes a new copy.
+    let body = "for (let i = 0; i < length(all); i++) { let e = all[i]; if (e.hp > 0) { e.hp--; } }";
+    assert_eq!(warnings("", body), item("4:86"));
+    assert_eq!(warnings("", "let e = all[0]; e.pos.x = 1; n = e.pos.y;"), item("4:30"));
+    assert_eq!(warnings("", "let e = all[0]; e.hp = 1; e = all[0]; n = e.hp;"), item("4:30"));
+    let body = "let p = all[0].pos; p.x = 1;";
+    assert_eq!(warnings("", body), lost("4:34", "p", "all[...].pos", "add `all[...].pos = p;` after it"));
+    let body = "let p = boss.pos; p.x *= 2; n = boss.pos.x;";
+    assert_eq!(warnings("", body), lost("4:32", "p", "boss.pos", "add `boss.pos = p;` after it"));
+    let function = "fn hurt(Enemy e) { let hurt = e; hurt.hp -= 1; n++; }";
+    let hint = "return `hurt` from the function";
+    assert_eq!(warnings(function, "hurt(boss);"), lost("3:34", "hurt", "e", hint));
+
+    let function = "fn hurt(Enemy e) -> Enemy { let hurt = e; hurt.hp -= 1; return hurt; }";
+    for body in [
+        "let e = all[0]; e.hp -= 1; all[0] = e;",
+        "let e = all[0]; e.hp -= 1; all[0].hp = e.hp;",
+        "let e = all[0]; e.hp -= 1; if (e == boss) { n = 1; }",
+        // The next round reads it.
+        "let e = all[0]; while (e.hp > 0) { e.hp -= 1; }",
+        "let e = all[0]; while (true) { e.hp -= 1; if (n == 0) { break; } } n = e.hp;",
+        "let e = all[0]; for (let i = 0; i < e.hp; i++) { if (i == 1) { e.hp -= 1; continue; } }",
+        "for (let p = boss.pos; p.x < 9; p.x++) { }",
+        "let e = all[0]; e.hp = 2; if (n == 0) { e = boss; } n = e.hp;",
+        // Not a copy of something that should change.
+        "let p = Point(1, 2); p.x = 5;",
+        "let e = hurt(boss); e.hp = 1;",
+        // Other scripts can see this one.
+        "boss = all[0]; boss.hp = 5;",
+    ] {
+        assert_eq!(warnings(function, &format!("{body} all[0] = hurt(all[0]);")), [""; 0], "{body}");
+    }
+}
+
 /// The functions that `spc` suggests `[no_refresh]` for, if these are the scripts of the stage and a sprite.
 fn hints(stage: &str, sprite: &str) -> Vec<String> {
     let dir = project();

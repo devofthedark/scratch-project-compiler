@@ -7,6 +7,7 @@ pub mod diagnostics;
 mod fold;
 pub mod hints;
 pub mod letters;
+pub mod lost;
 pub mod lower;
 mod optimize;
 mod picture;

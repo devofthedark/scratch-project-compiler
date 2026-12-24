@@ -20,6 +20,7 @@ use crate::diagnostics::{Diagnostic, Result, Span};
 use crate::fold::{self, literal_bool, not, operator};
 use crate::hints::{self, Timing};
 use crate::letters::{self, is_caseless};
+use crate::lost::{self, LostChange};
 use crate::optimize;
 use crate::sema::{
     self, Case, Event, Expr, FunctionBody, FunctionId, Hook, Initial, NameUse, Operand, Piece, Scope, Script,
@@ -71,6 +72,8 @@ pub struct Program {
     pub unused: Vec<(String, Span)>,
     /// The calls that only work out a struct that nothing uses, by function, and where they are.
     pub discarded: Vec<(String, Span)>,
+    /// The changes to copies of structs that nothing uses.
+    pub lost: Vec<LostChange>,
     pub timing: Timing,
     /// The lists of `letters` that the scripts use, which the stage then has to have.
     pub letter_lists: BTreeSet<VarRef>,
@@ -360,6 +363,7 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
         is_stage: target == ".",
         unused: unused.map(|function| (function.name.clone(), function.span)).collect(),
         discarded: hints::discarded(script),
+        lost: lost::changes(script),
         timing: hints::timing(script, target == "."),
         letter_lists: letters::lists()
             .with_items()
@@ -675,12 +679,12 @@ impl Lowerer<'_> {
         self.inlines = false;
         self.inlines = self.can_inline(statement);
         match statement {
-            Stmt::Set(variables, value) => {
+            Stmt::Set(variables, value, _) => {
                 let values = self.last_operand(value, params, out);
                 let variables = self.variables(variables);
                 self.write_together(&variables, values, out, Block::Set);
             }
-            Stmt::Change(variable, value) => {
+            Stmt::Change(variable, value, _) => {
                 let value = self.last_expr(value, params, out);
                 out.push(Block::Change(self.variable(*variable), value));
             }
@@ -802,7 +806,7 @@ impl Lowerer<'_> {
 
     /// How often a `for` loop runs, if that is clear from the numbers in it.
     fn counter(&self, start: &Stmt, condition: &Expr, step: &Stmt, is_own: bool) -> Option<Counter> {
-        let Stmt::Set(variables, Operand::One(first)) = start else { return None };
+        let Stmt::Set(variables, Operand::One(first), _) = start else { return None };
         let id = &variables[0];
         if !matches!(self.script.variables[id.0].scope, Scope::Event(_) | Scope::Function(_)) {
             // Other scripts and functions could change it.
@@ -810,8 +814,8 @@ impl Lowerer<'_> {
         }
         let is_counter = |expr: &Expr| matches!(expr, Expr::Variable(other) if other == id);
         let step = match step {
-            Stmt::Change(other, step) if other == id => written_number(step)?,
-            Stmt::Set(other, Operand::One(Expr::Binary(op, left, right)))
+            Stmt::Change(other, step, _) if other == id => written_number(step)?,
+            Stmt::Set(other, Operand::One(Expr::Binary(op, left, right)), _)
                 if other[0] == *id && is_counter(left) =>
             {
                 match op {
@@ -1519,8 +1523,8 @@ impl Lowerer<'_> {
     /// between what would have been a call and the statement, so it does not matter that they read variables later.
     fn can_inline(&self, statement: &Stmt) -> bool {
         let values: Vec<Piece> = match statement {
-            Stmt::Set(_, value) | Stmt::Add(_, value) | Stmt::Return(Some(value)) => vec![value.into()],
-            Stmt::Change(_, value)
+            Stmt::Set(_, value, _) | Stmt::Add(_, value) | Stmt::Return(Some(value)) => vec![value.into()],
+            Stmt::Change(_, value, _)
             | Stmt::Remove(_, value)
             | Stmt::If(value, ..)
             | Stmt::WaitUntil(value) => vec![value.into()],

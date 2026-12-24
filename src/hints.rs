@@ -213,11 +213,11 @@ impl Finder {
 
     fn statement(&self, statement: &Stmt, facts: &mut Facts) {
         match statement {
-            Stmt::Set(ids, value) | Stmt::Add(ids, value) => {
+            Stmt::Set(ids, value, _) | Stmt::Add(ids, value) => {
                 facts.changes.extend(ids);
                 self.value(value, facts);
             }
-            Stmt::Change(id, value) => {
+            Stmt::Change(id, value, _) => {
                 facts.changes.insert(*id);
                 self.value(value, facts);
             }
@@ -323,7 +323,7 @@ fn variables(value: Piece) -> Vec<VarId> {
 }
 
 /// Adds what a value reads without the functions that it calls.
-fn own_reads(value: Piece, read: &mut BTreeSet<VarId>) {
+pub fn own_reads(value: Piece, read: &mut BTreeSet<VarId>) {
     read.extend(variables(value));
     value.inside().into_iter().for_each(|part| own_reads(part, read));
 }

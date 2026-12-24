@@ -357,10 +357,11 @@ impl<'a> Piece<'a> {
 
 #[derive(Debug)]
 pub enum Stmt {
-    /// The Scratch variables that hold something, and its new value.
-    Set(Vec<VarId>, Operand),
-    /// Adds to a variable.
-    Change(VarId, Expr),
+    /// The Scratch variables that hold something, and its new value. If that is only a field of a struct, also where it is
+    /// in the script.
+    Set(Vec<VarId>, Operand, Option<Span>),
+    /// Adds to a variable. The last part is as in `Set`.
+    Change(VarId, Expr, Option<Span>),
     /// Replaces everything in a list. If its items are structs, there is a Scratch list for each part of them.
     Fill(Vec<VarId>, Vec<Operand>),
     Add(Vec<VarId>, Operand),
@@ -869,7 +870,7 @@ impl Checker<'_> {
         };
         // These values are part of the project, and are there before anything runs.
         match self.statement(statement)? {
-            Stmt::Set(ids, checked) if is_written_out(&checked) => {
+            Stmt::Set(ids, checked, _) if is_written_out(&checked) => {
                 Ok(ids.into_iter().zip(single_values(checked).into_iter().map(Initial::Value)).collect())
             }
             Stmt::Fill(ids, items) => {
@@ -1099,7 +1100,7 @@ impl Checker<'_> {
                     Some(ty) => (self.declared_value(name, ty, value)?, ty),
                     None => self.value(value)?,
                 };
-                Stmt::Set(self.declare(&name.text, ty, false, scope), value)
+                Stmt::Set(self.declare(&name.text, ty, false, scope), value, None)
             }
             StmtKind::Assign { place: ast::Place { name, index: Some(index), fields }, op, value } => {
                 self.assign_item(name, index, fields, *op, value)?
@@ -1126,25 +1127,30 @@ impl Checker<'_> {
                 }
                 let (range, ty) = self.fields(binding.ty, fields)?;
                 let variables = binding.parts[range].to_vec();
+                let changed = fields.last().map(|field| name.span.to(field.span));
                 let Some(op) = op else {
-                    return Ok(Stmt::Set(variables, self.expect_any(value, ty)?));
+                    return Ok(Stmt::Set(variables, self.expect_any(value, ty)?, changed));
                 };
                 let (variable, shown) = (variables[0], format!("{}{path}", name.text));
                 if (op, ty) == (&BinaryOp::Add, Ty::One(Type::Str)) {
                     let added = self.added_text(value, &shown)?;
                     let current = Box::new(Expr::Variable(variable));
                     let joined = Expr::Join(current, Box::new(added));
-                    return Ok(Stmt::Set(variables, Operand::One(joined)));
+                    return Ok(Stmt::Set(variables, Operand::One(joined), changed));
                 }
                 self.check_changes_number(ty, name.span, &shown)?;
                 match (op, self.expect(value, Type::Num)?) {
-                    (BinaryOp::Add, value) => Stmt::Change(variable, value),
+                    (BinaryOp::Add, value) => Stmt::Change(variable, value, changed),
                     (BinaryOp::Subtract, Expr::Number(number)) => {
-                        Stmt::Change(variable, Expr::Number(0.0 - number))
+                        Stmt::Change(variable, Expr::Number(0.0 - number), changed)
                     }
                     (op, value) => {
                         let current = Box::new(Expr::Variable(variable));
-                        Stmt::Set(variables, Operand::One(Expr::Binary(*op, current, Box::new(value))))
+                        Stmt::Set(
+                            variables,
+                            Operand::One(Expr::Binary(*op, current, Box::new(value))),
+                            changed,
+                        )
                     }
                 }
             }

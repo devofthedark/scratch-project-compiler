@@ -14,6 +14,7 @@ use crate::blocks;
 use crate::codegen::{self, AssetNames, BlockIds, Start, message_id};
 use crate::diagnostics::{Diagnostic, Span};
 use crate::letters;
+use crate::lost::{LostChange, Original};
 use crate::lower::{Literal, Program, Stage, VarRef};
 use crate::picture::{Picture, prepare_svg};
 use crate::project::config::{self, CostumeConfig, ProjectConfig, SpriteConfig};
@@ -98,6 +99,7 @@ pub fn build(dir: &Path) -> Result<(), String> {
     write_atomic(&dir.join(OUTPUT_FILE), &archive)?;
     warn_about_functions(&scripts);
     warn_about_discarded_structs(&scripts);
+    warn_about_lost_changes(&scripts);
     warn_about_messages(&scripts);
     suggest_no_refresh(&scripts);
     for (index, script) in scripts.iter().enumerate() {
@@ -140,6 +142,22 @@ fn warn_about_discarded_structs(scripts: &[Compiled]) {
             let message = format!(
                 "`{name}` only works out a struct, which is not used here; store it in a variable, as in \
                  `p = {name}(...)`"
+            );
+            eprintln!("warning: {}", Diagnostic { span: *span, message }.render(shown_path, source));
+        }
+    }
+}
+
+/// Changing a copy of a struct does not change the original.
+fn warn_about_lost_changes(scripts: &[Compiled]) {
+    for Compiled { program, shown_path, source } in scripts {
+        for LostChange { copy, original, span } in &program.lost {
+            let (original, hint) = match original {
+                Original::Place(place) => (place, format!("add `{place} = {copy};` after it")),
+                Original::Param(param) => (param, format!("return `{copy}` from the function")),
+            };
+            let message = format!(
+                "`{copy}` is a copy of `{original}`, and nothing uses this change to it; to keep the change, {hint}"
             );
             eprintln!("warning: {}", Diagnostic { span: *span, message }.render(shown_path, source));
         }
