@@ -6,6 +6,7 @@ pub mod codegen;
 pub mod diagnostics;
 mod fold;
 pub mod hints;
+mod instances;
 pub mod letters;
 pub mod lost;
 pub mod lower;

@@ -134,13 +134,11 @@ impl Parser {
                 .accept_type()
                 .or_else(|| self.accept_struct_type())
                 .ok_or_else(|| self.expected("a parameter type (`num`, `str`, `bool` or a struct)"))?;
-            if self.at("[") {
-                return fail(
-                    self.peek().span,
-                    "a function cannot take a list; declare the list above the function, which can then use it",
-                );
+            let is_list = self.accept("[").is_some();
+            if is_list {
+                self.expect("]")?;
             }
-            params.push(Param { name: self.expect_name("a parameter name")?, ty });
+            params.push(Param { name: self.expect_name("a parameter name")?, ty, is_list });
             if !self.at(")") {
                 self.accept(",");
             }
@@ -158,7 +156,7 @@ impl Parser {
         let (mut stdcall, mut no_refresh) = (false, false);
         if let Some(bracket) = bracket {
             if self.at("]") {
-                return fail(bracket, "a function cannot return a list");
+                return fail(bracket, "a function cannot return a list; it can take one, and change that");
             }
             stdcall = self.accept("stdcall").is_some();
             // Not a keyword, so that scripts can still use the name for something else.
@@ -718,7 +716,9 @@ mod tests {
         assert!(error("x = [1 2];").starts_with("expected `,` or `]`"));
         assert!(error("x = a[];").starts_with("expected a value"));
         assert!(error("a[1];").starts_with("expected `=`"));
-        assert!(error("fn f(num[] a) { }").contains("cannot take a list"));
+        assert!(parse("fn f(num[] a, str b, bool[] c) { }").is_ok());
+        assert!(error("fn f(num[1] a) { }").starts_with("expected `]`"));
+        assert!(error("fn f(num a[]) { }").starts_with("expected a parameter type"));
         assert!(error("fn f() -> num[] { }").contains("cannot return a list"));
     }
 
@@ -751,7 +751,7 @@ mod tests {
         assert!(error("x = a.b[1];").contains("is a field"));
         assert!(error("x = a.;").starts_with("expected the name of a field"));
         assert!(error("a.x;").starts_with("expected `=`, found `;`"));
-        assert!(error("fn f(A[] a) { }").contains("cannot take a list"));
+        assert!(parse("fn f(A[] a, B b) { }").is_ok());
         assert!(error("fn f() -> A[] { }").contains("cannot return a list"));
         assert!(error("a\nb = 1;").starts_with("expected `=` or `(`, found `b`"));
     }

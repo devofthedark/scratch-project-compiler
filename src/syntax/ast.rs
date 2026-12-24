@@ -82,6 +82,8 @@ pub struct Name {
 pub struct Param {
     pub name: Name,
     pub ty: TypeName,
+    /// Whether it is a list of these, as in `num[] scores`.
+    pub is_list: bool,
 }
 
 /// What an assignment changes: `name`, `name[index]`, or a field of either, as in `name[index].a.b`.

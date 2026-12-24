@@ -1,0 +1,21 @@
+define "heal (enemies)" ()
+  data_setvariableto VALUE=0 VARIABLE=i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$i OPERAND2=(data_lengthoflist LIST=enemies.name)))
+    data_replaceitemoflist INDEX=(operator_add NUM1=$i NUM2=1) ITEM=(operator_add NUM1=(data_itemoflist INDEX=(operator_add NUM1=$i NUM2=1) LIST=enemies.hp) NUM2=1) LIST=enemies.hp
+    data_changevariableby VALUE=1 VARIABLE=i
+define "heal (pets)" ()
+  data_setvariableto VALUE=0 VARIABLE=heal (pets).i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$heal (pets).i OPERAND2=(data_lengthoflist LIST=pets.name)))
+    data_replaceitemoflist INDEX=(operator_add NUM1=$heal (pets).i NUM2=1) ITEM=(operator_add NUM1=(data_itemoflist INDEX=(operator_add NUM1=$heal (pets).i NUM2=1) LIST=pets.hp) NUM2=1) LIST=pets.hp
+    data_changevariableby VALUE=1 VARIABLE=heal (pets).i
+define "put %s" (value)
+  data_addtolist ITEM=@value LIST=scores
+event_whenflagclicked
+  data_deletealloflist LIST=enemies.name
+  data_deletealloflist LIST=enemies.hp
+  data_deletealloflist LIST=pets.name
+  data_deletealloflist LIST=pets.hp
+  data_deletealloflist LIST=scores
+  procedures_call "heal (enemies)"
+  procedures_call "heal (pets)"
+  procedures_call "put %s" arg_0=2

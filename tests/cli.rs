@@ -629,6 +629,29 @@ fn functions_of_the_stage_fit_with_those_of_a_sprite() {
     );
 }
 
+/// There is a custom block for each list, but only one function in the script.
+#[test]
+fn problems_in_functions_that_take_lists_are_reported_once() {
+    let stage = "struct Point { num x; num y; }\nPoint[] a = []; Point[] b = [];\n\
+        fn change(Point[] all) { let p = all[0]; p.x = 1; }\n\
+        fn unused(Point[] all) { }\n\
+        fn sum(Point[] all, num n) -> num { let t = 0; for (let i = 0; i < n; i++) { t += all[i].x; } return t; }\n\
+        fn first(Point[] all) -> Point { return all[0]; }\n\
+        fn take(Point[] all) -> Point { let p = all[0]; remove(all, 0); return p; }\n\
+        on started { change(a); change(b); first(a); take(a); let n = sum(a, 300) + sum(b, 300); }\n";
+    let found = problems(stage, MOVING, "");
+    let expected = [
+        "warning: script.spc:4:4: no `on` block uses `unused`",
+        "warning: script.spc:8:36: `first` only works out a struct",
+        "warning: script.spc:3:42: `p` is a copy of `all[...]`",
+        "hint: script.spc:5:4: `sum` only calculates",
+    ];
+    assert_eq!(found.len(), expected.len(), "{found:?}");
+    for (found, expected) in found.iter().zip(expected) {
+        assert!(found.starts_with(expected), "{found}");
+    }
+}
+
 /// The blocks of a function of the stage are only in the sprites that use it.
 #[test]
 fn functions_of_the_stage_are_only_added_where_they_are_used() {

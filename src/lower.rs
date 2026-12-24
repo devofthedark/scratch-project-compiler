@@ -20,6 +20,7 @@ use crate::blocks;
 use crate::diagnostics::{Diagnostic, Result, Span};
 use crate::fold::{self, literal_bool, not, operator};
 use crate::hints::{self, Timing};
+use crate::instances;
 use crate::letters::{self, is_caseless};
 use crate::lost::{self, LostChange};
 use crate::optimize;
@@ -235,7 +236,9 @@ pub struct Stage {
 }
 
 /// `target` is the sprite's name, or `.` for the stage.
-pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
+pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
+    let filled = instances::fill_in(source)?;
+    let script = filled.as_ref().unwrap_or(source);
     let copies = Copies::new(script);
     let mut names =
         Names { target, taken: stage.taken.clone(), created: Vec::new(), compiler: BTreeMap::new() };
@@ -375,7 +378,7 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
     created.retain(|variable| !compiler.contains(variable) || used.contains(variable));
     let (lists, variables) = created.into_iter().partition(|variable| variable.is_list);
     // The library is meant to have more than a script needs, and `[stdcall]` functions are never blocks of their own.
-    let unused = script.functions.iter().filter(|function| {
+    let unused = source.functions.iter().filter(|function| {
         !function.used && function.is_own() && matches!(function.body, FunctionBody::Block { .. })
     });
     let from_stage = script.functions.iter().filter(|function| function.used && function.from_stage);
@@ -389,8 +392,8 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
     Ok(Program {
         is_stage: target == ".",
         unused: unused.map(|function| (function.name.clone(), function.span)).collect(),
-        discarded: hints::discarded(script),
-        lost: lost::changes(script),
+        discarded: hints::discarded(source),
+        lost: lost::changes(source),
         timing: hints::timing(script, target == "."),
         letter_lists: letters::lists()
             .with_items()
@@ -436,7 +439,12 @@ impl Copies {
             }
         }
         for (users, function) in users.iter_mut().zip(&script.functions) {
-            if !function.pauses {
+            // The lists that a function takes can belong to one that has several copies.
+            let needs_copies = |list: &VarId| match script.variables[list.0].scope {
+                Scope::Function(owner) => script.functions[owner.0].pauses,
+                _ => false,
+            };
+            if !function.pauses && !function.lists.iter().any(needs_copies) {
                 users.truncate(1);
             }
             if users.is_empty() {
@@ -519,7 +527,7 @@ fn create_variables(script: &Script, copies: &Copies, names: &mut Names) -> BTre
             continue;
         }
         for event in &copies.events[index] {
-            let owner = format!("{}{}", function.name, copies.suffix(index, *event));
+            let owner = format!("{}{}{}", function.name, function.instance, copies.suffix(index, *event));
             // The script did not choose the names in the library or the stage, so it should not lose them either.
             let qualified = format!("{owner}.{}", variable.name);
             let name = if function.is_own() { &variable.name } else { &qualified };
@@ -609,7 +617,12 @@ fn proccodes(script: &Script, copies: &Copies) -> BTreeMap<(usize, usize), Strin
             continue;
         }
         for event in &copies.events[index] {
-            let rest = format!("{}{}", copies.suffix(index, *event), " %s".repeat(function.params.len()));
+            let rest = format!(
+                "{}{}{}",
+                function.instance,
+                copies.suffix(index, *event),
+                " %s".repeat(function.params.len())
+            );
             // The library, the stage and the script can each have one with this signature.
             let numbered = (2..).map(|number| format!("{} {number}", function.signature));
             let names = [function.name.clone(), function.signature.clone()].into_iter().chain(numbered);
@@ -1740,10 +1753,12 @@ impl Lowerer<'_> {
         let function = &self.script.functions[id.0];
         let overloaded = self.script.functions[..id.0].iter().any(|other| {
             let is_block = matches!(other.body, FunctionBody::Block { .. });
-            other.name == function.name && (other.is_own() || other.used && is_block)
+            // Versions for other lists have that in their name.
+            let is_same = !function.instance.is_empty() && other.signature == function.signature;
+            other.name == function.name && !is_same && (other.is_own() || other.used && is_block)
         });
         let name = if overloaded { function.signature.clone() } else { function.name.clone() };
-        name + &self.copies.suffix(id.0, self.copies.copy(id.0, self.event))
+        name + &function.instance + &self.copies.suffix(id.0, self.copies.copy(id.0, self.event))
     }
 
     /// The variables that belong to the current copy of a function: its locals and its temporaries.

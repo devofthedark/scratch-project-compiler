@@ -89,7 +89,7 @@ pub fn timing(script: &Script, is_stage: bool) -> Timing {
             && match variable.scope {
                 Scope::Stage => true,
                 Scope::TopLevel => is_stage || others.any(|(_, facts)| facts.reads.contains(id)),
-                Scope::Event(_) | Scope::Function(_) => false,
+                Scope::Event(_) | Scope::Function(_) | Scope::Placeholder(_) => false,
             }
     };
     let mut timing = Timing::default();

@@ -302,7 +302,11 @@ every number is one higher. The letters of a text also start at 1, as in `letter
   conditions, but is not `==` to either. Changing or removing one does nothing.
 - Lists follow the same rules as variables for where they can be used and shared. One outside every `{ }` starts with
   written-out items, and goes back to them each time the green flag is clicked.
-- A list cannot be copied, compared, or given to or returned by a function. Declare it above the functions that use it.
+- A function can take lists, as in `fn weakest(Enemy[] list) -> Enemy { ... }`, which is called as `weakest(enemies)`. It
+  gets the list itself and not a copy, so `add(list, ...)` in the function changes `enemies`. Scratch cannot give lists
+  to a custom block, so the editor shows one for each list, such as `weakest (enemies)` and `weakest (pets)`.
+- A function with lists that calls itself has to pass on the same lists. `[stdcall]` functions cannot take any.
+- A list cannot be copied, compared or returned by a function. Instead of returning one, take a list and change it.
 - A function that calls itself cannot create a list, but can use one from outside.
 - A list holds at most 200,000 items. Adding more does nothing.
 - A list of structs works the same way, and `enemies[0].hp -= 1` changes one field of an item. The editor shows a
