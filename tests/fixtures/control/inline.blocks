@@ -3,22 +3,10 @@ define "bump" ()
   data_setvariableto VALUE=0 VARIABLE=__scratch_compiler_function_return_value_.
 define "faster" ()
   data_setvariableto VALUE=(operator_add NUM1=$speed NUM2=1) VARIABLE=__scratch_compiler_function_return_value_.
-define "first %s %s" (a, b)
-  data_setvariableto VALUE=@a VARIABLE=__scratch_compiler_function_return_value_.
-define "half %s" (n)
-  data_setvariableto VALUE=(operator_divide NUM1=@n NUM2=2) VARIABLE=__scratch_compiler_function_return_value_.
 define "is_big %s" (n)
   data_setvariableto VALUE=(operator_gt OPERAND1=@n OPERAND2=9) VARIABLE=__scratch_compiler_function_return_value_.
-define "item %s" (index)
-  data_setvariableto VALUE=(data_itemoflist INDEX=(operator_add NUM1=@index NUM2=1) LIST=items) VARIABLE=__scratch_compiler_function_return_value_.
-define "key" ()
-  data_setvariableto VALUE="space" VARIABLE=__scratch_compiler_function_return_value_.
 define "long %s" (n)
   data_setvariableto VALUE=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=@n NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) VARIABLE=__scratch_compiler_function_return_value_.
-define "pick %s %s" (first, second)
-  data_setvariableto VALUE=(operator_and OPERAND1=(operator_equals OPERAND1=@first OPERAND2="true") OPERAND2=(operator_not OPERAND=(operator_equals OPERAND1=@second OPERAND2="true"))) VARIABLE=__scratch_compiler_function_return_value_.
-define "square %s" (n)
-  data_setvariableto VALUE=(operator_multiply NUM1=@n NUM2=@n) VARIABLE=__scratch_compiler_function_return_value_.
 event_whenflagclicked
   data_setvariableto VALUE=2 VARIABLE=speed
   data_deletealloflist LIST=items

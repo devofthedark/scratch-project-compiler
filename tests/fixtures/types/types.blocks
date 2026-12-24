@@ -1,5 +1,3 @@
-define "both %s %s" (a, b)
-  data_setvariableto VALUE=(operator_and OPERAND1=(operator_equals OPERAND1=@a OPERAND2="true") OPERAND2=(operator_not OPERAND=(operator_equals OPERAND1=@b OPERAND2="true"))) VARIABLE=__scratch_compiler_function_return_value_.
 define "shout %s %s" (text, loud)
   control_if CONDITION=(operator_equals OPERAND1=@loud OPERAND2="true")
     data_setvariableto VALUE=(operator_join STRING1=@text STRING2="!") VARIABLE=__scratch_compiler_function_return_value_.

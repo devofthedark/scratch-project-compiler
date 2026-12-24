@@ -27,4 +27,6 @@ on started {
     while (next(a) < 9) { a++; }
     wait_for(yes());
     sleep(next(9));
+    a = same(1) + sign(a);
+    nothing(true);
 }

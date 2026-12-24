@@ -57,3 +57,8 @@ event_whenflagclicked
   procedures_call "next %s" arg_0=9
   data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
   control_wait DURATION=$__scratch_compiler_tmp_var_0_.
+  procedures_call "same %s" arg_0=1
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+  procedures_call "sign %s" arg_0=$a
+  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_tmp_var_0_. NUM2=$__scratch_compiler_function_return_value_.) VARIABLE=a
+  procedures_call "nothing %s" arg_0=(operator_equals OPERAND1=1 OPERAND2=1)

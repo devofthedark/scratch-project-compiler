@@ -4,3 +4,4 @@ define "move_to_random" ()
   motion_goto TO=(motion_goto_menu TO="_random_")
 event_whenflagclicked
   procedures_call "move_to_random"
+  procedures_call "move_to_mouse"

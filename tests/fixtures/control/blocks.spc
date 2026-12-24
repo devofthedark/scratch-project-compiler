@@ -11,3 +11,4 @@ fn f() -> num {
     if (i == 5) { let t = 6; } else { let t = 7; }
     return i;
 }
+on clicked { let result = f(); }

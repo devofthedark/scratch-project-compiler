@@ -17,3 +17,6 @@ event_whenflagclicked
     data_setvariableto VALUE=(operator_add NUM1=$n NUM2=$started.i) VARIABLE=n
   control_if CONDITION=(operator_gt OPERAND1=$n OPERAND2=5)
     data_setvariableto VALUE="text" VARIABLE=started.i.2
+event_whenstageclicked
+  procedures_call "f"
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=result

@@ -93,6 +93,7 @@ pub fn build(dir: &Path) -> Result<(), String> {
     });
     let archive = builder.assets.archive(&json).map_err(|e| format!("cannot create {OUTPUT_FILE}: {e}"))?;
     write_atomic(&dir.join(OUTPUT_FILE), &archive)?;
+    warn_about_functions(&scripts);
     warn_about_messages(&scripts);
     for (index, script) in scripts.iter().enumerate() {
         warn_about_names(script, &targets, index);
@@ -114,6 +115,16 @@ fn messages(programs: &[&Program]) -> BTreeMap<String, String> {
         messages.entry(message_id(name)).or_insert_with(|| name.clone());
     }
     messages
+}
+
+/// A function that is missing in the editor is confusing, unless `spc` says so. Most likely, the call was forgotten.
+fn warn_about_functions(scripts: &[Compiled]) {
+    for Compiled { program, shown_path, source } in scripts {
+        for (name, span) in &program.unused {
+            let message = format!("no `on` block uses `{name}`, so it is left out of the project");
+            eprintln!("warning: {}", Diagnostic { span: *span, message }.render(shown_path, source));
+        }
+    }
 }
 
 /// A message that is only sent or only received does nothing, which is most likely a spelling mistake.

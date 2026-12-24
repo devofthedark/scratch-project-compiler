@@ -1,5 +1,3 @@
-define "abs %s" (n)
-  data_setvariableto VALUE=@n VARIABLE=__scratch_compiler_function_return_value_.
 define "pow %s %s" (base, power) at once
   control_if CONDITION=(operator_or OPERAND1=(operator_not OPERAND=(operator_equals OPERAND1=(operator_mathop NUM=@power OPERATOR="floor") OPERAND2=@power)) OPERAND2=(operator_gt OPERAND1=(operator_mathop NUM=@power OPERATOR="abs") OPERAND2=9007199254740991))
     control_if CONDITION=(operator_lt OPERAND1=@base OPERAND2=0)

@@ -468,6 +468,35 @@ fn messages_reach_every_target() {
 }
 
 #[test]
+fn unused_functions_are_reported() {
+    let dir = project();
+    let path = dir.path();
+    ok(path, &["sprite", "new", "cat"]);
+    let script = "fn twice(num n) -> num { return n * 2; }\n\
+        fn show(num n) { say(n); }\n\
+        fn hop() [stdcall] { __scratch_stdcall_hook_void(\"motion_ifonedgebounce\"); }\n\
+        fn inner() { show(1); }\n\
+        fn outer() { inner(); }\n\
+        fn again() { again(); }\n\
+        on started { show(twice(2)); }\n";
+    fs::write(path.join("cat/script.spc"), script).unwrap();
+    let out = spc(path, &[]);
+    assert!(out.status.success());
+    let warnings = String::from_utf8_lossy(&out.stderr);
+    for (place, name) in [("4:4", "inner"), ("5:4", "outer"), ("6:4", "again")] {
+        let warning = format!(
+            "warning: cat/script.spc:{place}: no `on` block uses `{name}`, so it is left out of the project"
+        );
+        assert!(warnings.contains(&warning), "{warnings}");
+    }
+    // `twice` is used, but copied, and `hop` never has a block of its own.
+    assert_eq!(warnings.matches("warning:").count(), 3, "{warnings}");
+    let blocks = &read_sb3(path).0["targets"][1]["blocks"];
+    let blocks = blocks.as_object().unwrap().values();
+    assert_eq!(blocks.filter(|block| block["opcode"] == "procedures_definition").count(), 1);
+}
+
+#[test]
 fn misspelled_messages_are_reported() {
     let dir = project();
     let path = dir.path();

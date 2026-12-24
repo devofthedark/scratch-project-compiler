@@ -124,6 +124,8 @@ project is stopped, for example in the editor before the green flag is clicked.
 - A call to a function that only returns a small calculation, such as `add` at the top, costs nothing: the calculation
   goes where the call was, and that is also what you see in the editor. This does not happen if the statement calls
   another function that has to run first, or for blocks that wait, such as `sleep`.
+- A function that no `on` block uses, directly or through other functions, is left out of the project, and `spc` warns
+  about it. One that is copied to every place that calls it has no block of its own in the editor either.
 - A variable only exists inside the `{ }` that creates it, so two loops can both have an `i`. To use a variable after an
   `if` or a loop, create it before. A name cannot be used again while its variable still exists, except that a function
   can have its own variable with the name of one outside it.

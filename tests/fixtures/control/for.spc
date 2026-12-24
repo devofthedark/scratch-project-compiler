@@ -13,4 +13,5 @@ on started {
     }
     let n = 1;
     for (n = 5; n < 100; n = limit(n)) { }
+    n = find(3);
 }

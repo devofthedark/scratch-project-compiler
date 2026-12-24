@@ -5,4 +5,5 @@ fn move_to_random() { move_to("_random_"); }
 fn move_to_mouse() { move_to("_mouse_"); }
 on started {
     move_to_random();
+    move_to_mouse();
 }

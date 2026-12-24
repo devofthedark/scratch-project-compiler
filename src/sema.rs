@@ -164,8 +164,10 @@ pub struct Function {
     pub body: FunctionBody,
     /// Comes with the compiler, instead of from the script.
     pub in_library: bool,
-    /// Whether the script needs it. Always true for functions of the script itself.
+    /// Whether an `on` block calls it, directly or through other functions.
     pub used: bool,
+    /// Where its name is.
+    pub span: Span,
     /// Whether it uses a block that the stage does not have.
     sprite_only: bool,
     /// Whether other scripts can run in the middle of it. Without screen refresh they still can, but only once it has
@@ -456,7 +458,8 @@ impl Checker<'_> {
             returns: function.returns,
             body: FunctionBody::Block { statements: Vec::new(), calls_itself: false },
             in_library: self.in_library,
-            used: !self.in_library,
+            used: false,
+            span: name.span,
             sprite_only: false,
             pauses: false,
             no_refresh: function.no_refresh,
@@ -615,10 +618,9 @@ impl Checker<'_> {
         }
     }
 
-    /// Finds the functions of the library that the script needs.
+    /// Finds the functions that the script needs.
     fn mark_used(&mut self, events: &[EventScript]) {
         let mut waiting: Vec<usize> = events.iter().flat_map(|event| &event.calls).copied().collect();
-        waiting.extend((0..self.functions.len()).filter(|index| self.functions[*index].used));
         let mut seen = BTreeSet::new();
         while let Some(index) = waiting.pop() {
             if seen.insert(index) {

@@ -3,7 +3,9 @@
 use std::collections::BTreeSet;
 
 use crate::blocks;
-use crate::lower::{Block, HookBlock, HookInput, Live, Value, VarRef, collect_reads, needed_before};
+use crate::lower::{
+    Block, EventScript, HookBlock, HookInput, Live, Procedure, Value, VarRef, collect_reads, needed_before,
+};
 
 /// Lets blocks read the result of a call where the call left it, instead of from a copy in a temporary variable.
 ///
@@ -170,4 +172,26 @@ pub fn drop_last_stop(blocks: &mut Vec<Block>) {
         }
         _ => {}
     }
+}
+
+/// Removes the custom blocks that no script gets to, such as those of functions that were copied to every call.
+pub fn drop_uncalled(procedures: &mut Vec<Procedure>, scripts: &[EventScript]) {
+    let mut called = BTreeSet::new();
+    let mut waiting: Vec<&[Block]> = scripts.iter().map(|script| &script.body[..]).collect();
+    while let Some(blocks) = waiting.pop() {
+        for block in blocks {
+            match block {
+                Block::Call { proccode, .. } => {
+                    if called.insert(proccode.clone()) {
+                        let procedure = procedures.iter().find(|procedure| procedure.proccode == *proccode);
+                        waiting.push(&procedure.expect("every call has a custom block").body);
+                    }
+                }
+                Block::If(_, body, otherwise) => waiting.extend([&body[..], &otherwise[..]]),
+                Block::RepeatUntil(_, body) | Block::Repeat(_, body) => waiting.push(body),
+                _ => {}
+            }
+        }
+    }
+    procedures.retain(|procedure| called.contains(&procedure.proccode));
 }

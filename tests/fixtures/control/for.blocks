@@ -30,3 +30,5 @@ event_whenflagclicked
   control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$n OPERAND2=100))
     procedures_call "limit %s" arg_0=$n
     data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=n
+  procedures_call "find %s" arg_0=3
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=n

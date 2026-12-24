@@ -61,6 +61,8 @@ pub struct Program {
     pub received: Vec<(String, Span)>,
     /// The written-out names of other things in the project.
     pub names: Vec<NameUse>,
+    /// The functions of the script that are left out because nothing needs them, and where they are.
+    pub unused: Vec<(String, Span)>,
 }
 
 /// A value that is written out in the script.
@@ -291,6 +293,7 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
         return Err(error);
     }
     procedures.extend(std::mem::take(&mut lowerer.searches).into_values());
+    optimize::drop_uncalled(&mut procedures, &scripts);
     let mut initial = BTreeMap::new();
     let mut reset = Vec::new();
     let nothing = Params::Filled(Vec::new());
@@ -316,8 +319,13 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
     used.extend(stacks.into_values());
     created.retain(|variable| !variable.name.starts_with(COMPILER_PREFIX) || used.contains(variable));
     let (lists, variables) = created.into_iter().partition(|variable| variable.is_list);
+    // The library is meant to have more than a script needs, and `[stdcall]` functions are never blocks of their own.
+    let unused = script.functions.iter().filter(|function| {
+        !function.used && !function.in_library && matches!(function.body, FunctionBody::Block { .. })
+    });
     Ok(Program {
         is_stage: target == ".",
+        unused: unused.map(|function| (function.name.clone(), function.span)).collect(),
         variables,
         initial,
         lists,
