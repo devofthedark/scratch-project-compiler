@@ -1047,8 +1047,8 @@ impl Checker<'_> {
                 if self.find_param(&name.text).is_some() {
                     let mut message = format!("cannot assign to parameter `{}`", name.text);
                     if !fields.is_empty() {
-                        message += "; copy it to a variable first, as in `let copy = ";
-                        message += &format!("{};`", name.text);
+                        message +=
+                            &format!("; copy it to a variable first, as in `let copy = {};`", name.text);
                     }
                     return fail(name.span, message);
                 }
