@@ -244,7 +244,7 @@ on started {
 ```
 
 `let names = ["Ann", "Bo"];` creates a list with items in it. All items have the same type. An empty list needs its type
-written down: `num[]`, `str[]` or `bool[]`.
+written down: `num[]`, `str[]`, `bool[]`, or a [struct](#structs) such as `Enemy[]`.
 
 The first item is number 0, so the last one is `scores[length(scores) - 1]`. Scratch counts from 1, so in the editor
 every number is one higher. The letters of a text also start at 1, as in `letter_of(1, name)`.
@@ -268,6 +268,9 @@ every number is one higher. The letters of a text also start at 1, as in `letter
 - A list cannot be copied, compared, or given to or returned by a function. Declare it above the functions that use it.
 - A function that calls itself cannot create a list, but can use one from outside.
 - A list holds at most 200,000 items. Adding more does nothing.
+- A list of structs works the same way, and `enemies[0].hp -= 1` changes one field of an item. `contains` and `index_of`
+  cannot look for a struct, so use a loop that compares the fields you need. The editor shows a list for each value, such
+  as `enemies.hp`.
 
 ## Scratch blocks
 

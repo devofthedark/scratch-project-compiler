@@ -277,6 +277,8 @@ pub enum Operand {
 pub enum StructValue {
     Variables(Vec<VarId>),
     Params(Range<usize>),
+    /// The item with the same index in each of these lists.
+    Item(Vec<VarId>, Box<Expr>),
     /// The value of each field.
     New(Vec<Operand>),
     Call(Call),
@@ -332,6 +334,7 @@ impl<'a> Piece<'a> {
             },
             Piece::Struct(value) => match value {
                 StructValue::Variables(_) | StructValue::Params(_) => Vec::new(),
+                StructValue::Item(_, index) => vec![Piece::One(index)],
                 StructValue::New(fields) => fields.iter().map(Piece::from).collect(),
                 StructValue::Call(call) => call.args.iter().map(Piece::from).collect(),
                 StructValue::Part(value, _) => vec![Piece::Struct(value)],
@@ -346,16 +349,16 @@ pub enum Stmt {
     Set(Vec<VarId>, Operand),
     /// Adds to a variable.
     Change(VarId, Expr),
-    /// Replaces everything in a list.
-    Fill(VarId, Vec<Expr>),
-    Add(VarId, Expr),
+    /// Replaces everything in a list. If its items are structs, there is a Scratch list for each part of them.
+    Fill(Vec<VarId>, Vec<Operand>),
+    Add(Vec<VarId>, Operand),
     /// List, index, value.
-    Insert(VarId, Expr, Expr),
-    Replace(VarId, Expr, Expr),
+    Insert(Vec<VarId>, Expr, Operand),
+    Replace(Vec<VarId>, Expr, Operand),
     /// `list[index] += value`, or with another operator. The index is only worked out once. Adding to a list of texts
     /// joins them.
     Update(VarId, Expr, BinaryOp, Expr),
-    Remove(VarId, Expr),
+    Remove(Vec<VarId>, Expr),
     Call(Call),
     Hook(Hook),
     Break,
@@ -790,15 +793,24 @@ impl Checker<'_> {
             return fail(statement.span, message);
         };
         // These values are part of the project, and are there before anything runs.
-        let is_literal = |value: &Expr| matches!(value, Expr::Number(_) | Expr::Text(_) | Expr::Bool(_));
         match self.statement(statement)? {
             Stmt::Set(ids, checked) if is_written_out(&checked) => {
                 Ok(ids.into_iter().zip(single_values(checked).into_iter().map(Initial::Value)).collect())
             }
-            Stmt::Fill(id, items) => {
+            Stmt::Fill(ids, items) => {
                 let ast::ExprKind::List(written) = &value.kind else { unreachable!("only a list fills one") };
-                match items.iter().position(|item| !is_literal(item)) {
-                    None => Ok(vec![(id, Initial::List(items))]),
+                match items.iter().position(|item| !is_written_out(item)) {
+                    None => {
+                        let mut lists: Vec<(VarId, Vec<Expr>)> =
+                            ids.into_iter().map(|id| (id, Vec::new())).collect();
+                        for item in items {
+                            lists
+                                .iter_mut()
+                                .zip(single_values(item))
+                                .for_each(|((_, list), value)| list.push(value));
+                        }
+                        Ok(lists.into_iter().map(|(id, items)| (id, Initial::List(items))).collect())
+                    }
                     Some(index) => fail(
                         written[index].span,
                         "the items of a list outside an `on` block have to be written out, such as 0 or \"\"; \
@@ -997,16 +1009,11 @@ impl Checker<'_> {
                 let ty = ty.as_ref().map(|ty| self.resolve(ty)).transpose()?;
                 // Checked before the name exists, so that a variable cannot be used in its own declaration.
                 if let ast::ExprKind::List(items) = &value.kind {
-                    let ty = match ty {
-                        Some(Ty::One(ty)) => Some(ty),
-                        Some(Ty::Struct(_)) => return fail(name.span, "a list cannot hold structs yet"),
-                        None => None,
-                    };
                     let (items, ty) = self.list(name, ty, *is_list, items, value.span)?;
                     if let Some(function) = &mut self.current {
                         function.list.get_or_insert_with(|| name.clone());
                     }
-                    return Ok(Stmt::Fill(self.declare(&name.text, Ty::One(ty), true, scope)[0], items));
+                    return Ok(Stmt::Fill(self.declare(&name.text, ty, true, scope), items));
                 }
                 if *is_list {
                     let message =
@@ -1134,19 +1141,22 @@ impl Checker<'_> {
         op: Option<BinaryOp>,
         value: &ast::Expr,
     ) -> Result<Stmt> {
-        let (id, ty) = self.list_variable(list)?;
-        self.fields(Ty::One(ty), fields)?;
-        let item = format!("{}[...]", list.text);
-        let adds_text = (op, ty) == (Some(BinaryOp::Add), Type::Str);
-        if op.is_some() && !adds_text {
-            self.check_changes_number(Ty::One(ty), list.span, &item)?;
+        let (lists, ty) = self.list_variable(list)?;
+        let (range, ty) = self.fields(ty, fields)?;
+        let lists = lists[range].to_vec();
+        let Some(op) = op else {
+            let index = self.list_index(list, index)?;
+            return Ok(Stmt::Replace(lists, index, self.expect_any(value, ty)?));
+        };
+        let path: String = fields.iter().map(|field| format!(".{}", field.text)).collect();
+        let item = format!("{}[...]{path}", list.text);
+        let adds_text = (op, ty) == (BinaryOp::Add, Ty::One(Type::Str));
+        if !adds_text {
+            self.check_changes_number(ty, list.span, &item)?;
         }
         let index = self.list_index(list, index)?;
-        let value = if adds_text { self.added_text(value, &item)? } else { self.expect(value, ty)? };
-        Ok(match op {
-            Some(op) => Stmt::Update(id, index, op, value),
-            None => Stmt::Replace(id, index, value),
-        })
+        let value = if adds_text { self.added_text(value, &item)? } else { self.expect(value, Type::Num)? };
+        Ok(Stmt::Update(lists[0], index, op, value))
     }
 
     /// Fails if a variable or item that is changed with `-=` or the like does not hold a number.
@@ -1179,12 +1189,13 @@ impl Checker<'_> {
     fn list(
         &mut self,
         name: &ast::Name,
-        ty: Option<Type>,
+        ty: Option<Ty>,
         is_list: bool,
         items: &[ast::Expr],
         span: Span,
-    ) -> Result<(Vec<Expr>, Type)> {
+    ) -> Result<(Vec<Operand>, Ty)> {
         if let Some(ty) = ty.filter(|_| !is_list) {
+            let ty = self.type_name(ty);
             return fail(
                 span,
                 format!("expected {ty}, found a list; write `{ty}[] {}` to store it", name.text),
@@ -1193,15 +1204,22 @@ impl Checker<'_> {
         let mut checked = Vec::new();
         let mut ty = ty;
         for item in items {
-            let (value, found) = self.expr(item)?;
+            let (value, found) = self.value(item)?;
             let expected = *ty.get_or_insert(found);
-            if found != expected && matches!(value, Expr::Number(_) | Expr::Text(_) | Expr::Bool(_)) {
+            let is_struct = [found, expected].iter().any(|ty| matches!(ty, Ty::Struct(_)));
+            if found != expected && (is_struct || is_written_out(&value)) {
+                let (expected, found) = (self.type_name(expected), self.type_name(found));
                 return fail(
                     item.span,
                     format!("expected {expected}, found {found}; all items need the same type"),
                 );
             }
-            checked.push(Self::has_type(item, (value, found), expected)?);
+            checked.push(match (value, found, expected) {
+                (Operand::One(value), Ty::One(found), Ty::One(expected)) => {
+                    Operand::One(Self::has_type(item, (value, found), expected)?)
+                }
+                (value, ..) => value,
+            });
         }
         match ty {
             Some(ty) => Ok((checked, ty)),
@@ -1215,14 +1233,12 @@ impl Checker<'_> {
         }
     }
 
-    /// The list with this name, and the type of its items.
-    fn list_variable(&self, name: &ast::Name) -> Result<(VarId, Type)> {
+    /// The Scratch lists for the list with this name, and the type of its items.
+    fn list_variable(&self, name: &ast::Name) -> Result<(Vec<VarId>, Ty)> {
         let param = self.find_param(&name.text).map(|param| param.ty);
         let ty = match (param, self.find_variable(&name.text)) {
             (Some(ty), _) => ty,
-            (None, Some(Binding { ty: Ty::One(ty), is_list: true, parts, .. })) => {
-                return Ok((parts[0], *ty));
-            }
+            (None, Some(Binding { ty, is_list: true, parts, .. })) => return Ok((parts.clone(), *ty)),
             (None, Some(binding)) => binding.ty,
             (None, None) => return fail(name.span, self.missing_variable(&name.text)),
         };
@@ -1260,40 +1276,46 @@ impl Checker<'_> {
     }
 
     /// The list that a call is about, the type of its items, and the other arguments.
-    fn list_call<'c>(&self, call: &'c ast::Call) -> Result<(ast::Name, VarId, Type, &'c [ast::Expr])> {
+    fn list_call<'c>(&self, call: &'c ast::Call) -> Result<(ast::Name, Vec<VarId>, Ty, &'c [ast::Expr])> {
         let (list, args) = call.args.split_first().expect("`is_list_call` found a list");
         let ast::ExprKind::Variable(text) = &list.kind else { unreachable!("`is_list_call` found a list") };
         let list = ast::Name { text: text.clone(), span: list.span };
-        let (id, ty) = self.list_variable(&list)?;
+        let (lists, ty) = self.list_variable(&list)?;
         let (_, params) = LIST_FUNCTIONS.iter().find(|(name, _)| *name == call.name.text).expect("checked");
         if args.len() != params.len() {
             let params: String = params.iter().map(|param| format!(", {param}")).collect();
             let message = format!("write this as `{}({}{params})`", call.name.text, list.text);
             return fail(call.name.span, message);
         }
-        Ok((list, id, ty, args))
+        Ok((list, lists, ty, args))
     }
 
     /// A call that changes a list.
     fn list_command(&mut self, call: &ast::Call) -> Result<Stmt> {
-        let (list, id, ty, args) = self.list_call(call)?;
+        let (list, lists, ty, args) = self.list_call(call)?;
         Ok(match (call.name.text.as_str(), args) {
-            ("add", [value]) => Stmt::Add(id, self.expect(value, ty)?),
+            ("add", [value]) => Stmt::Add(lists, self.expect_any(value, ty)?),
             ("insert", [index, value]) => {
-                Stmt::Insert(id, self.list_index(&list, index)?, self.expect(value, ty)?)
+                Stmt::Insert(lists, self.list_index(&list, index)?, self.expect_any(value, ty)?)
             }
-            ("remove", [index]) => Stmt::Remove(id, self.list_index(&list, index)?),
-            ("clear", []) => Stmt::Fill(id, Vec::new()),
+            ("remove", [index]) => Stmt::Remove(lists, self.list_index(&list, index)?),
+            ("clear", []) => Stmt::Fill(lists, Vec::new()),
             _ => return fail(call.name.span, format!("the value of `{}` is not used", call.name.text)),
         })
     }
 
     /// A call that finds something out about a list.
     fn list_value(&mut self, call: &ast::Call) -> Result<(Expr, Type)> {
-        let (_, id, ty, args) = self.list_call(call)?;
+        let (_, lists, ty, args) = self.list_call(call)?;
+        let id = lists[0];
         Ok(match (call.name.text.as_str(), args) {
             ("length", []) => (Expr::Length(id), Type::Num),
             (name @ ("contains" | "index_of"), [value]) => {
+                let Ty::One(ty) = ty else {
+                    let message =
+                        format!("`{name}` cannot compare structs; use a loop that looks at their fields");
+                    return fail(call.name.span, message);
+                };
                 let value = self.expect(value, ty)?;
                 let search = if ty == Type::Str && may_be_number(&value) {
                     // This takes a loop.
@@ -1403,8 +1425,13 @@ impl Checker<'_> {
                 return fail(expr.span, message);
             }
             ExprKind::Item { list, index } => {
-                let (id, ty) = self.list_variable(list)?;
-                (Expr::Item(id, Box::new(self.list_index(list, index)?)), ty)
+                let (lists, ty) = self.list_variable(list)?;
+                let index = Box::new(self.list_index(list, index)?);
+                let value = match ty {
+                    Ty::One(_) => Operand::One(Expr::Item(lists[0], index)),
+                    Ty::Struct(_) => Operand::Struct(StructValue::Item(lists, index)),
+                };
+                return Ok((value, ty));
             }
             ExprKind::Call(call) if self.is_list_call(call) => self.list_value(call)?,
             ExprKind::Call(call) => {
@@ -1887,6 +1914,7 @@ fn part(value: StructValue, range: Range<usize>, ty: Ty) -> Operand {
     let value = match value {
         StructValue::Variables(variables) => StructValue::Variables(variables[range].to_vec()),
         StructValue::Params(all) => StructValue::Params(all.start + range.start..all.start + range.end),
+        StructValue::Item(lists, index) => StructValue::Item(lists[range].to_vec(), index),
         StructValue::Part(value, all) => {
             StructValue::Part(value, all.start + range.start..all.start + range.end)
         }
@@ -1898,6 +1926,7 @@ fn part(value: StructValue, range: Range<usize>, ty: Ty) -> Operand {
     Operand::One(match value {
         StructValue::Variables(variables) => Expr::Variable(variables[0]),
         StructValue::Params(range) => Expr::Param(range.start),
+        StructValue::Item(lists, index) => Expr::Item(lists[0], index),
         StructValue::Part(value, range) => Expr::Part(value, range.start),
         StructValue::New(_) | StructValue::Call(_) => unreachable!("these were wrapped above"),
     })

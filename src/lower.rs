@@ -324,7 +324,11 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
                 Literal::new(value)
             }
             Initial::List(items) => {
-                lowerer.fill(&variable, items, &nothing, &mut reset);
+                reset.push(Block::Clear(variable.clone()));
+                for item in items {
+                    let item = lowerer.expr(item, &nothing, &mut Vec::new());
+                    reset.push(Block::Append(variable.clone(), item));
+                }
                 Literal::List(items.iter().map(Literal::new).collect())
             }
         };
@@ -625,6 +629,10 @@ impl Lowerer<'_> {
         self.variables[&(id, copy)].clone()
     }
 
+    fn variables(&self, ids: &[VarId]) -> Vec<VarRef> {
+        ids.iter().map(|id| self.variable(*id)).collect()
+    }
+
     fn call(&self, function: FunctionId, args: Vec<Value>) -> Block {
         let copy = self.copies.copy(function.0, self.event);
         Block::Call { proccode: self.proccodes[&(function.0, copy)].clone(), args }
@@ -650,28 +658,35 @@ impl Lowerer<'_> {
         match statement {
             Stmt::Set(variables, value) => {
                 let values = self.last_operand(value, params, out);
-                let variables: Vec<VarRef> = variables.iter().map(|id| self.variable(*id)).collect();
+                let variables = self.variables(variables);
                 self.write_together(&variables, values, out, Block::Set);
             }
             Stmt::Change(variable, value) => {
                 let value = self.last_expr(value, params, out);
                 out.push(Block::Change(self.variable(*variable), value));
             }
-            Stmt::Fill(list, items) => {
-                let list = self.variable(*list);
-                self.fill(&list, items, params, out);
+            Stmt::Fill(lists, items) => {
+                let lists = self.variables(lists);
+                out.extend(lists.iter().cloned().map(Block::Clear));
+                // They are worked out one after the other.
+                for item in items {
+                    let values = self.last_operand(item, params, out);
+                    self.write_together(&lists, values, out, Block::Append);
+                }
             }
-            Stmt::Add(list, value) => {
-                let value = self.last_expr(value, params, out);
-                out.push(Block::Append(self.variable(*list), value));
+            Stmt::Add(lists, value) => {
+                let values = self.last_operand(value, params, out);
+                let lists = self.variables(lists);
+                self.write_together(&lists, values, out, Block::Append);
             }
-            Stmt::Insert(list, index, value) | Stmt::Replace(list, index, value) => {
+            Stmt::Insert(lists, index, value) | Stmt::Replace(lists, index, value) => {
                 let index = self.expr(index, params, out);
-                let value = self.last_expr(value, params, out);
-                let (list, position) = (self.variable(*list), position(index));
-                out.push(match statement {
-                    Stmt::Insert(..) => Block::Insert(list, position, value),
-                    _ => Block::Replace(list, position, value),
+                let lists = self.variables(lists);
+                let position = self.shared_position(index, &lists, true);
+                let values = self.last_operand(value, params, out);
+                self.write_together(&lists, values, out, |list, value| match statement {
+                    Stmt::Insert(..) => Block::Insert(list, position.clone(), value),
+                    _ => Block::Replace(list, position.clone(), value),
                 });
             }
             Stmt::Update(list, index, op, value) => {
@@ -692,9 +707,12 @@ impl Lowerer<'_> {
                 };
                 out.push(Block::Replace(list, position, changed));
             }
-            Stmt::Remove(list, index) => {
-                let index = self.last_expr(index, params, out);
-                out.push(Block::Remove(self.variable(*list), position(index)));
+            Stmt::Remove(lists, index) => {
+                let index = self.expr(index, params, out);
+                let lists = self.variables(lists);
+                let position = self.shared_position(index, &lists, true);
+                self.release_all(out);
+                out.extend(lists.into_iter().map(|list| Block::Remove(list, position.clone())));
             }
             Stmt::Call(call) => {
                 let args = self.operands(&call.args, params, out);
@@ -867,15 +885,6 @@ impl Lowerer<'_> {
         self.own_variable(&format!("loop {}", self.loops + 1))
     }
 
-    /// Replaces the items of a list. They are worked out one after the other.
-    fn fill(&mut self, list: &VarRef, items: &[Expr], params: &Params, out: &mut Vec<Block>) {
-        out.push(Block::Clear(list.clone()));
-        for item in items {
-            let item = self.last_expr(item, params, out);
-            out.push(Block::Append(list.clone(), item));
-        }
-    }
-
     /// The position of the first item that is the same text as `value`, or 0. Scratch's own block for this takes "07"
     /// and "7" for the same number, so it only gives the place to start looking.
     fn search(&mut self, list: VarRef, value: Value, out: &mut Vec<Block>) -> Value {
@@ -1025,7 +1034,13 @@ impl Lowerer<'_> {
     ) -> Vec<Value> {
         match value {
             StructValue::Variables(variables) => {
-                variables.iter().map(|variable| Value::Variable(self.variable(*variable))).collect()
+                self.variables(variables).into_iter().map(Value::Variable).collect()
+            }
+            StructValue::Item(lists, index) => {
+                let index = self.expr(index, params, out);
+                let lists = self.variables(lists);
+                let position = self.shared_position(index, &lists, false);
+                lists.into_iter().map(|list| Value::Item(list, Box::new(position.clone()))).collect()
             }
             StructValue::Params(range) => range.clone().map(|index| params.value(index)).collect(),
             StructValue::New(fields) => self.operands(fields, params, out),
@@ -1143,6 +1158,23 @@ impl Lowerer<'_> {
         }
     }
 
+    /// Where to find an item in all the lists that hold a part of it. `changes` is for a statement that changes them.
+    fn shared_position(&mut self, index: Value, lists: &[VarRef], changes: bool) -> Value {
+        // As in `i + 1`, which is not worth a variable.
+        const SMALL: usize = 3;
+        let position = position(index);
+        if lists.len() == 1 {
+            return position;
+        }
+        let mut reads = BTreeSet::new();
+        collect_reads(&position, &mut reads);
+        // A reporter such as `random` can differ each time it runs, but this is one item. A list that has changed can
+        // give another position too.
+        let can_differ =
+            contains_hook(&position, &|_| true) || changes && lists.iter().any(|list| reads.contains(list));
+        if can_differ || size(&position).1 > SMALL { self.reusable(position) } else { position }
+    }
+
     /// What a call to a function returns, without a custom block.
     fn inlined(&mut self, function: &sema::Function, args: Vec<Value>, out: &mut Vec<Block>) -> Vec<Value> {
         let FunctionBody::Block { statements, .. } = &function.body else {
@@ -1243,15 +1275,15 @@ impl Lowerer<'_> {
     /// between what would have been a call and the statement, so it does not matter that they read variables later.
     fn can_inline(&self, statement: &Stmt) -> bool {
         let values: Vec<Piece> = match statement {
-            Stmt::Set(_, value) | Stmt::Return(Some(value)) => vec![value.into()],
+            Stmt::Set(_, value) | Stmt::Add(_, value) | Stmt::Return(Some(value)) => vec![value.into()],
             Stmt::Change(_, value)
-            | Stmt::Add(_, value)
             | Stmt::Remove(_, value)
             | Stmt::If(value, ..)
             | Stmt::WaitUntil(value) => vec![value.into()],
-            Stmt::Insert(_, index, value)
-            | Stmt::Replace(_, index, value)
-            | Stmt::Update(_, index, _, value) => vec![index.into(), value.into()],
+            Stmt::Insert(_, index, value) | Stmt::Replace(_, index, value) => {
+                vec![index.into(), value.into()]
+            }
+            Stmt::Update(_, index, _, value) => vec![index.into(), value.into()],
             Stmt::Fill(_, items) => items.iter().map(Piece::from).collect(),
             Stmt::Call(call) => match &self.script.functions[call.function.0].body {
                 FunctionBody::Binding(hook) if checks_again(hook) => return false,
@@ -1298,6 +1330,8 @@ impl Lowerer<'_> {
             let (depth, blocks) = match piece {
                 Piece::Struct(StructValue::Variables(variables)) => (1, variables.len()),
                 Piece::Struct(StructValue::Params(range)) => (1, range.len()),
+                // The position can be worked out again for each part if it is small.
+                Piece::Struct(StructValue::Item(lists, _)) => (2, 4 * lists.len()),
                 Piece::Struct(StructValue::New(_) | StructValue::Part(..)) => (0, 0),
                 Piece::Struct(StructValue::Call(call)) => (*self.sizes.get(call.function.0)?)?,
                 Piece::One(expr) => self.own_size(expr)?,

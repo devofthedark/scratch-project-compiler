@@ -171,21 +171,28 @@ impl Finder {
 
     fn statement(&self, statement: &Stmt, facts: &mut Facts) {
         match statement {
-            Stmt::Set(ids, value) => {
+            Stmt::Set(ids, value) | Stmt::Add(ids, value) => {
                 facts.changes.extend(ids);
                 self.value(value, facts);
             }
-            Stmt::Change(id, value) | Stmt::Add(id, value) | Stmt::Remove(id, value) => {
+            Stmt::Change(id, value) => {
                 facts.changes.insert(*id);
                 self.value(value, facts);
             }
-            Stmt::Fill(id, items) => {
-                facts.changes.insert(*id);
+            Stmt::Remove(ids, index) => {
+                facts.changes.extend(ids);
+                self.value(index, facts);
+            }
+            Stmt::Fill(ids, items) => {
+                facts.changes.extend(ids);
                 items.iter().for_each(|item| self.value(item, facts));
             }
-            Stmt::Insert(id, index, value)
-            | Stmt::Replace(id, index, value)
-            | Stmt::Update(id, index, _, value) => {
+            Stmt::Insert(ids, index, value) | Stmt::Replace(ids, index, value) => {
+                facts.changes.extend(ids);
+                self.value(index, facts);
+                self.value(value, facts);
+            }
+            Stmt::Update(id, index, _, value) => {
                 facts.changes.insert(*id);
                 self.value(index, facts);
                 self.value(value, facts);
@@ -271,7 +278,7 @@ fn variables(value: Piece) -> Vec<VarId> {
             | Expr::Contains(id, ..)
             | Expr::IndexOf(id, ..),
         ) => vec![*id],
-        Piece::Struct(StructValue::Variables(ids)) => ids.clone(),
+        Piece::Struct(StructValue::Variables(ids) | StructValue::Item(ids, _)) => ids.clone(),
         _ => Vec::new(),
     }
 }

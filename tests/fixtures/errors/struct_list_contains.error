@@ -1,0 +1,1 @@
+2:34: `contains` cannot compare structs; use a loop that looks at their fields

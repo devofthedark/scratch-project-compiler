@@ -1,0 +1,1 @@
+struct A { str s; } A[] a = []; on started { a[0].s = 1; }
