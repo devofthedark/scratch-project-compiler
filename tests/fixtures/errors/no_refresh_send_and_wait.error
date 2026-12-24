@@ -1,0 +1,1 @@
+1:37: `send_and_wait` cannot be used in a [no_refresh] function, because the whole project would freeze while it waits

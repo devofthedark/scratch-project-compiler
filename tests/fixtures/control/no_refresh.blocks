@@ -1,0 +1,21 @@
+define "double %s" (n) at once
+  data_setvariableto VALUE=(operator_multiply NUM1=@n NUM2=2) VARIABLE=__scratch_compiler_function_return_value_.
+  control_stop STOP_OPTION="this script"
+define "step" ()
+  motion_movesteps STEPS=1
+define "walk %s" (steps) at once
+  data_setvariableto VALUE=0 VARIABLE=i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$i OPERAND2=@steps))
+    procedures_call "step"
+    data_changevariableby VALUE=1 VARIABLE=i
+define "walk (clicked) %s" (steps) at once
+  data_setvariableto VALUE=0 VARIABLE=walk (clicked).i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$walk (clicked).i OPERAND2=@steps))
+    procedures_call "step"
+    data_changevariableby VALUE=1 VARIABLE=walk (clicked).i
+event_whenflagclicked
+  procedures_call "double %s" arg_0=5
+  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+  procedures_call "walk %s" arg_0=$__scratch_compiler_tmp_var_0_.
+event_whenstageclicked
+  procedures_call "walk (clicked) %s" arg_0=3

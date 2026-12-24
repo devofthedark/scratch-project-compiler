@@ -43,6 +43,8 @@ pub struct Function {
     pub params: Vec<Param>,
     pub returns: Option<Type>,
     pub stdcall: bool,
+    /// Whether it is marked `[no_refresh]`. Never together with `stdcall`.
+    pub no_refresh: bool,
     pub body: Vec<Stmt>,
 }
 

@@ -113,15 +113,23 @@ impl Parser {
             None => None,
         };
         let bracket = self.accept("[");
-        let stdcall = bracket.is_some();
+        let (mut stdcall, mut no_refresh) = (false, false);
         if let Some(bracket) = bracket {
             if self.at("]") {
                 return fail(bracket, "a function cannot return a list");
             }
-            self.expect("stdcall")?;
+            stdcall = self.accept("stdcall").is_some();
+            // Not a keyword, so that scripts can still use the name for something else.
+            no_refresh = matches!(&self.peek().kind, TokenKind::Identifier(name) if name == "no_refresh");
+            if stdcall == no_refresh {
+                return Err(self.expected(if stdcall { "`]`" } else { "`stdcall` or `no_refresh`" }));
+            }
+            if no_refresh {
+                self.advance();
+            }
             self.expect("]")?;
         }
-        Ok(Function { name, params, returns, stdcall, body: self.block()? })
+        Ok(Function { name, params, returns, stdcall, no_refresh, body: self.block()? })
     }
 
     fn event(&mut self) -> Result<Event> {
@@ -552,6 +560,10 @@ mod tests {
         assert!(error("f(1 2);").starts_with("expected `,` or `)`"));
         assert!(error("fn f(a) { }").contains("parameter type"));
         assert!(parse("fn f(bool a) -> str { }").is_ok());
+        assert!(parse("fn f() [no_refresh] { } fn g() -> num [no_refresh] { let no_refresh = 1; }").is_ok());
+        assert!(error("fn f() [fast] { }").starts_with("expected `stdcall` or `no_refresh`, found `fast`"));
+        assert!(error("fn f() [stdcall, no_refresh] { }").starts_with("expected `]`, found `,`"));
+        assert!(error("fn f() [stdcall no_refresh] { }").starts_with("expected `]`, found `no_refresh`"));
         assert!(error("fn f() -> { }").starts_with("expected a return type"));
         assert!(error("let num a = 1;").starts_with("expected a variable name"));
         assert!(error("a + 1;").starts_with("expected `=` or `(`"));

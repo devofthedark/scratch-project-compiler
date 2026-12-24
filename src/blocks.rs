@@ -160,16 +160,25 @@ const EXTENSIONS: [&str; 11] = [
     "wedo2",
 ];
 
-/// The blocks after which other scripts may run before this one goes on.
-const PAUSES: [&str; 14] = [
+/// The blocks that wait by checking again and again whether they are done. Without screen refresh, Scratch does that
+/// without letting anything else run in between, so the whole project freezes.
+const CHECKS_AGAIN: [&str; 10] = [
     "control_wait",
     "control_wait_until",
     "event_broadcastandwait",
-    "looks_sayforsecs",
     "looks_switchbackdroptoandwait",
-    "looks_thinkforsecs",
     "motion_glidesecstoxy",
     "motion_glideto",
+    "music_midiPlayDrumForBeats",
+    "music_playDrumForBeats",
+    "music_playNoteForBeats",
+    "music_restForBeats",
+];
+
+/// The other blocks after which other scripts may run before this one goes on.
+const PAUSES: [&str; 8] = [
+    "looks_sayforsecs",
+    "looks_thinkforsecs",
     "sensing_askandwait",
     "sound_changeeffectby",
     "sound_changevolumeby",
@@ -180,7 +189,12 @@ const PAUSES: [&str; 14] = [
 
 /// Whether other scripts can run in the middle of this block. Extensions could do anything.
 pub fn pauses(opcode: &str) -> bool {
-    PAUSES.contains(&opcode) || is_unchecked(opcode)
+    PAUSES.contains(&opcode) || needs_refresh(opcode) || is_unchecked(opcode)
+}
+
+/// Whether this block freezes the project in a function that runs without screen refresh.
+pub fn needs_refresh(opcode: &str) -> bool {
+    CHECKS_AGAIN.contains(&opcode)
 }
 
 /// The extension that a block belongs to.

@@ -253,7 +253,7 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
                 proccode,
                 params: function.params.iter().map(|(name, _)| name.clone()).collect(),
                 // Library functions that only work something out have nothing to show in between.
-                warp: function.in_library && !runs_scratch_blocks(&body),
+                warp: function.no_refresh || function.in_library && !runs_scratch_blocks(&body),
                 body: keep_going_after_caps(body),
             });
         }

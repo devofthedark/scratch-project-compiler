@@ -126,6 +126,8 @@ project is stopped, for example in the editor before the green flag is clicked.
 - The names of keys, messages and backdrops in `on` and `send` have to be written out. `spc` warns about a message that is
   only sent or only received.
 - `[stdcall]` functions stand for a single Scratch block, like most of the ones below.
+- `[no_refresh]` functions run all at once, without updating the screen in between. See
+  [below](#functions-that-run-at-once).
 
 Some things work differently from most languages, because of how Scratch runs projects:
 
@@ -143,6 +145,31 @@ Some things work differently from most languages, because of how Scratch runs pr
 
 A function that calls itself keeps its variables in a Scratch list, which holds 200,000 values. Going deeper than
 that gives wrong results without an error.
+
+### Functions that run at once
+
+Scratch updates the screen after a round of a loop that moves or changes something. That is what makes an animation
+visible, but it slows down everything else: while any sprite is moving, a loop in another script only gets about one
+round for each of the 30 updates in a second. Write `[no_refresh]` before the `{` of a function that should not wait for
+the screen, such as a long calculation or a drawing that should appear in one go:
+
+```
+fn sum_up_to(num last) -> num [no_refresh] {
+    let sum = 0;
+    for (let i = 1; i <= last; i++) { sum += i; }
+    return sum;
+}
+on started { say(sum_up_to(1000)); }
+```
+
+- This is the "Run without screen refresh" setting of a custom block. The functions that it calls also run that way while
+  it calls them.
+- Nothing else in the project can run at the same time, so keep these functions short. After half a second, Scratch lets
+  the other scripts run and updates the screen once, and then goes on.
+- For the same reason, do not use one for a loop that waits for something, such as `while (!mouse_down()) { }`, or for
+  one that never ends.
+- `sleep`, `wait_until`, `send_and_wait` and the `glide_to` functions would freeze the project, so using them here is an
+  error, also through another function. Waiting for an answer, a sound or a bubble is fine.
 
 ## Lists
 

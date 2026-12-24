@@ -168,8 +168,13 @@ pub struct Function {
     pub used: bool,
     /// Whether it uses a block that the stage does not have.
     sprite_only: bool,
-    /// Whether other scripts can run in the middle of it.
+    /// Whether other scripts can run in the middle of it. Without screen refresh they still can, but only once it has
+    /// taken half a second.
     pub pauses: bool,
+    /// Whether it runs without screen refresh, because it is marked `[no_refresh]`.
+    pub no_refresh: bool,
+    /// Something it uses that would freeze the project without screen refresh.
+    needs_refresh: Option<String>,
     /// The functions it calls directly, as indexes.
     pub calls: BTreeSet<usize>,
 }
@@ -326,6 +331,7 @@ pub fn check(
         is_stage: stage.is_none(),
         calls: BTreeSet::new(),
         pauses: false,
+        needs_refresh: None,
         sent: Vec::new(),
         received: Vec::new(),
         names: Vec::new(),
@@ -370,6 +376,8 @@ struct Checker<'a> {
     calls: BTreeSet<usize>,
     /// Whether anything so far in the current function lets other scripts run.
     pauses: bool,
+    /// The first thing in the current function that would freeze the project without screen refresh.
+    needs_refresh: Option<String>,
     sent: Vec<(String, Span)>,
     received: Vec<(String, Span)>,
     names: Vec<NameUse>,
@@ -382,6 +390,7 @@ struct Current {
     params: Vec<(String, Type)>,
     returns: Option<Type>,
     is_binding: bool,
+    no_refresh: bool,
     calls_itself: bool,
     sprite_only: bool,
     /// The first list it declares.
@@ -430,12 +439,14 @@ impl Checker<'_> {
             params: params.clone(),
             returns: function.returns,
             is_binding: function.stdcall,
+            no_refresh: function.no_refresh,
             calls_itself: false,
             sprite_only: false,
             list: None,
         });
         self.calls.clear();
         self.pauses = false;
+        self.needs_refresh = None;
         let mut registered = Function {
             name: name.text.clone(),
             params,
@@ -445,10 +456,15 @@ impl Checker<'_> {
             used: !self.in_library,
             sprite_only: false,
             pauses: false,
+            no_refresh: function.no_refresh,
+            needs_refresh: None,
             calls: BTreeSet::new(),
         };
         let body = if function.stdcall {
-            FunctionBody::Binding(self.binding(function)?)
+            let hook = self.binding(function)?;
+            // Scripts know the function, and not the block behind it.
+            self.needs_refresh = self.needs_refresh.take().map(|_| name.text.clone());
+            FunctionBody::Binding(hook)
         } else {
             // Registered before its body is checked, so that it can call itself.
             self.functions.push(registered);
@@ -477,7 +493,9 @@ impl Checker<'_> {
         };
         let sprite_only = self.current.take().is_some_and(|current| current.sprite_only);
         let calls = std::mem::take(&mut self.calls);
-        self.functions.push(Function { body, sprite_only, pauses: self.pauses, calls, ..registered });
+        let needs_refresh = self.needs_refresh.take();
+        let pauses = self.pauses;
+        self.functions.push(Function { body, sprite_only, pauses, needs_refresh, calls, ..registered });
         Ok(())
     }
 
@@ -623,6 +641,22 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// Notes that the current code uses something that freezes the project without screen refresh. `cause` is what
+    /// makes it do that, which is `name` itself or something inside it.
+    fn need_refresh(&mut self, name: &str, cause: &str, span: Span) -> Result<()> {
+        if self.current.as_ref().is_some_and(|function| function.no_refresh) {
+            let subject =
+                if name == cause { format!("`{name}`") } else { format!("`{name}` uses `{cause}`, which") };
+            let message = format!(
+                "{subject} cannot be used in a [no_refresh] function, because the whole project would freeze while \
+                 it waits"
+            );
+            return fail(span, message);
+        }
+        self.needs_refresh.get_or_insert_with(|| cause.into());
+        Ok(())
+    }
+
     /// The body of a `[stdcall]` function, which is always a single hook.
     fn binding(&mut self, function: &ast::Function) -> Result<Hook> {
         use ast::{ExprKind, StmtKind};
@@ -742,6 +776,7 @@ impl Checker<'_> {
                     return fail(call.name.span, message);
                 };
                 self.pauses = true;
+                self.need_refresh(WAIT_UNTIL, WAIT_UNTIL, call.name.span)?;
                 Stmt::WaitUntil(self.expect(condition, Type::Bool)?)
             }
             StmtKind::Call(call) if self.built_in(call)?.is_some() => {
@@ -1165,6 +1200,9 @@ impl Checker<'_> {
         if self.functions[id.0].sprite_only {
             self.need_sprite(&name.text, name.span)?;
         }
+        if let Some(cause) = self.functions[id.0].needs_refresh.clone() {
+            self.need_refresh(&name.text, &cause, name.span)?;
+        }
         if let Some(current) = &mut self.current
             && current.id == id
         {
@@ -1203,6 +1241,9 @@ impl Checker<'_> {
             return fail(opcode_span, format!("\"{opcode}\" is not a Scratch block that can be used here"));
         }
         self.pauses |= blocks::pauses(&opcode);
+        if blocks::needs_refresh(&opcode) {
+            self.need_refresh(&opcode, &opcode, opcode_span)?;
+        }
         if let Some(block) = &block {
             if block.returns_value != (call.name.text == HOOK_RETURN) {
                 let (problem, hook) = match block.returns_value {
