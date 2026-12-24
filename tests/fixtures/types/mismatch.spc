@@ -1,4 +1,4 @@
-fn four() -> num { return 4; }
+fn four() -> num { let result = 4; return result; }
 on started {
     let a = 4;
     let b = "4";

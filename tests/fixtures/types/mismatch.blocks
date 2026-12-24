@@ -1,5 +1,6 @@
 define "four" ()
-  data_setvariableto VALUE=4 VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=4 VARIABLE=result
+  data_setvariableto VALUE=$result VARIABLE=__scratch_compiler_function_return_value_.
 event_whenflagclicked
   data_setvariableto VALUE=4 VARIABLE=a
   data_setvariableto VALUE="4" VARIABLE=b

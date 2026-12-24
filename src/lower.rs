@@ -4,7 +4,10 @@
 //! needs it, and its result is kept in a temporary variable, unless the next block can read it right away. A
 //! consequence is that calls run before the rest of their statement, left to right. Everything else is read after them.
 //!
-//! The exception is a call on the right of `&&` or `||`. The left side is worked out first, and the call goes inside
+//! Functions that only return a small calculation do not need a call. The calculation goes where the call was, if no
+//! other call in the statement could change what it reads.
+//!
+//! Another exception is a call on the right of `&&` or `||`. The left side is worked out first, and the call goes inside
 //! an `if` block, so that it only runs if the left side does not decide the result.
 //!
 //! Scratch cannot leave a loop early either. What comes after a `break` or `continue` goes inside an `if` block that
@@ -12,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::blocks;
 use crate::diagnostics::{Diagnostic, Result, Span};
 use crate::optimize;
 use crate::sema::{
@@ -24,6 +28,9 @@ use crate::syntax::parser::MAX_EXPR_DEPTH;
 /// Bindings are copied into each other, so a short script could ask for an enormous number of blocks.
 const MAX_BINDING_BLOCKS: usize = 10_000;
 const MAX_BINDING_NESTING: usize = 500;
+
+/// How many blocks a function can have to be copied to where it is called. As in `size`, plain values count too.
+const MAX_INLINE_BLOCKS: usize = 20;
 
 /// A Scratch variable or list.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -218,6 +225,8 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
         delayed: Vec::new(),
         binding_nesting: 0,
         has_calls: Vec::new(),
+        sizes: Vec::new(),
+        inlines: false,
         too_large: None,
     };
     for function in &script.functions {
@@ -227,6 +236,8 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
             FunctionBody::Binding(hook) => hook.slots.iter().any(|slot| lowerer.contains_call(&slot.value)),
         };
         lowerer.has_calls.push(has_calls);
+        let size = lowerer.function_size(function);
+        lowerer.sizes.push(size);
     }
     let mut procedures = Vec::new();
     // The scripts that need a list for functions that call themselves.
@@ -551,6 +562,10 @@ struct Lowerer<'a> {
     binding_nesting: usize,
     /// Whether a call to each function runs a custom block.
     has_calls: Vec<bool>,
+    /// The height and number of blocks that a call to each function turns into, if it needs no custom block.
+    sizes: Vec<Option<(usize, usize)>>,
+    /// Whether the calls in the values of the current statement are replaced by what the functions return.
+    inlines: bool,
     /// Set when bindings expand to too many blocks. The result is then thrown away.
     too_large: Option<Diagnostic>,
 }
@@ -584,6 +599,8 @@ impl Lowerer<'_> {
     }
 
     fn statement(&mut self, statement: &Stmt, params: &Params, out: &mut Vec<Block>) {
+        self.inlines = false;
+        self.inlines = self.can_inline(statement);
         match statement {
             Stmt::Set(variable, value) => {
                 let value = self.last_expr(value, params, out);
@@ -698,6 +715,8 @@ impl Lowerer<'_> {
     ) {
         let mut calls = Vec::new();
         let is_endless = matches!(condition, Expr::Bool(true));
+        self.inlines = false;
+        self.inlines = self.can_inline_all(&[condition]);
         let mut until = not(self.last_expr(condition, params, &mut calls));
         self.loops += 1;
         let mut body = self.statements(body, params);
@@ -844,6 +863,19 @@ impl Lowerer<'_> {
                 let args = self.exprs(&call.args, params, out);
                 match &self.script.functions[call.function.0].body {
                     FunctionBody::Binding(hook) => Value::Hook(self.binding(hook, args, call.span, out)),
+                    FunctionBody::Block { statements, .. } if self.inlines => {
+                        let [Stmt::Return(Some(value))] = &statements[..] else {
+                            unreachable!("only functions like this have a size")
+                        };
+                        let args = args.into_iter().enumerate();
+                        // Working out an argument again takes time, and could give something else.
+                        let args = args.map(|(index, arg)| match uses(value, index) {
+                            0 | 1 => arg,
+                            _ => self.reusable(arg),
+                        });
+                        let args = Params::Filled(args.collect());
+                        self.expr(value, &args, out)
+                    }
                     FunctionBody::Block { .. } => {
                         self.release_for(&args, out);
                         out.push(self.call(call.function, args));
@@ -913,7 +945,7 @@ impl Lowerer<'_> {
 
     /// For a value that is used twice. Anything that takes blocks to work out is kept in a variable.
     fn reusable(&mut self, value: Value) -> Value {
-        if matches!(value, Value::Number(_) | Value::Text(_) | Value::Variable(_) | Value::Param(_)) {
+        if is_simple(&value) {
             return value;
         }
         let temporary = self.temporary();
@@ -967,7 +999,9 @@ impl Lowerer<'_> {
             // variable, but a parameter has one value.
             let mut reads = BTreeSet::new();
             collect_reads(arg, &mut reads);
-            if contains_hook(arg) || (has_calls && !reads.is_empty()) {
+            // What a function returns would also be copied, which can add up.
+            let is_inlined = self.inlines && !is_simple(arg);
+            if is_inlined || contains_hook(arg) || (has_calls && !reads.is_empty()) {
                 let temporary = self.temporary();
                 self.delayed.push((temporary.clone(), std::mem::replace(arg, Value::Variable(temporary))));
             }
@@ -987,8 +1021,110 @@ impl Lowerer<'_> {
         nothing
     }
 
+    /// Whether the functions that a statement calls for its values can all be copied into it. Then nothing can run
+    /// between what would have been a call and the statement, so it does not matter that they read variables later.
+    fn can_inline(&self, statement: &Stmt) -> bool {
+        let values: Vec<&Expr> = match statement {
+            Stmt::Set(_, value)
+            | Stmt::Change(_, value)
+            | Stmt::Add(_, value)
+            | Stmt::Remove(_, value)
+            | Stmt::Return(Some(value))
+            | Stmt::If(value, ..)
+            | Stmt::WaitUntil(value) => vec![value],
+            Stmt::Insert(_, index, value)
+            | Stmt::Replace(_, index, value)
+            | Stmt::Update(_, index, _, value) => vec![index, value],
+            Stmt::Fill(_, items) => items.iter().collect(),
+            Stmt::Call(call) => match &self.script.functions[call.function.0].body {
+                FunctionBody::Binding(hook) if checks_again(hook) => return false,
+                FunctionBody::Binding(hook) => slot_values(hook).chain(&call.args).collect(),
+                // The call itself comes after its arguments.
+                FunctionBody::Block { .. } => call.args.iter().collect(),
+            },
+            Stmt::Hook(hook) if checks_again(hook) => return false,
+            Stmt::Hook(hook) => slot_values(hook).collect(),
+            // The parts of these are statements of their own, or have no values.
+            Stmt::While(..) | Stmt::For { .. } | Stmt::Return(None) | Stmt::Break | Stmt::Continue => {
+                return false;
+            }
+        };
+        self.can_inline_all(&values)
+    }
+
+    fn can_inline_all(&self, values: &[&Expr]) -> bool {
+        values.iter().any(|value| self.contains_call(value))
+            && self.inlined_size(values.iter().copied()).is_some()
+    }
+
+    /// The size of a call to a function, without its arguments. Can only use functions that come before it.
+    fn function_size(&self, function: &sema::Function) -> Option<(usize, usize)> {
+        match &function.body {
+            FunctionBody::Binding(hook) => self.hook_size(hook),
+            FunctionBody::Block { statements, .. } => match &statements[..] {
+                [Stmt::Return(Some(value))] => {
+                    self.inlined_size([value]).filter(|(_, blocks)| *blocks <= MAX_INLINE_BLOCKS)
+                }
+                _ => None,
+            },
+        }
+    }
+
+    /// The height and number of blocks that these turn into, at most, counted as in `size`. Nothing if they need a
+    /// custom block, or are too large without one.
+    fn inlined_size<'e>(&self, exprs: impl IntoIterator<Item = &'e Expr>) -> Option<(usize, usize)> {
+        let mut total = (0, 0);
+        for expr in exprs {
+            // What the expression adds to the height and number of blocks of the ones inside it.
+            let (operands, depth, blocks): (Vec<&Expr>, _, _) = match expr {
+                Expr::Number(_) | Expr::Text(_) | Expr::Variable(_) | Expr::Param(_) | Expr::Length(_) => {
+                    (vec![], 1, 1)
+                }
+                Expr::Bool(_) => (vec![], 2, 3),
+                Expr::Contains(_, _, Search::Exact) | Expr::IndexOf(_, _, Search::Exact) => return None,
+                // The arguments go into the function.
+                Expr::Call(call) => {
+                    let (depth, blocks) = (*self.sizes.get(call.function.0)?)?;
+                    (call.args.iter().collect(), depth, blocks)
+                }
+                Expr::Hook(hook) => {
+                    let (depth, blocks) = self.hook_size(hook)?;
+                    (vec![], depth, blocks)
+                }
+                Expr::Not(operand) | Expr::Contains(_, operand, _) => (vec![operand], 1, 1),
+                Expr::Negate(operand) => (vec![operand], 1, 2),
+                Expr::Item(_, operand) | Expr::IndexOf(_, operand, _) => (vec![operand], 2, 3),
+                Expr::IsNum(operand) => (vec![operand], 2, 5),
+                Expr::Binary(
+                    BinaryOp::NotEqual | BinaryOp::GreaterEqual | BinaryOp::LessEqual,
+                    left,
+                    right,
+                ) => (vec![left, right], 2, 2),
+                Expr::Binary(_, left, right) | Expr::Join(left, right) => (vec![left, right], 1, 1),
+                Expr::Mismatch(left, right) => (vec![left, right], 2, 3),
+            };
+            let inside = self.inlined_size(operands)?;
+            let (depth, blocks) = (depth + inside.0, blocks + inside.1);
+            total = (total.0.max(depth), total.1 + blocks);
+        }
+        // Leaves room for the block of the statement, which has the same limits if it is a binding.
+        (total.0 < MAX_EXPR_DEPTH && total.1 < MAX_BINDING_BLOCKS).then_some(total)
+    }
+
+    /// Like `inlined_size`, for a block that is a value.
+    fn hook_size(&self, hook: &Hook) -> Option<(usize, usize)> {
+        if blocks::pauses(&hook.opcode) {
+            return None;
+        }
+        let (depth, blocks) = self.inlined_size(slot_values(hook))?;
+        Some((depth + 1, blocks + 1))
+    }
+
     /// Whether evaluating an expression runs a custom block.
     fn contains_call(&self, expr: &Expr) -> bool {
+        if self.inlines {
+            return false;
+        }
         match expr {
             Expr::Number(_)
             | Expr::Text(_)
@@ -1072,6 +1208,20 @@ impl Lowerer<'_> {
         let locals = locals.map(|(index, _)| self.variable(VarId(index)));
         locals.chain(self.temporaries.iter().cloned()).collect()
     }
+}
+
+/// Whether a value takes no blocks to work out.
+fn is_simple(value: &Value) -> bool {
+    matches!(value, Value::Number(_) | Value::Text(_) | Value::Variable(_) | Value::Param(_))
+}
+
+fn slot_values(hook: &Hook) -> impl Iterator<Item = &Expr> {
+    hook.slots.iter().map(|slot| &slot.value)
+}
+
+/// Whether a block could work out its values again while it waits. A call in them only runs once.
+fn checks_again(hook: &Hook) -> bool {
+    blocks::needs_refresh(&hook.opcode) || blocks::is_unchecked(&hook.opcode)
 }
 
 /// Where Scratch finds the item with this index. Its lists start at 1.

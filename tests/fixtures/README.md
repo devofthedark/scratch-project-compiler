@@ -2,7 +2,8 @@
 
 - `baseline/`: programs the original C++ compiler handled correctly. Each `.blocks` file was generated from its output.
   Their code is now in an `on started` block, which the original did not have.
-  Calls have been made cheaper since, so the blocks around them differ from the original's.
+  Calls have been made cheaper since, so the blocks around them differ from the original's. Functions that only return
+  a small calculation are not called at all, so tests of calls use ones that do a little more.
 - `fixed/`: programs it got wrong or crashed on. The `.blocks` files were written or checked by hand.
 - `types/`: programs that use text, `bool` and inferred types, which it did not have. Checked by hand.
 - `control/`: programs that use `else`, `for`, `break`, `+=` and `[no_refresh]`, and calls on the right of `&&` and `||`.

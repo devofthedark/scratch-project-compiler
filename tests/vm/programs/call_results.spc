@@ -1,4 +1,5 @@
 // The result of a call is read where the call left it if nothing can change it before, and copied if something can.
+// Functions that only return something would not be calls, so these do a little more.
 // expect: sum = 7, nested = 16, passed_on = 9, picked = 2, twice = true, both = true, ignored = 2, rounds = 3, items = 4|10, went_on = false
 let sum = 0;
 let nested = 0;
@@ -10,13 +11,13 @@ let ignored = 0;
 let rounds = 0;
 let went_on = false;
 let items = [0, 0];
-fn next(num n) -> num { return n + 1; }
-fn square(num n) -> num { return n * n; }
+fn next(num n) -> num { let more = n + 1; return more; }
+fn square(num n) -> num { let result = n * n; return result; }
 fn pass_on(num n) -> num { return square(n); }
 fn pick(bool first) -> num { if (first) { let a = 1; return a; } else { let b = 2; return b; } }
-fn word() -> str { return "12"; }
-fn yes() -> bool { return true; }
-fn no() -> bool { return false; }
+fn word() -> str { let text = "12"; return text; }
+fn yes() -> bool { let result = true; return result; }
+fn no() -> bool { let result = false; return result; }
 fn count() -> num { ignored++; return ignored; }
 fn wait_for(bool ready) [stdcall] { __scratch_stdcall_hook_void("control_wait_until", "CONDITION", ready); }
 on started {

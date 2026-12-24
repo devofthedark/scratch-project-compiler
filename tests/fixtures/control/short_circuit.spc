@@ -1,4 +1,4 @@
-fn ok() -> bool { return true; }
+fn ok() -> bool { let yes = true; return yes; }
 on started {
     num a = 1;
     if (a > 0 && ok()) { a = 2; }

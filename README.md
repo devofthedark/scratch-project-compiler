@@ -119,6 +119,9 @@ project is stopped, for example in the editor before the green flag is clicked.
 - `&&` and `||` stop early: in `a > 0 && check(a)`, `check` only runs if `a > 0`.
 - `fn name(num a, str b) -> num { }` creates a function. Leave out `-> num` if it returns nothing. Functions have to
   come before the code that uses them, can call themselves, and can share a name if their parameter types differ.
+- A call to a function that only returns a small calculation, such as `add` at the top, costs nothing: the calculation
+  goes where the call was, and that is also what you see in the editor. This does not happen if the statement calls
+  another function that has to run first, or for blocks that wait, such as `sleep`.
 - A variable only exists inside the `{ }` that creates it, so two loops can both have an `i`. To use a variable after an
   `if` or a loop, create it before. A name cannot be used again while its variable still exists, except that a function
   can have its own variable with the name of one outside it.

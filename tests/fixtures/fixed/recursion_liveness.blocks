@@ -1,5 +1,6 @@
 define "id %s" (n)
-  data_setvariableto VALUE=@n VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=@n VARIABLE=same
+  data_setvariableto VALUE=$same VARIABLE=__scratch_compiler_function_return_value_.
 define "needed_after_if %s" (n)
   data_setvariableto VALUE=@n VARIABLE=needed_after_if.t
   control_if CONDITION=(operator_gt OPERAND1=@n OPERAND2=0)

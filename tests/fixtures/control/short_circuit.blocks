@@ -1,5 +1,6 @@
 define "ok" ()
-  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=yes
+  data_setvariableto VALUE=$yes VARIABLE=__scratch_compiler_function_return_value_.
 event_whenflagclicked
   data_setvariableto VALUE=1 VARIABLE=a
   data_setvariableto VALUE=(operator_gt OPERAND1=$a OPERAND2=0) VARIABLE=__scratch_compiler_tmp_var_0_.

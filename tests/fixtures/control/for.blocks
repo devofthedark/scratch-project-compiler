@@ -11,7 +11,8 @@ define "find %s" (wanted)
     control_stop STOP_OPTION="this script"
   data_setvariableto VALUE=-1 VARIABLE=__scratch_compiler_function_return_value_.
 define "limit %s" (n)
-  data_setvariableto VALUE=(operator_multiply NUM1=@n NUM2=2) VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=(operator_multiply NUM1=@n NUM2=2) VARIABLE=double
+  data_setvariableto VALUE=$double VARIABLE=__scratch_compiler_function_return_value_.
 event_whenflagclicked
   data_setvariableto VALUE=0 VARIABLE=i
   procedures_call "limit %s" arg_0=3

@@ -1,4 +1,4 @@
-fn next(num n) -> num { return n + 1; }
+fn next(num n) -> num { let more = n + 1; return more; }
 on started {
     num a = 1;
     while (next(a) < 5) {

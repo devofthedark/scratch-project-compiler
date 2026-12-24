@@ -57,6 +57,26 @@ fn many_jumps_in_one_loop_compile() {
     assert!(result.is_ok(), "{result:?}");
 }
 
+/// Functions that are copied to where they are called must not make a short script grow without end, or become an error.
+#[test]
+fn copied_functions_stay_small() {
+    let doubling = (1..60).map(|n| format!("fn f{n}(num x) -> num {{ return f{0}(f{0}(x)); }}\n", n - 1));
+    let source = "fn f0(num x) -> num { return x + 1; }\n".to_owned() + &doubling.collect::<String>();
+    let blocks = compile(&(source + "on started { let a = f59(1); }")).unwrap();
+    assert!(blocks.len() < 1000, "{} blocks", blocks.len());
+
+    let pow4 = "fn sq(num x) -> num { return x * x; } fn pow4(num x) -> num { return sq(sq(x)); }";
+    let nested = format!("{}2{}", "pow4(".repeat(450), ")".repeat(450));
+    let blocks = compile(&format!("{pow4} on started {{ let a = {nested}; }}")).unwrap();
+    assert!(blocks.len() < 5000, "{} blocks", blocks.len());
+
+    for count in [500, 1500, 2500] {
+        let long = " + pow4(3)".repeat(count);
+        let result = compile(&format!("{pow4} on started {{ say(1{long}); }}"));
+        assert!(result.is_ok(), "{result:?}");
+    }
+}
+
 #[test]
 fn invalid_programs_are_rejected_at_the_right_place() {
     let mut failures = Vec::new();

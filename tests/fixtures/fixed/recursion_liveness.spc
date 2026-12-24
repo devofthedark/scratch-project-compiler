@@ -1,5 +1,5 @@
 // Each function needs a variable after calling itself, for a different reason.
-fn id(num n) -> num { return n; }
+fn id(num n) -> num { let same = n; return same; }
 num seen = 0;
 fn see(num n) { seen = seen + n; }
 fn add(num a, num b) -> num [stdcall] { return __scratch_stdcall_hook_return("operator_add", "NUM1", a, "NUM2", b); }

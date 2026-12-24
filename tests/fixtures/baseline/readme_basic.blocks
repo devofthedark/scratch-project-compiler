@@ -1,6 +1,4 @@
 define "add %s %s" (a, b)
   data_setvariableto VALUE=(operator_add NUM1=@a NUM2=@b) VARIABLE=__scratch_compiler_function_return_value_.
 event_whenflagclicked
-  procedures_call "add %s %s" arg_0=10 arg_1=7
-  procedures_call "add %s %s" arg_0=100 arg_1=$__scratch_compiler_function_return_value_.
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=c
+  data_setvariableto VALUE=(operator_add NUM1=100 NUM2=(operator_add NUM1=10 NUM2=7)) VARIABLE=c

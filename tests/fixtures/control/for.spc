@@ -1,5 +1,5 @@
 // The last part runs after the body, and calls in the middle part run again before each check.
-fn limit(num n) -> num { return n * 2; }
+fn limit(num n) -> num { let double = n * 2; return double; }
 fn find(num wanted) -> num {
     for (let i = 0; i < 9; i = i + 1) {
         if (i == wanted) { return i; }

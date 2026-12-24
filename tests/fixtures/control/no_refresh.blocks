@@ -1,5 +1,6 @@
 define "double %s" (n) at once
-  data_setvariableto VALUE=(operator_multiply NUM1=@n NUM2=2) VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=(operator_multiply NUM1=@n NUM2=2) VARIABLE=result
+  data_setvariableto VALUE=$result VARIABLE=__scratch_compiler_function_return_value_.
 define "step" ()
   motion_movesteps STEPS=1
 define "walk %s" (steps) at once

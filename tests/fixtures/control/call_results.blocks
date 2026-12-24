@@ -1,5 +1,6 @@
 define "next %s" (n)
-  data_setvariableto VALUE=(operator_add NUM1=@n NUM2=1) VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=(operator_add NUM1=@n NUM2=1) VARIABLE=more
+  data_setvariableto VALUE=$more VARIABLE=__scratch_compiler_function_return_value_.
 define "nothing %s" (early)
   control_if CONDITION=(operator_equals OPERAND1=@early OPERAND2="true")
     control_stop STOP_OPTION="this script"
@@ -12,9 +13,11 @@ define "sign %s" (n)
   else
     data_setvariableto VALUE=1 VARIABLE=__scratch_compiler_function_return_value_.
 define "word" ()
-  data_setvariableto VALUE="12" VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE="12" VARIABLE=text
+  data_setvariableto VALUE=$text VARIABLE=__scratch_compiler_function_return_value_.
 define "yes" ()
-  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=result
+  data_setvariableto VALUE=$result VARIABLE=__scratch_compiler_function_return_value_.
 event_whenflagclicked
   procedures_call "next %s" arg_0=1
   data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.

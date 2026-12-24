@@ -1,12 +1,13 @@
-// Where the result of a call can be read directly, and where it has to be copied.
-fn next(num n) -> num { return n + 1; }
+// Where the result of a call can be read directly, and where it has to be copied. Functions that
+// only return something would not be calls, so these do a little more.
+fn next(num n) -> num { let more = n + 1; return more; }
 fn same(num n) -> num { return next(n); }
 fn sign(num n) -> num {
     if (n < 0) { let below = 0 - 1; return below; } else { return 1; }
 }
 fn nothing(bool early) { if (early) { return; } }
-fn word() -> str { return "12"; }
-fn yes() -> bool { return true; }
+fn word() -> str { let text = "12"; return text; }
+fn yes() -> bool { let result = true; return result; }
 fn wait_for(bool ready) [stdcall] { __scratch_stdcall_hook_void("control_wait_until", "CONDITION", ready); }
 on started {
     // Only the last call's result is still there when both are needed.
