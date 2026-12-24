@@ -1,0 +1,20 @@
+define "made %s" (x)
+  data_setvariableto VALUE=@x VARIABLE=y
+  data_setvariableto VALUE=@x VARIABLE=return value
+  data_setvariableto VALUE=$y VARIABLE=return value 2
+event_whenflagclicked
+  data_deletealloflist LIST=pets.name
+  data_deletealloflist LIST=pets.at.x
+  data_deletealloflist LIST=pets.at.y
+  data_setvariableto VALUE=1 VARIABLE=p.x
+  data_setvariableto VALUE=2 VARIABLE=p.y
+  control_if CONDITION=(operator_and OPERAND1=(operator_equals OPERAND1=$p.x OPERAND2=1) OPERAND2=(operator_equals OPERAND1=$p.y OPERAND2=3))
+    looks_say MESSAGE="a"
+  procedures_call "made %s" arg_0=2
+  control_if CONDITION=(operator_not OPERAND=(operator_and OPERAND1=(operator_equals OPERAND1=$p.x OPERAND2=$return value) OPERAND2=(operator_equals OPERAND1=$p.y OPERAND2=$return value 2)))
+    looks_say MESSAGE="b"
+  control_if CONDITION=(operator_and OPERAND1=(operator_and OPERAND1=(operator_equals OPERAND1=(data_itemoflist INDEX=1 LIST=pets.name) OPERAND2="Bo") OPERAND2=(operator_equals OPERAND1=(data_itemoflist INDEX=1 LIST=pets.at.x) OPERAND2=$p.x)) OPERAND2=(operator_equals OPERAND1=(data_itemoflist INDEX=1 LIST=pets.at.y) OPERAND2=$p.y))
+    looks_say MESSAGE="c"
+  data_setvariableto VALUE=(operator_add NUM1=(operator_random FROM=1 TO=2) NUM2=1) VARIABLE=temp 1
+  control_if CONDITION=(operator_and OPERAND1=(operator_and OPERAND1=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=(data_itemoflist INDEX=1 LIST=pets.name)) OPERAND2=(operator_join STRING1="x" STRING2=(data_itemoflist INDEX=$temp 1 LIST=pets.name))) OPERAND2=(operator_equals OPERAND1=(data_itemoflist INDEX=1 LIST=pets.at.x) OPERAND2=(data_itemoflist INDEX=$temp 1 LIST=pets.at.x))) OPERAND2=(operator_equals OPERAND1=(data_itemoflist INDEX=1 LIST=pets.at.y) OPERAND2=(data_itemoflist INDEX=$temp 1 LIST=pets.at.y)))
+    looks_say MESSAGE="d"

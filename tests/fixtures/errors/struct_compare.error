@@ -1,1 +1,1 @@
-2:39: structs cannot be compared; compare their fields, as in `a.x == b.x && a.y == b.y`
+3:39: a Point and a Size cannot be compared

@@ -1,0 +1,1 @@
+2:40: a num and a Pet cannot be compared; use one of its fields, as in `p.age`

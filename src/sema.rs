@@ -34,6 +34,9 @@ const LIST_FUNCTIONS: [(&str, &[&str]); 7] = [
 /// Goes behind the error for a name that a sprite cannot use again.
 const SHARED_BY_STAGE: &str = ": the stage's script declares it, and shares it with every sprite";
 
+/// Goes in front of two texts to compare them, because Scratch never takes text that starts with it for a number.
+pub const TEXT_LETTER: &str = "x";
+
 /// How many values a struct can have, with the ones of the structs in it. Each level could double them otherwise.
 const MAX_STRUCT_SIZE: usize = 100;
 
@@ -334,6 +337,7 @@ impl<'a> Piece<'a> {
                 Expr::Binary(_, left, right) | Expr::Join(left, right) | Expr::Mismatch(left, right) => {
                     vec![Piece::One(left), Piece::One(right)]
                 }
+                Expr::SameStruct(left, right, _) => vec![Piece::Struct(left), Piece::Struct(right)],
                 Expr::Part(value, _) => vec![Piece::Struct(value)],
             },
             Piece::Struct(value) => match value {
@@ -405,6 +409,8 @@ pub enum Expr {
     IsNum(Box<Expr>),
     /// `==` between different types. Always false, but any calls in the two sides still run.
     Mismatch(Box<Expr>, Box<Expr>),
+    /// `==` between two structs of the same type, with the types of the values in them.
+    SameStruct(Box<StructValue>, Box<StructValue>, Vec<Type>),
     /// One of the values of a struct.
     Part(Box<StructValue>, usize),
 }
@@ -1365,8 +1371,9 @@ impl Checker<'_> {
             ("length", []) => (Expr::Length(id), Type::Num),
             (name @ ("contains" | "index_of"), [value]) => {
                 let Ty::One(ty) = ty else {
-                    let message =
-                        format!("`{name}` cannot compare structs; use a loop that looks at their fields");
+                    let message = format!(
+                        "`{name}` cannot look for a struct; use a loop that compares the items with `==`"
+                    );
                     return fail(call.name.span, message);
                 };
                 let value = self.expect(value, ty)?;
@@ -1591,18 +1598,33 @@ impl Checker<'_> {
     }
 
     /// `==` or `!=`. Values of different types are never equal, though Scratch would say that "4" is 4. Nor are
-    /// different texts, though Scratch would say that "07" is "7".
+    /// different texts, though Scratch would say that "07" is "7". Two structs are equal if all of their values are.
     fn equality(&mut self, op: BinaryOp, left: &ast::Expr, right: &ast::Expr) -> Result<Expr> {
-        let (checked_left, checked_right) = (self.value(left)?, self.value(right)?);
-        let (
-            (Operand::One(mut checked_left), Ty::One(left_type)),
-            (Operand::One(mut checked_right), Ty::One(right_type)),
-        ) = (checked_left, checked_right)
-        else {
-            let message =
-                "structs cannot be compared; compare their fields, as in `a.x == b.x && a.y == b.y`";
-            return fail(left.span.to(right.span), message);
-        };
+        let (mut checked_left, mut checked_right, left_type, right_type) =
+            match (self.value(left)?, self.value(right)?) {
+                (
+                    (Operand::One(checked_left), Ty::One(left)),
+                    (Operand::One(checked_right), Ty::One(right)),
+                ) => (checked_left, checked_right, left, right),
+                ((Operand::Struct(left), Ty::Struct(index)), (Operand::Struct(right), Ty::Struct(other)))
+                    if index == other =>
+                {
+                    let types = self.structs[index].parts.iter().map(|(_, ty)| *ty).collect();
+                    let same = Expr::SameStruct(Box::new(left), Box::new(right), types);
+                    return Ok(if op == BinaryOp::Equal { same } else { Expr::Not(Box::new(same)) });
+                }
+                // This is always a mistake, while `==` can find out what type a single value has.
+                ((_, left_type), (_, right_type)) => {
+                    let hint = match (left_type, right_type) {
+                        (Ty::Struct(_), Ty::One(other)) => self.field_hint(left, left_type, Some(other)),
+                        (Ty::One(other), Ty::Struct(_)) => self.field_hint(right, right_type, Some(other)),
+                        _ => String::new(),
+                    };
+                    let (left_type, right_type) = (self.type_name(left_type), self.type_name(right_type));
+                    let message = format!("a {left_type} and a {right_type} cannot be compared{hint}");
+                    return fail(left.span.to(right.span), message);
+                }
+            };
         if left_type == right_type || is_raw_block(left) || is_raw_block(right) {
             let is_text = left_type == Type::Str || right_type == Type::Str;
             if is_text && may_be_number(&checked_left) && may_be_number(&checked_right) {
@@ -2115,17 +2137,20 @@ fn is_raw_block(expr: &ast::Expr) -> bool {
 /// Whether Scratch might read a text as a number. It compares two texts as numbers if it can read both that way.
 fn may_be_number(text: &Expr) -> bool {
     match text {
-        Expr::Text(text) => text.contains(|c: char| c.is_ascii_digit()) || text.contains("Infinity"),
+        Expr::Text(text) => looks_like_number(text),
         _ => true,
     }
 }
 
+pub fn looks_like_number(text: &str) -> bool {
+    text.contains(|c: char| c.is_ascii_digit()) || text.contains("Infinity")
+}
+
 /// Puts a letter in front of a text. Two texts are equal exactly when they still are with the letter.
 fn never_number(text: Expr) -> Expr {
-    const LETTER: &str = "x";
     match text {
-        Expr::Text(text) => Expr::Text(format!("{LETTER}{text}")),
-        other => Expr::Join(Box::new(Expr::Text(LETTER.into())), Box::new(other)),
+        Expr::Text(text) => Expr::Text(format!("{TEXT_LETTER}{text}")),
+        other => Expr::Join(Box::new(Expr::Text(TEXT_LETTER.into())), Box::new(other)),
     }
 }
 

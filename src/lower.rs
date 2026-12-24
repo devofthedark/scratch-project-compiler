@@ -22,7 +22,7 @@ use crate::hints::{self, Timing};
 use crate::optimize;
 use crate::sema::{
     self, Event, Expr, FunctionBody, FunctionId, Hook, Initial, NameUse, Operand, Piece, Scope, Script,
-    Search, Shared, SlotKind, Stmt, StructValue, Type, VarId,
+    Search, Shared, SlotKind, Stmt, StructValue, TEXT_LETTER, Type, VarId,
 };
 use crate::syntax::ast::BinaryOp;
 use crate::syntax::parser::MAX_EXPR_DEPTH;
@@ -1151,6 +1151,13 @@ impl Lowerer<'_> {
                 self.expr(right, params, out);
                 literal_bool(false)
             }
+            Expr::SameStruct(left, right, types) => {
+                // Each side is only worked out once, and gives a value for each part.
+                let left = self.struct_values(left, false, params, out);
+                let right = self.struct_values(right, false, params, out);
+                let parts = left.into_iter().zip(right).zip(types);
+                all(parts.map(|((left, right), ty)| same_value(left, right, *ty)).collect())
+            }
             Expr::IsNum(operand) => {
                 let value = self.expr(operand, params, out);
                 let value = self.reusable(value);
@@ -1354,6 +1361,11 @@ impl Lowerer<'_> {
         Some(match expr {
             Expr::Number(_) | Expr::Text(_) | Expr::Variable(_) | Expr::Param(_) | Expr::Length(_) => (1, 1),
             Expr::Bool(_) | Expr::Mismatch(..) => (2, 3),
+            // An `and` and a comparison for each part, and for texts also two letters and the blocks to join them. The
+            // `and` blocks are a tree, which 100 parts make 7 high.
+            Expr::SameStruct(_, _, types) => {
+                (9, types.iter().map(|ty| if *ty == Type::Str { 6 } else { 2 }).sum())
+            }
             Expr::Contains(_, _, Search::Exact) | Expr::IndexOf(_, _, Search::Exact) => return None,
             // The arguments go into the function.
             Expr::Call(call) => (*self.sizes.get(call.function.0)?)?,
@@ -1573,6 +1585,30 @@ fn binary(op: BinaryOp, left: Value, right: Value) -> Value {
     };
     let value = operator(op, left, right);
     if negated { not(value) } else { value }
+}
+
+/// Whether two values of the same type are equal, as with `==`. See `equality` in `sema`, which does this for the ones
+/// that are not in a struct.
+fn same_value(left: Value, right: Value, ty: Type) -> Value {
+    let may_be_number = |value: &Value| !matches!(value, Value::Text(text) if !sema::looks_like_number(text));
+    if ty != Type::Str || !may_be_number(&left) || !may_be_number(&right) {
+        return operator(Operator::Equal, left, right);
+    }
+    let never_number = |value| match value {
+        Value::Text(text) => Value::Text(format!("{TEXT_LETTER}{text}")),
+        other => operator(Operator::Join, Value::Text(TEXT_LETTER.into()), other),
+    };
+    operator(Operator::Equal, never_number(left), never_number(right))
+}
+
+/// Whether all of these conditions hold. There is at least one.
+fn all(mut conditions: Vec<Value>) -> Value {
+    if conditions.len() == 1 {
+        return conditions.remove(0);
+    }
+    // Halves keep the blocks from getting very deep.
+    let right = conditions.split_off(conditions.len().div_ceil(2));
+    operator(Operator::And, all(conditions), all(right))
 }
 
 /// How often a value refers to a parameter.

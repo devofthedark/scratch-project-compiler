@@ -223,7 +223,8 @@ on started {
   original. A function that should change a struct can return the new one, as in `p = moved(p);`.
   `spc` warns about `moved(p);`, which leaves `p` as it is, if that is all the function does.
 - Two structs are different types, even if they have the same fields.
-- Structs cannot be compared with `==`. Compare their fields instead, as in `a.x == b.x && a.y == b.y`.
+- Two structs of the same type are equal if all of their fields are, so `player.pos == goal` compares both `x` and `y`.
+  Comparing a struct with anything else is an error.
 - A struct has at most 100 values, counting the ones of the structs in it. `[stdcall]` functions cannot take or
   return one.
 - Scratch has no structs, so the editor shows a variable for each value, such as `player.pos.x`. A function has an input
@@ -271,7 +272,7 @@ every number is one higher. The letters of a text also start at 1, as in `letter
 - A function that calls itself cannot create a list, but can use one from outside.
 - A list holds at most 200,000 items. Adding more does nothing.
 - A list of structs works the same way, and `enemies[0].hp -= 1` changes one field of an item. `contains` and `index_of`
-  cannot look for a struct, so use a loop that compares the fields you need. The editor shows a list for each value, such
+  cannot look for a struct, so use a loop with `enemies[i] == enemy`. The editor shows a list for each value, such
   as `enemies.hp`.
 
 ## Scratch blocks
