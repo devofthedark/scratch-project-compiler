@@ -74,6 +74,24 @@ pub fn number(value: &Value) -> Option<f64> {
     }
 }
 
+/// Makes sure that Scratch has a number and not a text. A variable that was set to a written-out number holds text.
+pub fn as_number(value: Value) -> Value {
+    let is_number = match &value {
+        Value::Number(number) => return Value::Computed(*number),
+        Value::Computed(_) | Value::Length(_) | Value::Position(..) => true,
+        Value::Operator(op, ..) => matches!(
+            op,
+            Operator::Add | Operator::Subtract | Operator::Multiply | Operator::Divide | Operator::Modulo
+        ),
+        Value::Hook(hook) => matches!(
+            hook.opcode.as_str(),
+            "operator_length" | "operator_mathop" | "operator_random" | "operator_round"
+        ),
+        _ => false,
+    };
+    if is_number { value } else { operator(Operator::Add, Value::Number(0.0), value) }
+}
+
 pub fn arithmetic(op: Operator, left: f64, right: f64) -> Option<f64> {
     storable(match op {
         Operator::Add => left + right,

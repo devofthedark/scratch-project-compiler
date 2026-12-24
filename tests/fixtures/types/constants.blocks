@@ -9,7 +9,7 @@ event_whenflagclicked
   looks_say MESSAGE=#2.5
   looks_say MESSAGE=2.5
   looks_switchcostumeto COSTUME=(looks_costume COSTUME=2)
-  looks_switchcostumeto COSTUME=(looks_costume COSTUME="2")
+  looks_switchcostumeto COSTUME=(looks_costume COSTUME=2)
   data_setvariableto VALUE=(operator_gt OPERAND1=$a OPERAND2=3) VARIABLE=b
   data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=b
   data_setvariableto VALUE=(operator_equals OPERAND1=(operator_equals OPERAND1=1 OPERAND2=1) OPERAND2=$b) VARIABLE=b

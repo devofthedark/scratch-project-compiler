@@ -3,7 +3,11 @@ event_whenflagclicked
   motion_goto TO=$who
   motion_goto TO=(motion_goto_menu TO="cat")
   motion_goto TO=(motion_goto_menu TO="_mouse_")
-  looks_switchcostumeto COSTUME=(looks_costume COSTUME="2")
+  looks_switchcostumeto COSTUME=(looks_costume COSTUME=2)
+  data_setvariableto VALUE=3 VARIABLE=number
+  looks_switchcostumeto COSTUME=(operator_add NUM1=0 NUM2=$number)
+  looks_switchcostumeto COSTUME=(operator_add NUM1=$number NUM2=1)
+  looks_switchcostumeto COSTUME=$who
   data_setvariableto VALUE=(sensing_touchingobject TOUCHINGOBJECTMENU=(operator_join STRING1=$who STRING2=1)) VARIABLE=near
   data_setvariableto VALUE=(sensing_keypressed KEY_OPTION=$who) VARIABLE=key
   data_setvariableto VALUE=(sensing_touchingcolor COLOR=color #FF0000) VARIABLE=red

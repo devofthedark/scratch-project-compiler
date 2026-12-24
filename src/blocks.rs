@@ -187,6 +187,9 @@ const PAUSES: [&str; 8] = [
     "sound_setvolumeto",
 ];
 
+/// The menus that take the name or the number of something.
+pub const NAME_MENUS: [&str; 3] = ["looks_backdrops", "looks_costume", "sound_sounds_menu"];
+
 /// Whether other scripts can run in the middle of this block. Extensions could do anything.
 pub fn pauses(opcode: &str) -> bool {
     PAUSES.contains(&opcode) || needs_refresh(opcode) || is_unchecked(opcode)

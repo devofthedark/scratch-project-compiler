@@ -1236,6 +1236,9 @@ impl Lowerer<'_> {
                     SlotKind::Message => HookInput::Message(value),
                     SlotKind::Menu(opcode, choices) => {
                         let shown = choices.first().cloned().unwrap_or_default();
+                        // If the number is a text, Scratch looks for something with that name first.
+                        let has_names = blocks::NAME_MENUS.contains(&opcode.as_str());
+                        let value = if slot.is_number && has_names { fold::as_number(value) } else { value };
                         HookInput::Menu(opcode.clone(), shown, value)
                     }
                 };

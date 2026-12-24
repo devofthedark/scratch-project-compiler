@@ -205,6 +205,8 @@ pub struct Hook {
 pub struct Slot {
     pub key: String,
     pub kind: SlotKind,
+    /// Whether the value is a `num`.
+    pub is_number: bool,
     pub value: Expr,
 }
 
@@ -1357,7 +1359,7 @@ impl Checker<'_> {
                 check_slot(&checked, &kind, value.span)?;
                 note_name(&mut self.sent, &mut self.names, &kind, &checked, value.span);
             }
-            slots.push(Slot { key, kind, value: checked });
+            slots.push(Slot { key, kind, is_number: ty == Type::Num, value: checked });
         }
         let given = |name: &str| slots.iter().any(|slot| slot.key == name);
         if let Some(block) = &block
