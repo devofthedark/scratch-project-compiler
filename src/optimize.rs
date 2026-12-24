@@ -136,7 +136,7 @@ fn each_input(hook: &mut HookBlock, visit: &mut impl FnMut(&mut Value)) {
         | HookInput::Color(value)
         | HookInput::Field(value)
         | HookInput::Message(value)
-        | HookInput::Menu(_, _, value)) = input;
+        | HookInput::Menu { value, .. }) = input;
         each_part(value, visit);
     }
 }

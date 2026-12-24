@@ -7,7 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use serde_json::{Map, Value};
-use spc::codegen::{self, BlockIds, Start};
+use spc::codegen::{self, AssetNames, BlockIds, Start};
 use spc::lower::Stage;
 
 /// The `.spc` files of a fixture folder, with the text of the matching `.{expected}` file.
@@ -30,23 +30,60 @@ fn fixtures(folder: &str, expected: &str) -> Vec<(String, String, String)> {
 /// Compiles a script, and checks that it only uses variables it creates. A script that starts with `// stage` is the
 /// stage's. Others are treated as a sprite's, which can use every block.
 fn compile(source: &str) -> Result<Map<String, Value>, String> {
-    spc::with_large_stack(|| compile_here(source))
+    compile_with(source, &AssetNames::default())
 }
 
-fn compile_here(source: &str) -> Result<Map<String, Value>, String> {
+/// Compiles a script for a project with these costumes, backdrops and sounds.
+fn compile_with(source: &str, names: &AssetNames) -> Result<Map<String, Value>, String> {
+    spc::with_large_stack(|| compile_here(source, names))
+}
+
+fn compile_here(source: &str, names: &AssetNames) -> Result<Map<String, Value>, String> {
     let nothing = Stage::default();
     let stage = (!source.starts_with("// stage")).then_some(&nothing);
     let (program, _) = spc::compile_script(source, ".", stage).map_err(|e| {
         let (line, column) = e.position(source);
         format!("{line}:{column}: {}", e.message)
     })?;
-    let blocks = codegen::generate(&program, Start::choose(&[&program]), &mut BlockIds::default());
+    let blocks = codegen::generate(&program, Start::choose(&[&program]), names, &mut BlockIds::default());
     let mut used = BTreeSet::new();
     common::references(&Value::Object(blocks.clone()), &mut used);
     let created: BTreeSet<_> =
         program.variables.iter().chain(&program.lists).map(|v| (v.id.clone(), v.name.clone())).collect();
     assert!(used.is_subset(&created), "undeclared: {:?}", used.difference(&created));
     Ok(blocks)
+}
+
+/// The editor takes a number in a menu for a name, both when it shows the menu and when it copies the block.
+#[test]
+fn numbers_that_are_also_names_stay_out_of_menus() {
+    let names = |list: &[&str]| list.iter().map(|name| name.to_string()).collect();
+    let names = AssetNames {
+        costumes: names(&["costume1", "1", "2"]),
+        backdrops: names(&["backdrop1", "3"]),
+        sounds: names(&["4", "05"]),
+    };
+    for (call, input) in [
+        ("switch_costume(2)", "COSTUME=(operator_add NUM1=0 NUM2=2)"),
+        ("switch_costume(1 + 1)", "COSTUME=(operator_add NUM1=0 NUM2=2)"),
+        ("switch_costume(3)", "COSTUME=(looks_costume COSTUME=3)"),
+        ("switch_costume(\"2\")", "COSTUME=(looks_costume COSTUME=\"2\")"),
+        ("switch_costume(str(1 + 1))", "COSTUME=(looks_costume COSTUME=\"2\")"),
+        ("switch_costume(str(n))", "COSTUME=(operator_join STRING1=\"\" STRING2=$n)"),
+        ("switch_costume(\"\" + str(n))", "COSTUME=(operator_join STRING1=\"\" STRING2=$n)"),
+        ("switch_costume(n)", "COSTUME=(operator_add NUM1=0 NUM2=$n)"),
+        ("switch_backdrop(3)", "BACKDROP=(operator_add NUM1=0 NUM2=3)"),
+        ("switch_backdrop(2)", "BACKDROP=(looks_backdrops BACKDROP=2)"),
+        ("play_sound(4)", "SOUND_MENU=(operator_add NUM1=0 NUM2=4)"),
+        ("play_sound(5)", "SOUND_MENU=(sound_sounds_menu SOUND_MENU=5)"),
+    ] {
+        let blocks =
+            common::dump(&compile_with(&format!("on started {{ let n = 1; {call}; }}"), &names).unwrap());
+        assert!(blocks.contains(input), "{call}: {blocks}");
+    }
+    // Without such a name, both ways pick the same.
+    let blocks = common::dump(&compile("on started { let n = 1; switch_costume(str(n)); }").unwrap());
+    assert!(blocks.contains("COSTUME=$n"), "{blocks}");
 }
 
 /// Each jump puts the rest of its loop inside another `if`.

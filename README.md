@@ -235,6 +235,7 @@ it uses its own.
 Where a function takes the name of a sprite, costume, backdrop or sound, a name that does not exist does nothing. `spc`
 warns about the ones that are written out in the script. Upper and lower case matter. A number always counts from the
 first one, so `switch_costume(2)` is the second costume, and `switch_costume("2")` is the one with the name "2".
+Use `str(...)` to pick by name with a number that was calculated, as in `switch_costume(str(digit))`.
 
 ### Motion *
 

@@ -172,8 +172,14 @@ pub enum HookInput {
     Value(Type, Value),
     Color(Value),
     Field(Value),
-    /// The opcode of the menu, the option it shows under a value that is worked out, and the value.
-    Menu(String, String, Value),
+    Menu {
+        opcode: String,
+        /// The option that the menu shows under a value that is worked out.
+        shown: String,
+        value: Value,
+        /// Whether the value is a `num`.
+        is_number: bool,
+    },
     /// The name of a message, as a text.
     Message(Value),
 }
@@ -185,7 +191,7 @@ impl HookInput {
             | HookInput::Color(value)
             | HookInput::Field(value)
             | HookInput::Message(value)
-            | HookInput::Menu(_, _, value) => value,
+            | HookInput::Menu { value, .. } => value,
         }
     }
 }
@@ -1239,7 +1245,7 @@ impl Lowerer<'_> {
                         // If the number is a text, Scratch looks for something with that name first.
                         let has_names = blocks::NAME_MENUS.contains(&opcode.as_str());
                         let value = if slot.is_number && has_names { fold::as_number(value) } else { value };
-                        HookInput::Menu(opcode.clone(), shown, value)
+                        HookInput::Menu { opcode: opcode.clone(), shown, value, is_number: slot.is_number }
                     }
                 };
                 (slot.key.clone(), input)

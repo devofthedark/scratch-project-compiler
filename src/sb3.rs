@@ -11,7 +11,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::blocks;
-use crate::codegen::{self, BlockIds, Start, message_id};
+use crate::codegen::{self, AssetNames, BlockIds, Start, message_id};
 use crate::diagnostics::{Diagnostic, Span};
 use crate::lower::{Literal, Program, Stage, VarRef};
 use crate::picture::{Picture, prepare_svg};
@@ -75,6 +75,7 @@ pub fn build(dir: &Path) -> Result<(), String> {
         assets: Assets::default(),
         start: Start::choose(&programs),
         messages: messages(&programs),
+        backdrops: Vec::new(),
     };
     let mut targets = vec![builder.stage(dir, &project, programs[0])?];
     for ((folder, name, sprite), program) in sprites.iter().zip(&programs[1..]) {
@@ -237,6 +238,8 @@ struct Builder {
     assets: Assets,
     start: Start,
     messages: BTreeMap<String, String>,
+    /// The names of the stage's costumes, once the stage is done.
+    backdrops: Vec<String>,
 }
 
 impl Builder {
@@ -374,6 +377,17 @@ impl Builder {
                 "format": "",
             }));
         }
+        let names = |entries: &[Json]| -> Vec<String> {
+            entries.iter().filter_map(|entry| entry["name"].as_str()).map(str::to_owned).collect()
+        };
+        if program.is_stage {
+            self.backdrops = names(&entries);
+        }
+        let names = AssetNames {
+            costumes: names(&entries),
+            backdrops: self.backdrops.clone(),
+            sounds: names(&sounds),
+        };
         let initial = |variable: &VarRef| match (program.initial.get(&variable.id), variable.ty) {
             (Some(literal), _) => literal_json(literal),
             (None, _) if variable.is_list => json!([]),
@@ -389,7 +403,7 @@ impl Builder {
             "variables": variables,
             "lists": lists,
             "broadcasts": {},
-            "blocks": codegen::generate(program, self.start, &mut self.ids),
+            "blocks": codegen::generate(program, self.start, &names, &mut self.ids),
             "comments": {},
             "currentCostume": current,
             "costumes": entries,

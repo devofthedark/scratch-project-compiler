@@ -61,10 +61,59 @@ pub fn message_id(name: &str) -> String {
     format!("message:{}", name.to_lowercase())
 }
 
-pub fn generate(program: &Program, start: Start, ids: &mut BlockIds) -> Map<String, Json> {
+/// The names that blocks of a target can pick from.
+#[derive(Debug, Default)]
+pub struct AssetNames {
+    pub costumes: Vec<String>,
+    pub backdrops: Vec<String>,
+    pub sounds: Vec<String>,
+}
+
+impl AssetNames {
+    /// What to put into a menu instead of `value`, if Scratch could confuse the number of something with its name.
+    fn distinguish(&self, menu: &str, value: &Value, is_number: bool) -> Option<Value> {
+        let names = match menu {
+            "looks_costume" => &self.costumes,
+            "looks_backdrops" => &self.backdrops,
+            "sound_sounds_menu" => &self.sounds,
+            _ => return None,
+        };
+        let operator = |op, left, right| Some(Value::Operator(op, Box::new(left), Box::new(right)));
+        if is_number {
+            // The menu would show the one with this name, and a copy of the block would pick it.
+            return match value {
+                Value::Computed(number) if names.contains(&number_text(*number)) => {
+                    operator(Operator::Add, Value::Number(0.0), Value::Number(*number))
+                }
+                _ => None,
+            };
+        }
+        // `str(...)` leaves a number as it is, and then Scratch does not look at the names.
+        let is_like_a_name = |name: &String| name.parse::<f64>().is_ok() || name == "true" || name == "false";
+        if !names.iter().any(is_like_a_name) {
+            return None;
+        }
+        match value {
+            Value::Computed(number) => Some(Value::Text(number_text(*number))),
+            Value::Text(_) | Value::Number(_) | Value::Operator(Operator::Join, ..) => None,
+            Value::Hook(hook) if matches!(hook.opcode.as_str(), "operator_letter_of" | "sensing_answer") => {
+                None
+            }
+            _ => operator(Operator::Join, Value::Text(String::new()), value.clone()),
+        }
+    }
+}
+
+pub fn generate(
+    program: &Program,
+    start: Start,
+    names: &AssetNames,
+    ids: &mut BlockIds,
+) -> Map<String, Json> {
     let warp = program.procedures.iter().filter(|procedure| procedure.warp);
     let mut generator = Generator {
         ids,
+        names,
         blocks: Map::new(),
         warp: warp.map(|procedure| procedure.proccode.as_str()).collect(),
         y: 0,
@@ -99,6 +148,7 @@ pub fn generate(program: &Program, start: Start, ids: &mut BlockIds) -> Map<Stri
 
 struct Generator<'a> {
     ids: &'a mut BlockIds,
+    names: &'a AssetNames,
     blocks: Map<String, Json>,
     /// The custom blocks that run all at once.
     warp: BTreeSet<&'a str>,
@@ -327,7 +377,9 @@ impl Generator<'_> {
                     input[2] = json!([COLOR, "#000000"]);
                     contents.input(key, input)
                 }
-                HookInput::Menu(opcode, shown, value) => {
+                HookInput::Menu { opcode, shown, value, is_number } => {
+                    let clear = self.names.distinguish(opcode, value, *is_number);
+                    let value = clear.as_ref().unwrap_or(value);
                     let menu = self.ids.next();
                     let is_literal = matches!(value, Value::Text(_) | Value::Number(_) | Value::Computed(_));
                     let choice = match value {
