@@ -107,6 +107,44 @@ fn compiler_variables_of_sprites_and_the_stage_have_different_names() {
     assert!(own.is_disjoint(&taken), "{own:?} {taken:?}");
 }
 
+/// Structs of the stage are there in every sprite, but the library does not see them.
+#[test]
+fn sprites_share_the_structs_of_the_stage() {
+    let source = "struct Point { num x; num y; } struct apply_mathop { Point at; } \
+                  Point place = Point(1, 2); Point[] path = [Point(3, 4)]; apply_mathop other = apply_mathop(place);";
+    // The last value is not written out.
+    assert!(spc::compile_script(source, ".", None).is_err());
+    let source = source.replace("apply_mathop(place)", "apply_mathop(Point(5, 6))");
+    let compile = |sprite: &str| {
+        let (_, shared) = spc::compile_script(&source, ".", None).unwrap();
+        let stage = Stage { shared, taken: BTreeSet::new() };
+        spc::compile_script(sprite, "cat", Some(&stage)).map(|(program, _)| program).map_err(|e| e.message)
+    };
+    let program = compile(
+        "struct Line { Point from; Point to; } on started { \
+         let line = Line(place, path[0]); place = line.to; other.at.x = sqrt(9); add(path, line.from); }",
+    )
+    .unwrap();
+    let blocks = codegen::generate(
+        &program,
+        Start::choose(&[&program]),
+        &AssetNames::default(),
+        &mut BlockIds::default(),
+    );
+    let mut used = BTreeSet::new();
+    common::references(&Value::Object(blocks), &mut used);
+    for name in ["place.x", "place.y", "path.x", "path.y", "other.at.x"] {
+        assert!(used.contains(&(format!(".:{name}"), name.into())), "{name}: {used:?}");
+    }
+    let own: Vec<&str> = program.variables.iter().map(|variable| variable.name.as_str()).collect();
+    assert_eq!(own, ["line.from.x", "line.from.y", "line.to.x", "line.to.y"]);
+
+    for sprite in ["struct Point { num z; }", "fn Point() { }"] {
+        let error = compile(sprite).unwrap_err();
+        assert!(error.contains("`Point`") && error.contains("shares it with every sprite"), "{error}");
+    }
+}
+
 /// Each jump puts the rest of its loop inside another `if`.
 #[test]
 fn many_jumps_in_one_loop_compile() {

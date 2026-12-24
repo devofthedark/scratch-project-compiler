@@ -216,8 +216,8 @@ on started {
 ```
 
 - `Point(100, 50)` creates a struct. It takes a value for each field, in the order in which they are declared.
-- Declare structs outside every `{ }`, and above the code that uses them. A struct can have others in it, but not itself
-  and no lists.
+- Declare structs outside every `{ }`, and above the code that uses them. If the stage declares one, every sprite can use
+  it too. A struct can have others in it, but not itself and no lists.
 - Setting a variable to a struct, or giving one to a function, makes a copy. Changing the copy does not change the
   original. A function that should change a struct can return the new one, as in `p = moved(p);`.
 - Two structs are different types, even if they have the same fields.

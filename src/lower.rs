@@ -214,8 +214,8 @@ pub enum Operator {
 /// What a sprite needs to know about the stage.
 #[derive(Debug, Default)]
 pub struct Stage {
-    /// Variables that sprite scripts can use.
-    pub shared: BTreeMap<String, Shared>,
+    /// Structs and variables that sprite scripts can use.
+    pub shared: Shared,
     /// Every variable the stage has in Scratch. The editor refuses a sprite variable with the same name.
     pub taken: BTreeSet<String>,
 }

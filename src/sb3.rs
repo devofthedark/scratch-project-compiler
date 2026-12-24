@@ -224,7 +224,7 @@ fn compile(
     name: &str,
     shown_path: &str,
     stage: Option<&Stage>,
-) -> Result<(Compiled, BTreeMap<String, Shared>), String> {
+) -> Result<(Compiled, Shared), String> {
     let source = fs::read(folder.join(SCRIPT_FILE)).map_err(|e| format!("cannot read {shown_path}: {e}"))?;
     let source = decode(&source);
     match crate::compile_script(&source, name, stage) {

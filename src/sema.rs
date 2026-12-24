@@ -1,6 +1,6 @@
 //! Checks names and types, and resolves every name to the thing it refers to.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use crate::blocks::{self, SlotShape};
@@ -31,6 +31,9 @@ const LIST_FUNCTIONS: [(&str, &[&str]); 7] = [
     ("remove", &["0"]),
 ];
 
+/// Goes behind the error for a name that a sprite cannot use again.
+const SHARED_BY_STAGE: &str = ": the stage's script declares it, and shares it with every sprite";
+
 /// How many values a struct can have, with the ones of the structs in it. Each level could double them otherwise.
 const MAX_STRUCT_SIZE: usize = 100;
 
@@ -49,7 +52,7 @@ enum Ty {
     Struct(usize),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Struct {
     name: String,
     fields: Vec<(String, Ty)>,
@@ -106,6 +109,8 @@ pub struct Script {
     pub received: Vec<(String, Span)>,
     /// The written-out names of other things in the project.
     pub names: Vec<NameUse>,
+    /// What other targets can see if this is the stage's script.
+    pub shared: Shared,
 }
 
 /// A place where a script names something that is not part of it. If there is no such thing, Scratch does nothing.
@@ -153,11 +158,12 @@ pub enum Initial {
     List(Vec<Expr>),
 }
 
-/// A variable that sprites can see if the stage's script declares it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What sprites can use from the stage's script.
+#[derive(Debug, Default)]
 pub struct Shared {
-    pub ty: Type,
-    pub is_list: bool,
+    structs: Vec<Struct>,
+    /// The name and type of each top-level variable, and whether it is a list.
+    variables: Vec<(String, Ty, bool)>,
 }
 
 /// An `on` block.
@@ -179,14 +185,6 @@ pub enum Event {
     Backdrop(String),
     TimerAbove(f64),
     LoudnessAbove(f64),
-}
-
-impl Script {
-    /// The variables other targets can see if this is the stage's script.
-    pub fn top_level_variables(&self) -> BTreeMap<String, Shared> {
-        let shared = self.variables.iter().filter(|v| v.scope == Scope::TopLevel);
-        shared.map(|v| (v.name.clone(), Shared { ty: v.ty, is_list: v.is_list })).collect()
-    }
 }
 
 #[derive(Debug)]
@@ -414,13 +412,9 @@ pub enum Search {
     Exact,
 }
 
-/// Checks one script. `library` declares the functions it can use without declaring them. `stage` holds the variables
-/// shared by the stage, and is missing for the stage itself.
-pub fn check(
-    items: &[ast::Item],
-    library: &[ast::Item],
-    stage: Option<&BTreeMap<String, Shared>>,
-) -> Result<Script> {
+/// Checks one script. `library` declares the functions it can use without declaring them. `stage` is what the
+/// stage shares, and is missing for the stage itself.
+pub fn check(items: &[ast::Item], library: &[ast::Item], stage: Option<&Shared>) -> Result<Script> {
     let declared = items.iter().filter_map(|item| match item {
         ast::Item::Function(function) => Some(function.name.text.as_str()),
         _ => None,
@@ -437,6 +431,7 @@ pub fn check(
     });
     let mut checker = Checker {
         structs: Vec::new(),
+        shared_structs: 0,
         variables: Vec::new(),
         bindings: Vec::new(),
         visible: Vec::new(),
@@ -455,9 +450,6 @@ pub fn check(
         received: Vec::new(),
         names: Vec::new(),
     };
-    for (name, shared) in stage.into_iter().flatten() {
-        checker.declare(name, Ty::One(shared.ty), shared.is_list, Scope::Stage);
-    }
     for item in library {
         match item {
             ast::Item::Function(function) => checker.function(function).expect("the library is valid"),
@@ -465,6 +457,14 @@ pub fn check(
         }
     }
     checker.in_library = false;
+    // After the library, which must not see them.
+    if let Some(stage) = stage {
+        checker.structs = stage.structs.clone();
+        checker.shared_structs = stage.structs.len();
+        for (name, ty, is_list) in &stage.variables {
+            checker.declare(name, *ty, *is_list, Scope::Stage);
+        }
+    }
     let mut initial = Vec::new();
     let mut events = Vec::new();
     for item in items {
@@ -476,12 +476,17 @@ pub fn check(
         }
     }
     checker.mark_used(&events);
-    let Checker { variables, functions, sent, received, names, .. } = checker;
-    Ok(Script { variables, functions, initial, events, sent, received, names })
+    let Checker { structs, bindings, variables, functions, sent, received, names, .. } = checker;
+    let shared = bindings.into_iter().filter(|binding| binding.scope == Scope::TopLevel);
+    let shared = shared.map(|binding| (binding.name, binding.ty, binding.is_list)).collect();
+    let shared = Shared { structs, variables: shared };
+    Ok(Script { variables, functions, initial, events, sent, received, names, shared })
 }
 
 struct Checker<'a> {
     structs: Vec<Struct>,
+    /// How many of them are the stage's, which come first.
+    shared_structs: usize,
     variables: Vec<Variable>,
     /// Everything declared so far, also in blocks that have ended.
     bindings: Vec<Binding>,
@@ -551,8 +556,12 @@ impl Checker<'_> {
                 format!("`{}` is built in, so a struct cannot have that name", name.text),
             );
         }
-        if self.find_struct(&name.text).is_some() {
-            return fail(name.span, format!("struct `{}` already exists", name.text));
+        if let Some(other) = self.find_struct(&name.text) {
+            let mut message = format!("struct `{}` already exists", name.text);
+            if other < self.shared_structs {
+                message += SHARED_BY_STAGE;
+            }
+            return fail(name.span, message);
         }
         if self.declared.contains(name.text.as_str()) {
             let message =
@@ -677,6 +686,10 @@ impl Checker<'_> {
                 name.span,
                 format!("`{}` is built in, so a function cannot have that name", name.text),
             );
+        }
+        if !self.in_library && self.find_struct(&name.text).is_some() {
+            let message = format!("there is a struct `{}`{SHARED_BY_STAGE}", name.text);
+            return fail(name.span, message);
         }
         let mut params: Vec<Param> = Vec::new();
         let mut parts = Vec::new();
@@ -1002,7 +1015,7 @@ impl Checker<'_> {
                 if let Some(other) = other.filter(|other| self.current.is_none() || *other == scope) {
                     let mut message = format!("variable `{}` already exists", name.text);
                     if other == Scope::Stage {
-                        message += ": the stage's script declares it, and shares it with every sprite";
+                        message += SHARED_BY_STAGE;
                     }
                     return fail(name.span, message);
                 }
