@@ -219,6 +219,44 @@ fn go_backward(num layers) [stdcall] {
     __scratch_stdcall_hook_void("looks_goforwardbackwardlayers", "FIELD_BEGIN", "backward", "FIELD_END", "fields", "FORWARD_BACKWARD", "backward", "NUM", layers);
 }
 
+// Pen
+
+fn pen_down() [stdcall] {
+    __scratch_stdcall_hook_void("pen_penDown");
+}
+
+fn pen_up() [stdcall] {
+    __scratch_stdcall_hook_void("pen_penUp");
+}
+
+fn stamp() [stdcall] {
+    __scratch_stdcall_hook_void("pen_stamp");
+}
+
+fn erase_all() [stdcall] {
+    __scratch_stdcall_hook_void("pen_clear");
+}
+
+fn set_pen_color(str color) [stdcall] {
+    __scratch_stdcall_hook_void("pen_setPenColorToColor", "COLOR", color);
+}
+
+fn set_pen_effect_to(str effect, num value) [stdcall] {
+    __scratch_stdcall_hook_void("pen_setPenColorParamTo", "FIELD_BEGIN", "color", "saturation", "brightness", "transparency", "FIELD_END", "inputs", "pen_menu_colorParam", "COLOR_PARAM", effect, "VALUE", value);
+}
+
+fn change_pen_effect_by(str effect, num delta) [stdcall] {
+    __scratch_stdcall_hook_void("pen_changePenColorParamBy", "FIELD_BEGIN", "color", "saturation", "brightness", "transparency", "FIELD_END", "inputs", "pen_menu_colorParam", "COLOR_PARAM", effect, "VALUE", delta);
+}
+
+fn set_pen_size(num size) [stdcall] {
+    __scratch_stdcall_hook_void("pen_setPenSizeTo", "SIZE", size);
+}
+
+fn change_pen_size_by(num delta) [stdcall] {
+    __scratch_stdcall_hook_void("pen_changePenSizeBy", "SIZE", delta);
+}
+
 // Sound
 
 fn play_sound(str name) [stdcall] {

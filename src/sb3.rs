@@ -10,6 +10,7 @@ use serde_json::{Map, Value as Json, json};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
+use crate::blocks;
 use crate::codegen::{self, BlockIds, Start, message_id};
 use crate::diagnostics::{Diagnostic, Span};
 use crate::lower::{Literal, Program, Stage, VarRef};
@@ -83,7 +84,7 @@ pub fn build(dir: &Path) -> Result<(), String> {
     let json = json!({
         "targets": &targets,
         "monitors": [],
-        "extensions": [],
+        "extensions": extensions(&targets),
         "meta": {
             "semver": "3.0.0",
             "vm": "12.0.2-hotfix",
@@ -458,6 +459,12 @@ struct File {
     /// In lower case.
     extension: String,
     path: PathBuf,
+}
+
+/// The extensions that the blocks of a project belong to.
+fn extensions(targets: &[Json]) -> BTreeSet<&str> {
+    let blocks = targets.iter().filter_map(|target| target["blocks"].as_object()).flat_map(Map::values);
+    blocks.filter_map(|block| block["opcode"].as_str()).filter_map(blocks::extension).collect()
 }
 
 /// The files in a folder with one of these extensions, in alphabetical order.

@@ -1,0 +1,18 @@
+define "line %s" (size)
+  pen_setPenSizeTo SIZE=@size
+  pen_penDown
+  motion_movesteps STEPS=10
+  pen_penUp
+event_whenflagclicked
+  pen_clear
+  pen_setPenColorToColor COLOR=color #ff8000
+  pen_setPenColorToColor COLOR=(sensing_answer)
+  pen_setPenColorParamTo COLOR_PARAM=(pen_menu_colorParam colorParam="transparency") VALUE=50
+  pen_setPenColorParamTo COLOR_PARAM=(sensing_answer) VALUE=50
+  pen_changePenColorParamBy COLOR_PARAM=(pen_menu_colorParam colorParam="color") VALUE=10
+  pen_changePenSizeBy SIZE=2
+  pen_setPenHueToNumber HUE=100
+  procedures_call "line %s" arg_0=5
+  pen_stamp
+event_whenstageclicked
+  procedures_call "line %s" arg_0=1

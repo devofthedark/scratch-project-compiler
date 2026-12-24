@@ -6,6 +6,8 @@ const VirtualMachine = require('scratch-vm');
 const {ScratchStorage} = require('scratch-storage');
 // There is no renderer here, and the VM warns about that. It turns logging on when loaded.
 require('minilog').disable();
+// Extensions look for translations of their names.
+require('format-message').setup({missingTranslation: 'ignore'});
 
 const MAX_STEPS = 200000;
 const PROMISE_WAIT = 1;
@@ -38,6 +40,14 @@ function audioEngine(log) {
             };
         }
     };
+}
+
+/** What a sprite's pen is set to. Drawing needs a browser. */
+function penState(state) {
+    if (!state) return 'unused';
+    const {penDown, penAttributes, color, saturation, brightness, transparency} = state;
+    const numbers = [penAttributes.diameter, color, saturation, brightness, transparency].map(n => Math.round(n));
+    return [penDown ? 'down' : 'up', ...numbers].join(' ');
 }
 
 /**
@@ -115,7 +125,8 @@ async function runProject(path, answers = [], actions = ['flag']) {
         const lists = {};
         for (const v of Object.values(target.variables)) (v.type === 'list' ? lists : variables)[v.name] = v.value;
         const {x, y} = target;
-        targets[target.isStage ? 'Stage' : target.getName()] = {variables, lists, x, y};
+        const pen = penState(target.getCustomState('Scratch.pen'));
+        targets[target.isStage ? 'Stage' : target.getName()] = {variables, lists, x, y, pen};
     }
     targets.Stage.lists.played = played;
     vm.quit();

@@ -623,3 +623,24 @@ fn valid_names_are_not_reported() {
     let out = spc(path, &[]);
     assert!(out.status.success() && out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+/// Scratch loads the extensions that a project lists.
+#[test]
+fn extensions_are_listed() {
+    let dir = project();
+    let path = dir.path();
+    ok(path, &["sprite", "new", "cat"]);
+    ok(path, &["build"]);
+    assert_eq!(read_sb3(path).0["extensions"], serde_json::json!([]));
+
+    let tempo =
+        "fn set_tempo(num n) [stdcall] { __scratch_stdcall_hook_void(\"music_setTempo\", \"TEMPO\", n); }\n";
+    fs::write(path.join("script.spc"), format!("{tempo}on started {{ set_tempo(60); erase_all(); }}\n"))
+        .unwrap();
+    fs::write(path.join("cat/script.spc"), "on started { pen_down(); }\n").unwrap();
+    ok(path, &["build"]);
+    assert_eq!(read_sb3(path).0["extensions"], serde_json::json!(["music", "pen"]));
+
+    fs::write(path.join("script.spc"), "on started { pen_down(); }\n").unwrap();
+    fails(path, &["build"], "`pen_down` only works in the script of a sprite");
+}

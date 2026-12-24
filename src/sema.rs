@@ -1199,7 +1199,7 @@ impl Checker<'_> {
         let mut args = HookArgs { args: call.args.iter(), call: call.name.span };
         let (opcode, opcode_span) = args.literal("the opcode of a Scratch block")?;
         let block = blocks::find(&opcode);
-        if block.is_none() && !blocks::is_extension(&opcode) {
+        if block.is_none() && !blocks::is_unchecked(&opcode) {
             return fail(opcode_span, format!("\"{opcode}\" is not a Scratch block that can be used here"));
         }
         self.pauses |= blocks::pauses(&opcode);

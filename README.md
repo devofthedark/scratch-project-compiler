@@ -228,6 +228,20 @@ warns about the ones that are written out in the script. Upper and lower case ma
 | `set_visual_effect_to(str, num)`, `change_visual_effect_by(str, num)` | `"COLOR"`, `"FISHEYE"`, `"WHIRL"`, `"PIXELATE"`, `"MOSAIC"`, `"BRIGHTNESS"` or `"GHOST"` |
 | `clear_visual_effects()` | Remove all of them |
 
+### Pen
+
+A sprite with its pen down draws a line wherever it moves. Drawings and pens stay as they are when the project starts
+again, so most scripts that draw begin with `erase_all();` and `pen_up();`.
+
+| Function | What it does |
+|---|---|
+| `pen_down()`, `pen_up()` | * Start or stop drawing |
+| `stamp()` | * Draw a picture of the sprite where it is |
+| `erase_all()` | Remove everything that was drawn, by any sprite |
+| `set_pen_color(str)` | * Choose a color, written like `"#ff0000"` |
+| `set_pen_effect_to(str, num)`, `change_pen_effect_by(str, num)` | * `"color"`, `"saturation"`, `"brightness"` or `"transparency"`, from 0 to 100 |
+| `set_pen_size(num)`, `change_pen_size_by(num)` | * Set or change how thick the line is |
+
 ### Sound
 
 To play `sounds/pop.wav`, write `play_sound("pop")`. A sprite only has the sounds in its own `sounds/` folder, and the
@@ -301,14 +315,14 @@ A `[stdcall]` function can stand for any other Scratch block that is a single st
 extensions:
 
 ```
-fn pen_down() [stdcall] {
-    __scratch_stdcall_hook_void("pen_penDown");
+fn set_tempo(num beats) [stdcall] {
+    __scratch_stdcall_hook_void("music_setTempo", "TEMPO", beats);
 }
-on started { pen_down(); }
+on started { set_tempo(120); }
 ```
 
 Use `__scratch_stdcall_hook_return` for a block that has a value. After the name of the block come the name and value of
-each input. The compiler checks these names, except for extensions. `src/library.spc` has examples, also of menus.
+each input. The compiler checks these names, except for extensions other than the pen. `src/library.spc` has examples, also of menus.
 
 ## Development
 

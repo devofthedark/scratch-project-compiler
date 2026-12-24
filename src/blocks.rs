@@ -42,6 +42,11 @@ looks_nextbackdrop
 looks_seteffectto EFFECT=field VALUE
 looks_switchbackdropto BACKDROP=looks_backdrops
 looks_switchbackdroptoandwait BACKDROP=looks_backdrops
+pen_changePenHueBy HUE
+pen_changePenShadeBy SHADE
+pen_clear
+pen_setPenHueToNumber HUE
+pen_setPenShadeToNumber SHADE
 sensing_askandwait QUESTION
 sensing_resettimer
 sound_changeeffectby EFFECT=field VALUE
@@ -117,6 +122,14 @@ motion_setx X
 motion_sety Y
 motion_turnleft DEGREES
 motion_turnright DEGREES
+pen_changePenColorParamBy COLOR_PARAM=pen_menu_colorParam VALUE
+pen_changePenSizeBy SIZE
+pen_penDown
+pen_penUp
+pen_setPenColorParamTo COLOR_PARAM=pen_menu_colorParam VALUE
+pen_setPenColorToColor COLOR=color
+pen_setPenSizeTo SIZE
+pen_stamp
 sensing_setdragmode DRAG_MODE=field
 ";
 
@@ -132,7 +145,7 @@ sensing_touchingcolor COLOR=color
 sensing_touchingobject TOUCHINGOBJECTMENU=sensing_touchingobjectmenu
 ";
 
-/// The beginnings of opcodes that belong to extensions, such as `pen_penDown`. These are not checked.
+/// The beginnings of opcodes that belong to extensions, such as `music_setTempo`.
 const EXTENSIONS: [&str; 11] = [
     "boost",
     "ev3",
@@ -167,11 +180,18 @@ const PAUSES: [&str; 14] = [
 
 /// Whether other scripts can run in the middle of this block. Extensions could do anything.
 pub fn pauses(opcode: &str) -> bool {
-    PAUSES.contains(&opcode) || is_extension(opcode)
+    PAUSES.contains(&opcode) || is_unchecked(opcode)
 }
 
-pub fn is_extension(opcode: &str) -> bool {
-    opcode.split_once('_').is_some_and(|(extension, _)| EXTENSIONS.contains(&extension))
+/// The extension that a block belongs to.
+pub fn extension(opcode: &str) -> Option<&str> {
+    let (extension, _) = opcode.split_once('_')?;
+    EXTENSIONS.contains(&extension).then_some(extension)
+}
+
+/// Whether a block belongs to an extension whose blocks are not listed here.
+pub fn is_unchecked(opcode: &str) -> bool {
+    extension(opcode).is_some_and(|extension| extension != "pen")
 }
 
 pub fn find(opcode: &str) -> Option<BlockInfo> {

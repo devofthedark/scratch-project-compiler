@@ -3,7 +3,7 @@
 //   npm install --ignore-scripts && npm test [name...]
 //
 // Comments in a program say what to expect:
-//   // expect: name = value, sprite.name = value     (also sprite.x and sprite.y)
+//   // expect: name = value, sprite.name = value     (also sprite.x, sprite.y and sprite.pen)
 //                                                    text and bool variables are compared as text
 //                                                    `played` lists the sounds: a name when it starts, /name at its end
 //   // sounds: a.wav, sprite/b.mp3                  sound files to create

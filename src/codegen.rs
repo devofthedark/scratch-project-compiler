@@ -322,7 +322,9 @@ impl Generator<'_> {
                     let menu = self.ids.next();
                     let is_literal = matches!(value, Value::Text(_) | Value::Number(_));
                     let choice = if is_literal { literal_text(value) } else { shown.clone() };
-                    let field = Contents::new(opcode).field(key, json!([choice, null]));
+                    // In extensions, the menu has a name of its own, as in `pen_menu_colorParam`.
+                    let name = opcode.split_once("_menu_").map_or(key.as_str(), |(_, name)| name);
+                    let field = Contents::new(opcode).field(name, json!([choice, null]));
                     self.insert(menu.clone(), id, None, true, field);
                     if is_literal {
                         contents.input(key, json!([1, menu]))
