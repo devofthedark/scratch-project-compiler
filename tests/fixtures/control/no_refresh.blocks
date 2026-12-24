@@ -1,6 +1,6 @@
 define "double %s" (n) at once
   data_setvariableto VALUE=(operator_multiply NUM1=@n NUM2=2) VARIABLE=result
-  data_setvariableto VALUE=$result VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=$result VARIABLE=return value
 define "step" ()
   motion_movesteps STEPS=1
 define "walk %s" (steps) at once
@@ -15,6 +15,6 @@ define "walk (clicked) %s" (steps) at once
     data_changevariableby VALUE=1 VARIABLE=walk (clicked).i
 event_whenflagclicked
   procedures_call "double %s" arg_0=5
-  procedures_call "walk %s" arg_0=$__scratch_compiler_function_return_value_.
+  procedures_call "walk %s" arg_0=$return value
 event_whenstageclicked
   procedures_call "walk (clicked) %s" arg_0=3

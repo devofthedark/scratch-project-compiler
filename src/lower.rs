@@ -223,14 +223,15 @@ pub struct Stage {
 /// `target` is the sprite's name, or `.` for the stage.
 pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
     let copies = Copies::new(script);
-    let mut names = Names { target, taken: stage.taken.clone(), created: Vec::new() };
+    let mut names =
+        Names { target, taken: stage.taken.clone(), created: Vec::new(), compiler: BTreeMap::new() };
     let variables = create_variables(script, &copies, &mut names);
     let mut lowerer = Lowerer {
         script,
         proccodes: proccodes(script, &copies),
         copies,
         variables,
-        return_value: names.compiler("function_return_value", target),
+        return_value: names.compiler("return value", Owner::Target, "", false),
         names,
         searches: BTreeMap::new(),
         event: 0,
@@ -274,7 +275,12 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
             let proccode = lowerer.proccodes[&(index, event)].clone();
             if *calls_itself {
                 let owned = lowerer.owned_variables(FunctionId(index));
-                let stack = lowerer.names.compiler_list("stack", &lowerer.copies.owner(target, event));
+                let stack = lowerer.names.compiler(
+                    "saved values",
+                    Owner::Event(event),
+                    lowerer.copies.owner(event),
+                    true,
+                );
                 let recursion = Recursion { proccode: &proccode, owned, stack: &stack };
                 if recursion.protect(&mut body, BTreeSet::new()) {
                     stacks.insert(event, stack);
@@ -327,9 +333,10 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
     let mut used = BTreeSet::new();
     procedures.iter().for_each(|procedure| collect_used(&procedure.body, &mut used));
     scripts.iter().for_each(|script| collect_used(&script.body, &mut used));
-    let mut created = lowerer.names.created;
+    let Names { mut created, compiler, .. } = lowerer.names;
+    let compiler: BTreeSet<VarRef> = compiler.into_values().collect();
     used.extend(stacks.into_values());
-    created.retain(|variable| !variable.name.starts_with(COMPILER_PREFIX) || used.contains(variable));
+    created.retain(|variable| !compiler.contains(variable) || used.contains(variable));
     let (lists, variables) = created.into_iter().partition(|variable| variable.is_list);
     // The library is meant to have more than a script needs, and `[stdcall]` functions are never blocks of their own.
     let unused = script.functions.iter().filter(|function| {
@@ -404,9 +411,9 @@ impl Copies {
         if self.events[function][0] == event { String::new() } else { format!(" ({})", self.labels[event]) }
     }
 
-    /// Who the compiler's own variables of a script belong to.
-    fn owner(&self, target: &str, event: usize) -> String {
-        if event == 0 { target.into() } else { format!("{target}_on {}", self.labels[event]) }
+    /// Goes in front of the names of the compiler's own variables of a script. Empty for the first script.
+    fn owner(&self, event: usize) -> &str {
+        if event == 0 { "" } else { &self.labels[event] }
     }
 }
 
@@ -439,7 +446,7 @@ fn create_variables(script: &Script, copies: &Copies, names: &mut Names) -> BTre
                 ty: variable.ty,
                 is_list: variable.is_list,
             },
-            Scope::TopLevel => names.create(&variable.name, "script", variable),
+            Scope::TopLevel => names.create(&variable.name, "script", variable.ty, variable.is_list),
             _ => continue,
         };
         created.insert((id, 0), reference);
@@ -447,7 +454,8 @@ fn create_variables(script: &Script, copies: &Copies, names: &mut Names) -> BTre
     for (id, variable) in variables() {
         if let Scope::Event(event) = variable.scope {
             let owner = &copies.labels[event];
-            created.insert((id, 0), names.create(&variable.name, owner, variable));
+            let reference = names.create(&variable.name, owner, variable.ty, variable.is_list);
+            created.insert((id, 0), reference);
         }
     }
     for (id, variable) in variables() {
@@ -462,24 +470,35 @@ fn create_variables(script: &Script, copies: &Copies, names: &mut Names) -> BTre
             // The script did not choose the names in the library, so it should not lose them either.
             let qualified = format!("{owner}.{}", variable.name);
             let name = if function.in_library { &qualified } else { &variable.name };
-            created.insert((id, *event), names.create(name, &owner, variable));
+            let reference = names.create(name, &owner, variable.ty, variable.is_list);
+            created.insert((id, *event), reference);
         }
     }
     created
 }
 
-const COMPILER_PREFIX: &str = "__scratch_compiler_";
+/// What a variable of the compiler belongs to. Two owners never share one, even if they have the same label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Owner {
+    Target,
+    /// A script, by position.
+    Event(usize),
+    /// A function, and the script that its copy is for.
+    Function(usize, usize),
+}
 
 /// Hands out variable names that are unique within the target and the stage.
 struct Names<'a> {
     target: &'a str,
     taken: BTreeSet<String>,
     created: Vec<VarRef>,
+    /// The variables that the source has no name for, by purpose and owner.
+    compiler: BTreeMap<(String, Owner), VarRef>,
 }
 
 impl Names<'_> {
     /// Uses `name` if it is free, else `owner.name`, else adds a number. Source names never contain a dot.
-    fn create(&mut self, name: &str, owner: &str, variable: &sema::Variable) -> VarRef {
+    fn create(&mut self, name: &str, owner: &str, ty: Type, is_list: bool) -> VarRef {
         let mut unique = name.to_owned();
         let mut attempt = 1;
         while self.taken.contains(&unique) {
@@ -487,30 +506,24 @@ impl Names<'_> {
                 if attempt == 1 { format!("{owner}.{name}") } else { format!("{owner}.{name}.{attempt}") };
             attempt += 1;
         }
-        self.insert(unique, variable.ty, variable.is_list)
-    }
-
-    /// A variable the source has no name for. The same purpose and owner always give the same variable.
-    fn compiler(&mut self, purpose: &str, owner: &str) -> VarRef {
-        self.find_or_insert(purpose, owner, false)
-    }
-
-    fn compiler_list(&mut self, purpose: &str, owner: &str) -> VarRef {
-        self.find_or_insert(purpose, owner, true)
-    }
-
-    fn find_or_insert(&mut self, purpose: &str, owner: &str, is_list: bool) -> VarRef {
-        let name = format!("{COMPILER_PREFIX}{purpose}_{owner}");
-        match self.created.iter().find(|variable| variable.name == name) {
-            Some(variable) => variable.clone(),
-            None => self.insert(name, Type::Num, is_list),
-        }
-    }
-
-    fn insert(&mut self, name: String, ty: Type, is_list: bool) -> VarRef {
-        self.taken.insert(name.clone());
-        let variable = VarRef { id: variable_id(self.target, &name), name, ty, is_list };
+        self.taken.insert(unique.clone());
+        let variable = VarRef { id: variable_id(self.target, &unique), name: unique, ty, is_list };
         self.created.push(variable.clone());
+        variable
+    }
+
+    /// A variable the source has no name for. The same purpose and owner always give the same variable. `purpose` is
+    /// what the editor shows, and contains a space, which source names never do.
+    fn compiler(&mut self, purpose: &str, owner: Owner, label: &str, is_list: bool) -> VarRef {
+        debug_assert!(purpose.contains(' '));
+        let key = (purpose.to_owned(), owner);
+        if let Some(variable) = self.compiler.get(&key) {
+            return variable.clone();
+        }
+        let name = if label.is_empty() { purpose.into() } else { format!("{label}.{purpose}") };
+        let target = if self.target == "." { "stage" } else { self.target };
+        let variable = self.create(&name, target, Type::Num, is_list);
+        self.compiler.insert(key, variable.clone());
         variable
     }
 }
@@ -834,7 +847,7 @@ impl Lowerer<'_> {
 
     /// The variable that says how the current round of a loop ended. The loops inside it have their own.
     fn loop_state(&mut self) -> VarRef {
-        self.own_variable(&format!("loop_{}", self.loops))
+        self.own_variable(&format!("loop {}", self.loops + 1))
     }
 
     /// Replaces the items of a list. They are worked out one after the other.
@@ -850,8 +863,8 @@ impl Lowerer<'_> {
     /// and "7" for the same number, so it only gives the place to start looking.
     fn search(&mut self, list: VarRef, value: Value, out: &mut Vec<Block>) -> Value {
         self.release_for(std::slice::from_ref(&value), out);
-        let owner = self.copies.owner(self.names.target, self.event);
-        let at = self.names.compiler("position", &owner);
+        let owner = Owner::Event(self.event);
+        let at = self.names.compiler("found position", owner, self.copies.owner(self.event), false);
         let result = self.return_value.clone();
         let is_first = !self.searches.keys().any(|(other, _)| *other == list);
         let key = (list.clone(), self.event);
@@ -1255,20 +1268,19 @@ impl Lowerer<'_> {
     }
 
     fn temporary(&mut self) -> VarRef {
-        let temporary = self.own_variable(&format!("tmp_var_{}", self.next_temporary));
+        let temporary = self.own_variable(&format!("temp {}", self.next_temporary + 1));
         self.next_temporary += 1;
         temporary
     }
 
     /// A variable of the compiler that belongs to the current function or script.
     fn own_variable(&mut self, purpose: &str) -> VarRef {
-        let target = self.names.target;
         // Each function and script has its own, so that nothing can overwrite what another is still using.
-        let owner = match self.function {
-            Some(id) => format!("{target}_{}", self.function_label(id)),
-            None => self.copies.owner(target, self.event),
+        let (owner, label) = match self.function {
+            Some(id) => (Owner::Function(id.0, self.copies.copy(id.0, self.event)), self.function_label(id)),
+            None => (Owner::Event(self.event), self.copies.owner(self.event).into()),
         };
-        let variable = self.names.compiler(purpose, &owner);
+        let variable = self.names.compiler(purpose, owner, &label, false);
         self.temporaries.insert(variable.clone());
         variable
     }

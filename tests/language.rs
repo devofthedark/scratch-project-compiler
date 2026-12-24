@@ -86,6 +86,27 @@ fn numbers_that_are_also_names_stay_out_of_menus() {
     assert!(blocks.contains("COSTUME=$n"), "{blocks}");
 }
 
+/// The editor refuses a sprite variable with the name of one of the stage's.
+#[test]
+fn compiler_variables_of_sprites_and_the_stage_have_different_names() {
+    let source = |n| {
+        format!(
+            "let {n} = 0; fn next() -> num {{ {n}++; return {n}; }} on started {{ let sum = next() + next(); }}"
+        )
+    };
+    let names = |program: &spc::lower::Program| -> BTreeSet<String> {
+        program.variables.iter().map(|variable| variable.name.clone()).collect()
+    };
+    let (stage, shared) = spc::compile_script(&source("a"), ".", None).unwrap();
+    let taken = names(&stage);
+    assert!(taken.contains("return value") && taken.contains("temp 1"), "{taken:?}");
+    let (sprite, _) =
+        spc::compile_script(&source("b"), "cat", Some(&Stage { shared, taken: taken.clone() })).unwrap();
+    let own = names(&sprite);
+    assert!(own.contains("cat.return value") && own.contains("cat.temp 1"), "{own:?}");
+    assert!(own.is_disjoint(&taken), "{own:?} {taken:?}");
+}
+
 /// Each jump puts the rest of its loop inside another `if`.
 #[test]
 fn many_jumps_in_one_loop_compile() {

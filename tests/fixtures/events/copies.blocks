@@ -2,36 +2,36 @@ define "count %s" (n)
   data_setvariableto VALUE=0 VARIABLE=i
   control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$i OPERAND2=@n))
     procedures_call "double %s" arg_0=1
-    data_setvariableto VALUE=(operator_add NUM1=$i NUM2=$__scratch_compiler_function_return_value_.) VARIABLE=i
-  data_setvariableto VALUE=$i VARIABLE=__scratch_compiler_function_return_value_.
+    data_setvariableto VALUE=(operator_add NUM1=$i NUM2=$return value) VARIABLE=i
+  data_setvariableto VALUE=$i VARIABLE=return value
 define "count (50 done 2) %s" (n)
   data_setvariableto VALUE=0 VARIABLE=count (50 done 2).i
   control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$count (50 done 2).i OPERAND2=@n))
     procedures_call "double %s" arg_0=1
-    data_setvariableto VALUE=(operator_add NUM1=$count (50 done 2).i NUM2=$__scratch_compiler_function_return_value_.) VARIABLE=count (50 done 2).i
-  data_setvariableto VALUE=$count (50 done 2).i VARIABLE=__scratch_compiler_function_return_value_.
+    data_setvariableto VALUE=(operator_add NUM1=$count (50 done 2).i NUM2=$return value) VARIABLE=count (50 done 2).i
+  data_setvariableto VALUE=$count (50 done 2).i VARIABLE=return value
 define "count (50 done) %s" (n)
   data_setvariableto VALUE=0 VARIABLE=count (50 done).i
   control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$count (50 done).i OPERAND2=@n))
     procedures_call "double %s" arg_0=1
-    data_setvariableto VALUE=(operator_add NUM1=$count (50 done).i NUM2=$__scratch_compiler_function_return_value_.) VARIABLE=count (50 done).i
-  data_setvariableto VALUE=$count (50 done).i VARIABLE=__scratch_compiler_function_return_value_.
+    data_setvariableto VALUE=(operator_add NUM1=$count (50 done).i NUM2=$return value) VARIABLE=count (50 done).i
+  data_setvariableto VALUE=$count (50 done).i VARIABLE=return value
 define "double %s" (n)
   data_setvariableto VALUE=(operator_multiply NUM1=@n NUM2=2) VARIABLE=t
-  data_setvariableto VALUE=$t VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=$t VARIABLE=return value
 define "once" ()
   control_repeat_until CONDITION=(operator_not OPERAND=(sensing_mousedown))
 event_whenbroadcastreceived BROADCAST_OPTION="50 done"
   procedures_call "count (50 done 2) %s" arg_0=5
 event_whenbroadcastreceived BROADCAST_OPTION="50% done!"
   procedures_call "count (50 done) %s" arg_0=3
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_._on 50 done
+  data_setvariableto VALUE=$return value VARIABLE=50 done.temp 1
   procedures_call "double %s" arg_0=4
-  procedures_call "count (50 done) %s" arg_0=$__scratch_compiler_function_return_value_.
-  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_tmp_var_0_._on 50 done NUM2=$__scratch_compiler_function_return_value_.) VARIABLE=50 done.a
+  procedures_call "count (50 done) %s" arg_0=$return value
+  data_setvariableto VALUE=(operator_add NUM1=$50 done.temp 1 NUM2=$return value) VARIABLE=50 done.a
 event_whenflagclicked
   procedures_call "double %s" arg_0=1
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+  data_setvariableto VALUE=$return value VARIABLE=temp 1
   procedures_call "count %s" arg_0=2
-  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_tmp_var_0_. NUM2=$__scratch_compiler_function_return_value_.) VARIABLE=a
+  data_setvariableto VALUE=(operator_add NUM1=$temp 1 NUM2=$return value) VARIABLE=a
   procedures_call "once"

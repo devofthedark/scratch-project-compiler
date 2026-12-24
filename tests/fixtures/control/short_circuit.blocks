@@ -1,18 +1,18 @@
 define "ok" ()
   data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=yes
-  data_setvariableto VALUE=$yes VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=$yes VARIABLE=return value
 event_whenflagclicked
   data_setvariableto VALUE=1 VARIABLE=a
-  data_setvariableto VALUE=(operator_gt OPERAND1=$a OPERAND2=0) VARIABLE=__scratch_compiler_tmp_var_0_.
-  control_if CONDITION=(operator_equals OPERAND1=$__scratch_compiler_tmp_var_0_. OPERAND2="true")
+  data_setvariableto VALUE=(operator_gt OPERAND1=$a OPERAND2=0) VARIABLE=temp 1
+  control_if CONDITION=(operator_equals OPERAND1=$temp 1 OPERAND2="true")
     procedures_call "ok"
-    data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
-  control_if CONDITION=(operator_equals OPERAND1=$__scratch_compiler_tmp_var_0_. OPERAND2="true")
+    data_setvariableto VALUE=$return value VARIABLE=temp 1
+  control_if CONDITION=(operator_equals OPERAND1=$temp 1 OPERAND2="true")
     data_setvariableto VALUE=2 VARIABLE=a
-  data_setvariableto VALUE=(operator_gt OPERAND1=$a OPERAND2=0) VARIABLE=__scratch_compiler_tmp_var_0_.
-  control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$__scratch_compiler_tmp_var_0_. OPERAND2="true"))
+  data_setvariableto VALUE=(operator_gt OPERAND1=$a OPERAND2=0) VARIABLE=temp 1
+  control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$temp 1 OPERAND2="true"))
     procedures_call "ok"
-    data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
-  data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_. VARIABLE=b
+    data_setvariableto VALUE=$return value VARIABLE=temp 1
+  data_setvariableto VALUE=$temp 1 VARIABLE=b
   procedures_call "ok"
-  data_setvariableto VALUE=(operator_and OPERAND1=(operator_equals OPERAND1=$__scratch_compiler_function_return_value_. OPERAND2="true") OPERAND2=(operator_gt OPERAND1=$a OPERAND2=0)) VARIABLE=c
+  data_setvariableto VALUE=(operator_and OPERAND1=(operator_equals OPERAND1=$return value OPERAND2="true") OPERAND2=(operator_gt OPERAND1=$a OPERAND2=0)) VARIABLE=c

@@ -1,9 +1,9 @@
 define "toString()" ()
   data_setvariableto VALUE=7 VARIABLE=isPrototypeOf
-  data_setvariableto VALUE=$isPrototypeOf VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=$isPrototypeOf VARIABLE=return value
 define "valueOf()" ()
   procedures_call "toString()"
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=a
+  data_setvariableto VALUE=$return value VARIABLE=a
 event_whenflagclicked
   data_setvariableto VALUE=2 VARIABLE=valueOf
   data_setvariableto VALUE=0 VARIABLE=a

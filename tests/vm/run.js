@@ -66,7 +66,7 @@ async function check(name) {
     }
     for (const [target, {lists}] of Object.entries(targets)) {
         for (const [list, items] of Object.entries(lists)) {
-            if (list.startsWith('__scratch_compiler') && items.length > 0) problems.push(`${target}: ${items.length} values left in ${list}`);
+            if (/(^|\.)saved values$/.test(list) && items.length > 0) problems.push(`${target}: ${items.length} values left in ${list}`);
         }
     }
     return problems;

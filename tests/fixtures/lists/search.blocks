@@ -1,34 +1,34 @@
 define "has %s" (code)
   procedures_call "position of %s in codes" arg_0=@code
-  data_setvariableto VALUE=(operator_gt OPERAND1=$__scratch_compiler_function_return_value_. OPERAND2=0) VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=(operator_gt OPERAND1=$return value OPERAND2=0) VARIABLE=return value
 define "has (clicked) %s" (code)
   procedures_call "position of %s in codes (clicked)" arg_0=@code
-  data_setvariableto VALUE=(operator_gt OPERAND1=$__scratch_compiler_function_return_value_. OPERAND2=0) VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=(operator_gt OPERAND1=$return value OPERAND2=0) VARIABLE=return value
 define "position of %s in codes (clicked)" (text) at once
-  data_setvariableto VALUE=(data_itemnumoflist ITEM=@text LIST=codes) VARIABLE=__scratch_compiler_position_._on clicked
-  control_if CONDITION=(operator_gt OPERAND1=$__scratch_compiler_position_._on clicked OPERAND2=0)
-    control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$__scratch_compiler_position_._on clicked OPERAND2=(data_lengthoflist LIST=codes)) OPERAND2=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=(data_itemoflist INDEX=$__scratch_compiler_position_._on clicked LIST=codes)) OPERAND2=(operator_join STRING1="x" STRING2=@text)))
-      data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_position_._on clicked NUM2=1) VARIABLE=__scratch_compiler_position_._on clicked
-    control_if CONDITION=(operator_gt OPERAND1=$__scratch_compiler_position_._on clicked OPERAND2=(data_lengthoflist LIST=codes))
-      data_setvariableto VALUE=0 VARIABLE=__scratch_compiler_position_._on clicked
-  data_setvariableto VALUE=$__scratch_compiler_position_._on clicked VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=(data_itemnumoflist ITEM=@text LIST=codes) VARIABLE=clicked.found position
+  control_if CONDITION=(operator_gt OPERAND1=$clicked.found position OPERAND2=0)
+    control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$clicked.found position OPERAND2=(data_lengthoflist LIST=codes)) OPERAND2=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=(data_itemoflist INDEX=$clicked.found position LIST=codes)) OPERAND2=(operator_join STRING1="x" STRING2=@text)))
+      data_setvariableto VALUE=(operator_add NUM1=$clicked.found position NUM2=1) VARIABLE=clicked.found position
+    control_if CONDITION=(operator_gt OPERAND1=$clicked.found position OPERAND2=(data_lengthoflist LIST=codes))
+      data_setvariableto VALUE=0 VARIABLE=clicked.found position
+  data_setvariableto VALUE=$clicked.found position VARIABLE=return value
 define "position of %s in codes" (text) at once
-  data_setvariableto VALUE=(data_itemnumoflist ITEM=@text LIST=codes) VARIABLE=__scratch_compiler_position_.
-  control_if CONDITION=(operator_gt OPERAND1=$__scratch_compiler_position_. OPERAND2=0)
-    control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$__scratch_compiler_position_. OPERAND2=(data_lengthoflist LIST=codes)) OPERAND2=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=(data_itemoflist INDEX=$__scratch_compiler_position_. LIST=codes)) OPERAND2=(operator_join STRING1="x" STRING2=@text)))
-      data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_position_. NUM2=1) VARIABLE=__scratch_compiler_position_.
-    control_if CONDITION=(operator_gt OPERAND1=$__scratch_compiler_position_. OPERAND2=(data_lengthoflist LIST=codes))
-      data_setvariableto VALUE=0 VARIABLE=__scratch_compiler_position_.
-  data_setvariableto VALUE=$__scratch_compiler_position_. VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=(data_itemnumoflist ITEM=@text LIST=codes) VARIABLE=found position
+  control_if CONDITION=(operator_gt OPERAND1=$found position OPERAND2=0)
+    control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$found position OPERAND2=(data_lengthoflist LIST=codes)) OPERAND2=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=(data_itemoflist INDEX=$found position LIST=codes)) OPERAND2=(operator_join STRING1="x" STRING2=@text)))
+      data_setvariableto VALUE=(operator_add NUM1=$found position NUM2=1) VARIABLE=found position
+    control_if CONDITION=(operator_gt OPERAND1=$found position OPERAND2=(data_lengthoflist LIST=codes))
+      data_setvariableto VALUE=0 VARIABLE=found position
+  data_setvariableto VALUE=$found position VARIABLE=return value
 event_whenflagclicked
   data_deletealloflist LIST=codes
   procedures_call "position of %s in codes" arg_0="07"
-  data_setvariableto VALUE=(operator_subtract NUM1=$__scratch_compiler_function_return_value_. NUM2=1) VARIABLE=a
-  data_setvariableto VALUE=(data_listcontainsitem ITEM="dog" LIST=codes) VARIABLE=__scratch_compiler_tmp_var_0_.
-  control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$__scratch_compiler_tmp_var_0_. OPERAND2="true"))
+  data_setvariableto VALUE=(operator_subtract NUM1=$return value NUM2=1) VARIABLE=a
+  data_setvariableto VALUE=(data_listcontainsitem ITEM="dog" LIST=codes) VARIABLE=temp 1
+  control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$temp 1 OPERAND2="true"))
     procedures_call "has %s" arg_0="7"
-    data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
-  data_setvariableto VALUE=$__scratch_compiler_tmp_var_0_. VARIABLE=b
+    data_setvariableto VALUE=$return value VARIABLE=temp 1
+  data_setvariableto VALUE=$temp 1 VARIABLE=b
 event_whenstageclicked
   procedures_call "has (clicked) %s" arg_0="8"
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=clicked.a
+  data_setvariableto VALUE=$return value VARIABLE=clicked.a

@@ -1,43 +1,43 @@
 define "next" ()
   data_changevariableby VALUE=1 VARIABLE=n
-  data_setvariableto VALUE=$n VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=$n VARIABLE=return value
 event_whenflagclicked
   data_setvariableto VALUE=0 VARIABLE=n
-  data_setvariableto VALUE="" VARIABLE=__scratch_compiler_loop_0_.
-  control_repeat_until CONDITION=(operator_equals OPERAND1=$__scratch_compiler_loop_0_. OPERAND2="break")
+  data_setvariableto VALUE="" VARIABLE=loop 1
+  control_repeat_until CONDITION=(operator_equals OPERAND1=$loop 1 OPERAND2="break")
     control_if_else CONDITION=(operator_gt OPERAND1=$n OPERAND2=5)
-      data_setvariableto VALUE="break" VARIABLE=__scratch_compiler_loop_0_.
+      data_setvariableto VALUE="break" VARIABLE=loop 1
     else
       data_changevariableby VALUE=1 VARIABLE=n
   data_setvariableto VALUE=0 VARIABLE=i
   procedures_call "next"
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
-  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$i OPERAND2=$__scratch_compiler_tmp_var_0_.))
+  data_setvariableto VALUE=$return value VARIABLE=temp 1
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$i OPERAND2=$temp 1))
     control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$i OPERAND2=2))
       data_changevariableby VALUE=$i VARIABLE=n
     data_changevariableby VALUE=1 VARIABLE=i
     procedures_call "next"
-    data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+    data_setvariableto VALUE=$return value VARIABLE=temp 1
   control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$n OPERAND2=9))
-    data_setvariableto VALUE="" VARIABLE=__scratch_compiler_loop_0_.
+    data_setvariableto VALUE="" VARIABLE=loop 1
     control_if CONDITION=(operator_equals OPERAND1=$n OPERAND2=1)
       control_if_else CONDITION=(operator_equals OPERAND1=$n OPERAND2=2)
-        data_setvariableto VALUE="continue" VARIABLE=__scratch_compiler_loop_0_.
+        data_setvariableto VALUE="continue" VARIABLE=loop 1
       else
         data_setvariableto VALUE=3 VARIABLE=n
-    control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$__scratch_compiler_loop_0_. OPERAND2="continue"))
+    control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$loop 1 OPERAND2="continue"))
       data_setvariableto VALUE=4 VARIABLE=n
   data_setvariableto VALUE=0 VARIABLE=i
-  data_setvariableto VALUE="" VARIABLE=__scratch_compiler_loop_0_.
-  control_repeat_until CONDITION=(operator_or OPERAND1=(operator_equals OPERAND1=$__scratch_compiler_loop_0_. OPERAND2="break") OPERAND2=(operator_not OPERAND=(operator_lt OPERAND1=$i OPERAND2=3)))
+  data_setvariableto VALUE="" VARIABLE=loop 1
+  control_repeat_until CONDITION=(operator_or OPERAND1=(operator_equals OPERAND1=$loop 1 OPERAND2="break") OPERAND2=(operator_not OPERAND=(operator_lt OPERAND1=$i OPERAND2=3)))
     control_if_else CONDITION=(operator_equals OPERAND1=$n OPERAND2=1)
       data_setvariableto VALUE=5 VARIABLE=n
     else
       control_if CONDITION=(operator_equals OPERAND1=$n OPERAND2=2)
-        data_setvariableto VALUE="break" VARIABLE=__scratch_compiler_loop_0_.
-    control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$__scratch_compiler_loop_0_. OPERAND2="break"))
-      data_setvariableto VALUE="" VARIABLE=__scratch_compiler_loop_1_.
-      control_repeat_until CONDITION=(operator_equals OPERAND1=$__scratch_compiler_loop_1_. OPERAND2="break")
+        data_setvariableto VALUE="break" VARIABLE=loop 1
+    control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$loop 1 OPERAND2="break"))
+      data_setvariableto VALUE="" VARIABLE=loop 2
+      control_repeat_until CONDITION=(operator_equals OPERAND1=$loop 2 OPERAND2="break")
         data_setvariableto VALUE=6 VARIABLE=n
-        data_setvariableto VALUE="break" VARIABLE=__scratch_compiler_loop_1_.
+        data_setvariableto VALUE="break" VARIABLE=loop 2
       data_changevariableby VALUE=1 VARIABLE=i

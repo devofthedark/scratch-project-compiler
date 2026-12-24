@@ -1,12 +1,12 @@
 define "bump" ()
   data_setvariableto VALUE=10 VARIABLE=speed
-  data_setvariableto VALUE=0 VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=0 VARIABLE=return value
 define "faster" ()
-  data_setvariableto VALUE=(operator_add NUM1=$speed NUM2=1) VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=(operator_add NUM1=$speed NUM2=1) VARIABLE=return value
 define "is_big %s" (n)
-  data_setvariableto VALUE=(operator_gt OPERAND1=@n OPERAND2=9) VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=(operator_gt OPERAND1=@n OPERAND2=9) VARIABLE=return value
 define "long %s" (n)
-  data_setvariableto VALUE=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=@n NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=@n NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) NUM2=@n) VARIABLE=return value
 event_whenflagclicked
   data_setvariableto VALUE=2 VARIABLE=speed
   data_deletealloflist LIST=items
@@ -15,9 +15,9 @@ event_whenflagclicked
   data_addtolist ITEM=3 LIST=items
   data_setvariableto VALUE=#3.5 VARIABLE=a
   data_setvariableto VALUE=(operator_multiply NUM1=$a NUM2=$a) VARIABLE=a
-  data_setvariableto VALUE=(operator_random FROM=1 TO=6) VARIABLE=__scratch_compiler_tmp_var_0_.
-  data_setvariableto VALUE=(operator_multiply NUM1=$__scratch_compiler_tmp_var_0_. NUM2=$__scratch_compiler_tmp_var_0_.) VARIABLE=__scratch_compiler_tmp_var_1_.
-  data_setvariableto VALUE=(operator_multiply NUM1=$__scratch_compiler_tmp_var_1_. NUM2=$__scratch_compiler_tmp_var_1_.) VARIABLE=a
+  data_setvariableto VALUE=(operator_random FROM=1 TO=6) VARIABLE=temp 1
+  data_setvariableto VALUE=(operator_multiply NUM1=$temp 1 NUM2=$temp 1) VARIABLE=temp 2
+  data_setvariableto VALUE=(operator_multiply NUM1=$temp 2 NUM2=$temp 2) VARIABLE=a
   data_setvariableto VALUE=(operator_add NUM1=$speed NUM2=1) VARIABLE=a
   data_changevariableby VALUE=(data_itemoflist INDEX=#2 LIST=items) VARIABLE=a
   data_replaceitemoflist INDEX=#2 ITEM=(data_itemoflist INDEX=1 LIST=items) LIST=items
@@ -26,20 +26,20 @@ event_whenflagclicked
     data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=b
   control_repeat_until CONDITION=(operator_not OPERAND=(operator_gt OPERAND1=(operator_divide NUM1=$a NUM2=2) OPERAND2=1))
     data_changevariableby VALUE=-1 VARIABLE=a
-  data_setvariableto VALUE=(operator_add NUM1=$a NUM2=1) VARIABLE=__scratch_compiler_tmp_var_0_.
-  control_repeat_until CONDITION=(operator_not OPERAND=(operator_gt OPERAND1=(operator_multiply NUM1=$__scratch_compiler_tmp_var_0_. NUM2=$__scratch_compiler_tmp_var_0_.) OPERAND2=1))
+  data_setvariableto VALUE=(operator_add NUM1=$a NUM2=1) VARIABLE=temp 1
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_gt OPERAND1=(operator_multiply NUM1=$temp 1 NUM2=$temp 1) OPERAND2=1))
     data_changevariableby VALUE=-1 VARIABLE=a
-    data_setvariableto VALUE=(operator_add NUM1=$a NUM2=1) VARIABLE=__scratch_compiler_tmp_var_0_.
+    data_setvariableto VALUE=(operator_add NUM1=$a NUM2=1) VARIABLE=temp 1
   control_wait_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$a OPERAND2=9) OPERAND2=(sensing_keypressed KEY_OPTION=(sensing_keyoptions KEY_OPTION="space")))
   procedures_call "faster"
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+  data_setvariableto VALUE=$return value VARIABLE=temp 1
   procedures_call "bump"
-  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_tmp_var_0_. NUM2=$__scratch_compiler_function_return_value_.) VARIABLE=a
+  data_setvariableto VALUE=(operator_add NUM1=$temp 1 NUM2=$return value) VARIABLE=a
   procedures_call "long %s" arg_0=1
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=a
+  data_setvariableto VALUE=$return value VARIABLE=a
   procedures_call "is_big %s" arg_0=$a
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
-  control_wait_until CONDITION=(operator_equals OPERAND1=$__scratch_compiler_tmp_var_0_. OPERAND2="true")
+  data_setvariableto VALUE=$return value VARIABLE=temp 1
+  control_wait_until CONDITION=(operator_equals OPERAND1=$temp 1 OPERAND2="true")
   procedures_call "faster"
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
-  control_wait DURATION=$__scratch_compiler_tmp_var_0_.
+  data_setvariableto VALUE=$return value VARIABLE=temp 1
+  control_wait DURATION=$temp 1

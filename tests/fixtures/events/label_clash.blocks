@@ -1,0 +1,23 @@
+define "clicked" ()
+  procedures_call "next"
+  data_setvariableto VALUE=$return value VARIABLE=clicked.temp 1
+  procedures_call "next"
+  data_setvariableto VALUE=(operator_add NUM1=$clicked.temp 1 NUM2=$return value) VARIABLE=sum
+  control_wait DURATION=1
+  procedures_call "next"
+  data_setvariableto VALUE=$return value VARIABLE=clicked.temp 1
+  procedures_call "next"
+  data_setvariableto VALUE=(operator_subtract NUM1=$clicked.temp 1 NUM2=(operator_multiply NUM1=$return value NUM2=$sum)) VARIABLE=return value
+define "next" ()
+  data_changevariableby VALUE=1 VARIABLE=n
+  data_setvariableto VALUE=$n VARIABLE=return value
+event_whenflagclicked
+  data_setvariableto VALUE=0 VARIABLE=n
+  procedures_call "clicked"
+  data_setvariableto VALUE=$return value VARIABLE=a
+event_whenstageclicked
+  control_wait DURATION=1
+  procedures_call "next"
+  data_setvariableto VALUE=$return value VARIABLE=stage.clicked.temp 1
+  procedures_call "next"
+  data_setvariableto VALUE=(operator_subtract NUM1=$stage.clicked.temp 1 NUM2=$return value) VARIABLE=b

@@ -5,7 +5,7 @@ define "f" ()
     data_setvariableto VALUE=6 VARIABLE=t
   else
     data_setvariableto VALUE=7 VARIABLE=t
-  data_setvariableto VALUE=$f.i VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=$f.i VARIABLE=return value
 event_whenflagclicked
   data_setvariableto VALUE=3 VARIABLE=i
   data_setvariableto VALUE=0 VARIABLE=n
@@ -19,4 +19,4 @@ event_whenflagclicked
     data_setvariableto VALUE="text" VARIABLE=started.i.2
 event_whenstageclicked
   procedures_call "f"
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=result
+  data_setvariableto VALUE=$return value VARIABLE=result

@@ -1,16 +1,16 @@
 define "next" ()
   data_changevariableby VALUE=1 VARIABLE=score
-  data_setvariableto VALUE=$score VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=$score VARIABLE=return value
 define "wait_for %s" (wanted)
   control_wait_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$score OPERAND2=@wanted))
 event_whenflagclicked
   data_setvariableto VALUE=0 VARIABLE=score
   control_wait_until CONDITION=(operator_and OPERAND1=(operator_gt OPERAND1=$score OPERAND2=3) OPERAND2=(sensing_mousedown))
   procedures_call "next"
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
-  control_repeat_until CONDITION=(operator_gt OPERAND1=$__scratch_compiler_tmp_var_0_. OPERAND2=5)
+  data_setvariableto VALUE=$return value VARIABLE=temp 1
+  control_repeat_until CONDITION=(operator_gt OPERAND1=$temp 1 OPERAND2=5)
     procedures_call "next"
-    data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+    data_setvariableto VALUE=$return value VARIABLE=temp 1
   data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=done
   control_wait_until CONDITION=(operator_equals OPERAND1=$done OPERAND2="true")
   control_wait_until CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$done OPERAND2="true"))

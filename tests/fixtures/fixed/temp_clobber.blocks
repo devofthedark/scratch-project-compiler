@@ -1,11 +1,11 @@
 define "add %s %s" (a, b)
   data_setvariableto VALUE=(operator_add NUM1=@a NUM2=@b) VARIABLE=sum
-  data_setvariableto VALUE=$sum VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=$sum VARIABLE=return value
 define "h %s" (x)
   procedures_call "add %s %s" arg_0=@x arg_1=1
-  procedures_call "add %s %s" arg_0=$__scratch_compiler_function_return_value_. arg_1=2
+  procedures_call "add %s %s" arg_0=$return value arg_1=2
 event_whenflagclicked
   procedures_call "h %s" arg_0=1
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=__scratch_compiler_tmp_var_0_.
+  data_setvariableto VALUE=$return value VARIABLE=temp 1
   procedures_call "h %s" arg_0=10
-  data_setvariableto VALUE=(operator_add NUM1=$__scratch_compiler_tmp_var_0_. NUM2=$__scratch_compiler_function_return_value_.) VARIABLE=r
+  data_setvariableto VALUE=(operator_add NUM1=$temp 1 NUM2=$return value) VARIABLE=r

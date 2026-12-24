@@ -1,9 +1,9 @@
 define "pow %s %s" (base, power) at once
   control_if CONDITION=(operator_or OPERAND1=(operator_not OPERAND=(operator_equals OPERAND1=(operator_mathop NUM=@power OPERATOR="floor") OPERAND2=@power)) OPERAND2=(operator_gt OPERAND1=(operator_mathop NUM=@power OPERATOR="abs") OPERAND2=9007199254740991))
     control_if CONDITION=(operator_lt OPERAND1=@base OPERAND2=0)
-      data_setvariableto VALUE=(operator_divide NUM1=0 NUM2=0) VARIABLE=__scratch_compiler_function_return_value_.
+      data_setvariableto VALUE=(operator_divide NUM1=0 NUM2=0) VARIABLE=return value
       control_stop STOP_OPTION="this script"
-    data_setvariableto VALUE=(operator_mathop NUM=(operator_multiply NUM1=@power NUM2=(operator_mathop NUM=@base OPERATOR="ln")) OPERATOR="e ^") VARIABLE=__scratch_compiler_function_return_value_.
+    data_setvariableto VALUE=(operator_mathop NUM=(operator_multiply NUM1=@power NUM2=(operator_mathop NUM=@base OPERATOR="ln")) OPERATOR="e ^") VARIABLE=return value
     control_stop STOP_OPTION="this script"
   data_setvariableto VALUE=1 VARIABLE=pow.result
   data_setvariableto VALUE=@base VARIABLE=pow.factor
@@ -14,10 +14,10 @@ define "pow %s %s" (base, power) at once
     data_setvariableto VALUE=(operator_multiply NUM1=$pow.factor NUM2=$pow.factor) VARIABLE=pow.factor
     data_setvariableto VALUE=(operator_mathop NUM=(operator_divide NUM1=$pow.left NUM2=2) OPERATOR="floor") VARIABLE=pow.left
   control_if CONDITION=(operator_lt OPERAND1=@power OPERAND2=0)
-    data_setvariableto VALUE=(operator_divide NUM1=1 NUM2=$pow.result) VARIABLE=__scratch_compiler_function_return_value_.
+    data_setvariableto VALUE=(operator_divide NUM1=1 NUM2=$pow.result) VARIABLE=return value
     control_stop STOP_OPTION="this script"
-  data_setvariableto VALUE=$pow.result VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=$pow.result VARIABLE=return value
 event_whenflagclicked
   procedures_call "pow %s %s" arg_0=2 arg_1=3
-  data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=result
+  data_setvariableto VALUE=$return value VARIABLE=result
   data_setvariableto VALUE=(operator_add NUM1=$result NUM2=(operator_mathop NUM=$result OPERATOR="floor")) VARIABLE=a

@@ -1,8 +1,8 @@
 define "shout %s %s" (text, loud)
   control_if CONDITION=(operator_equals OPERAND1=@loud OPERAND2="true")
-    data_setvariableto VALUE=(operator_join STRING1=@text STRING2="!") VARIABLE=__scratch_compiler_function_return_value_.
+    data_setvariableto VALUE=(operator_join STRING1=@text STRING2="!") VARIABLE=return value
     control_stop STOP_OPTION="this script"
-  data_setvariableto VALUE=@text VARIABLE=__scratch_compiler_function_return_value_.
+  data_setvariableto VALUE=@text VARIABLE=return value
 event_whenflagclicked
   data_setvariableto VALUE="Sam" VARIABLE=name
   data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=over
@@ -14,7 +14,7 @@ event_whenflagclicked
     data_setvariableto VALUE=(operator_join STRING1=(operator_join STRING1="a" STRING2=$score) STRING2=$over) VARIABLE=name
   control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=(operator_equals OPERAND1=(operator_add NUM1=0 NUM2=$name) OPERAND2=$name) OPERAND2=(operator_and OPERAND1=(operator_equals OPERAND1=$over OPERAND2="true") OPERAND2=(operator_equals OPERAND1=1 OPERAND2=1))))
     procedures_call "shout %s %s" arg_0=$score arg_1=$over
-    data_setvariableto VALUE=$__scratch_compiler_function_return_value_. VARIABLE=name
-  data_setvariableto VALUE=(operator_join STRING1=$name STRING2=1) VARIABLE=__scratch_compiler_tmp_var_0_.
-  control_if CONDITION=(operator_equals OPERAND1=(operator_add NUM1=0 NUM2=$__scratch_compiler_tmp_var_0_.) OPERAND2=$__scratch_compiler_tmp_var_0_.)
+    data_setvariableto VALUE=$return value VARIABLE=name
+  data_setvariableto VALUE=(operator_join STRING1=$name STRING2=1) VARIABLE=temp 1
+  control_if CONDITION=(operator_equals OPERAND1=(operator_add NUM1=0 NUM2=$temp 1) OPERAND2=$temp 1)
     data_setvariableto VALUE=2 VARIABLE=score
