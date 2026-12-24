@@ -37,7 +37,7 @@ on started {
     for (let i = 0; i < 3; i++) {
         for (let j = 0; j < 9; j++) {
             if (j > i) { break; }
-            add(grid, join(i, j));
+            add(grid, str(i) + str(j));
         }
     }
     let found = index(12);

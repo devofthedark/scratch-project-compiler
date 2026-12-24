@@ -17,7 +17,7 @@ on started {
     let i = infinity == "infinity";
     let j = "10a" == "10A";
     let k = read(seven) == read("7.");
-    let l = join(1, 0) == str(10);
+    let l = str(1) + str(0) == str(10);
     let m = seven == empty;
     let n = is_num("07");
 }

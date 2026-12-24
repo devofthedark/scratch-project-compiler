@@ -1,1 +1,1 @@
-on started { let a = "x"; a += "y"; }
+on started { let a = "x"; a -= "y"; }

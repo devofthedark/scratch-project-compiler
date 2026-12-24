@@ -1,0 +1,9 @@
+event_whenflagclicked
+  data_deletealloflist LIST=names
+  data_addtolist ITEM="Ann" LIST=names
+  data_setvariableto VALUE="Sam" VARIABLE=name
+  data_setvariableto VALUE=(operator_join STRING1=(operator_join STRING1=$name STRING2=" ") STRING2="Lee") VARIABLE=full
+  data_setvariableto VALUE=(operator_join STRING1=$name STRING2="!") VARIABLE=name
+  data_setvariableto VALUE=(operator_join STRING1=$name STRING2=(operator_join STRING1=$full STRING2=(operator_add NUM1=1 NUM2=2))) VARIABLE=name
+  data_replaceitemoflist INDEX=1 ITEM=(operator_join STRING1=(data_itemoflist INDEX=1 LIST=names) STRING2=$name) LIST=names
+  data_setvariableto VALUE=(operator_join STRING1="a" STRING2=(sensing_answer)) VARIABLE=raw

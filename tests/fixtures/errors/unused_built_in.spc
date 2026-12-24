@@ -1,3 +1,3 @@
 on started {
-    join("a", "b");
+    is_num("a");
 }

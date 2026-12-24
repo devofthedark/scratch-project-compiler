@@ -1,1 +1,1 @@
-let a = ["x"]; on started { a[0] += "y"; }
+let a = ["x"]; on started { a[0] *= "y"; }

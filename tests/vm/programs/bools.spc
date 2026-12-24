@@ -13,7 +13,7 @@ on started {
     let c = pick(over && true);
     let d = pick(over == true);
     let e = pick(false == false);
-    let text = join("over: ", over);
+    let text = "over: " + str(over);
     let flip = over == false;
     let copy = !!over;
 }

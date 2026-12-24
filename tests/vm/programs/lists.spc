@@ -25,7 +25,7 @@ on started {
     let letters = ["a", "b", "c"];
     letters[1] = letters[2];
     letters[2] = "d";
-    let text = join(letters[0], "-", letters[1], "-", letters[2]);
+    let text = letters[0] + "-" + letters[1] + "-" + letters[2];
     let out = letters[3];
     bool[] flags = [];
     add(flags, total > 100);

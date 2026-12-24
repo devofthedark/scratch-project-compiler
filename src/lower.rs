@@ -613,9 +613,15 @@ impl Lowerer<'_> {
                     position = self.reusable(position);
                 }
                 let value = self.last_expr(value, params, out);
+                let is_text = self.script.variables[list.0].ty == Type::Str;
                 let list = self.variable(*list);
                 let current = Value::Item(list.clone(), Box::new(position.clone()));
-                out.push(Block::Replace(list, position, binary(*op, current, value)));
+                let changed = if is_text {
+                    operator(Operator::Join, current, value)
+                } else {
+                    binary(*op, current, value)
+                };
+                out.push(Block::Replace(list, position, changed));
             }
             Stmt::Remove(list, index) => {
                 let index = self.last_expr(index, params, out);

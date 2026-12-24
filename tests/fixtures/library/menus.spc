@@ -4,7 +4,7 @@ on started {
     move_to("cat");
     move_to_mouse();
     switch_costume(2);
-    let near = touching(join(who, 1));
+    let near = touching(who + str(1));
     let key = key_pressed(who);
     let red = touching_color("#FF0000");
     let other = touching_color(who);

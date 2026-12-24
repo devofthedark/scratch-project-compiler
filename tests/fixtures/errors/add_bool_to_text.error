@@ -1,0 +1,1 @@
+1:28: `+` cannot add a bool to text; use `str(...)` to turn the bool into text

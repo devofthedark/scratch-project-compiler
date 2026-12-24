@@ -1,0 +1,1 @@
+1:37: `a[...]` is a str, so only text can be added to it, not a num

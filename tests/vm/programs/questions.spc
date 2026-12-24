@@ -3,7 +3,7 @@
 //// sprite cat
 on started {
     ask_wait("What is your name?");
-    let greeting = join("Hi ", answer());
+    let greeting = "Hi " + answer();
     let n = ask_number("What is 5 - 5?");
     let right = n == 0;
 }

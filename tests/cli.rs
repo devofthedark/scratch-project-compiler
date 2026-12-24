@@ -618,7 +618,7 @@ fn valid_names_are_not_reported() {
         create_clone(); create_clone_of(\"_myself_\"); switch_backdrop(\"night\");\n\
         switch_costume(\"costume1\"); switch_costume(\"next costume\"); switch_costume(\"previous costume\");\n\
         switch_costume(\"1\"); switch_costume(1); play_sound(\"pop\"); play_sound(\"1\");\n\
-        follow(\"bird\"); move_to(join(\"do\", \"g\"));\n}\n";
+        follow(\"bird\"); move_to(\"do\" + \"g\");\n}\n";
     fs::write(path.join("my cat/script.spc"), script).unwrap();
     let out = spc(path, &[]);
     assert!(out.status.success() && out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));

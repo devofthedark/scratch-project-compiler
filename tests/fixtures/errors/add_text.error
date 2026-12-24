@@ -1,1 +1,1 @@
-2:12: this is text, and `+` only adds numbers; use `join(a, b)`
+3:28: `+` cannot add a num to text; use `str(...)` to turn the num into text

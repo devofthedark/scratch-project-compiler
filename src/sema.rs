@@ -17,7 +17,7 @@ pub const STARTED_MESSAGE: &str = "on started";
 const WAIT_UNTIL: &str = "wait_until";
 
 /// Functions that are part of the language, besides the conversions `num` and `str`, which are keywords.
-const BUILT_IN: [&str; 2] = ["join", "is_num"];
+const BUILT_IN: [&str; 1] = ["is_num"];
 
 /// Functions whose first argument is a list, and examples of the other arguments.
 const LIST_FUNCTIONS: [(&str, &[&str]); 7] = [
@@ -238,7 +238,8 @@ pub enum Stmt {
     /// List, index, value.
     Insert(VarId, Expr, Expr),
     Replace(VarId, Expr, Expr),
-    /// `list[index] += value`, or with another operator. The index is only worked out once.
+    /// `list[index] += value`, or with another operator. The index is only worked out once. Adding to a list of texts
+    /// joins them.
     Update(VarId, Expr, BinaryOp, Expr),
     Remove(VarId, Expr),
     Call(Call),
@@ -746,7 +747,12 @@ impl Checker<'_> {
                 let Some(op) = op else {
                     return Ok(Stmt::Set(variable, self.expect(value, ty)?));
                 };
-                check_changes_number(*op, ty, name.span, &name.text)?;
+                if (op, ty) == (&BinaryOp::Add, Type::Str) {
+                    let added = self.added_text(value, &name.text)?;
+                    let current = Box::new(Expr::Variable(variable));
+                    return Ok(Stmt::Set(variable, Expr::Join(current, Box::new(added))));
+                }
+                check_changes_number(ty, name.span, &name.text)?;
                 match (op, self.expect(value, Type::Num)?) {
                     (BinaryOp::Add, value) => Stmt::Change(variable, value),
                     (BinaryOp::Subtract, Expr::Number(number)) => {
@@ -760,10 +766,13 @@ impl Checker<'_> {
             }
             StmtKind::AssignItem { list, index, op, value } => {
                 let (id, ty) = self.list_variable(list)?;
-                if let Some(op) = op {
-                    check_changes_number(*op, ty, list.span, &format!("{}[...]", list.text))?;
+                let item = format!("{}[...]", list.text);
+                let adds_text = (op, ty) == (&Some(BinaryOp::Add), Type::Str);
+                if op.is_some() && !adds_text {
+                    check_changes_number(ty, list.span, &item)?;
                 }
-                let (index, value) = (self.list_index(list, index)?, self.expect(value, ty)?);
+                let index = self.list_index(list, index)?;
+                let value = if adds_text { self.added_text(value, &item)? } else { self.expect(value, ty)? };
                 match op {
                     Some(op) => Stmt::Update(id, index, *op, value),
                     None => Stmt::Replace(id, index, value),
@@ -1057,6 +1066,8 @@ impl Checker<'_> {
             ExprKind::Binary { op, left, right } => {
                 if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
                     (self.equality(*op, left, right)?, Type::Bool)
+                } else if *op == BinaryOp::Add {
+                    self.sum(left, right)?
                 } else {
                     let (left, right, result) = self.operands(*op, left, right, expr.span)?;
                     (Expr::Binary(*op, Box::new(left), Box::new(right)), result)
@@ -1081,7 +1092,44 @@ impl Checker<'_> {
         Ok(if op == BinaryOp::Equal { mismatch } else { Expr::Not(Box::new(mismatch)) })
     }
 
-    /// Checks both sides of an operator other than `==` and `!=`. Also returns the type of the result.
+    /// `+`, which adds two numbers or joins two texts.
+    fn sum(&mut self, left: &ast::Expr, right: &ast::Expr) -> Result<(Expr, Type)> {
+        let (checked_left, checked_right) = (self.expr(left)?, self.expr(right)?);
+        let is_text = |(_, ty): &(Expr, Type)| *ty == Type::Str;
+        if !is_text(&checked_left) && !is_text(&checked_right) {
+            let left = Self::has_type(left, checked_left, Type::Num)?;
+            let right = Self::has_type(right, checked_right, Type::Num)?;
+            return Ok((Expr::Binary(BinaryOp::Add, Box::new(left), Box::new(right)), Type::Num));
+        }
+        let sides = [(left, &checked_left, &checked_right), (right, &checked_right, &checked_left)];
+        for (side, checked, other) in sides {
+            if is_text(checked) || is_raw_block(side) {
+                continue;
+            }
+            let ty = checked.1;
+            let mut message =
+                format!("`+` cannot add a {ty} to text; use `str(...)` to turn the {ty} into text");
+            // Text that is written out is not meant to be a number.
+            if ty == Type::Num && !matches!(other.0, Expr::Text(_)) {
+                message += ", or `num(...)` to turn the text into a number";
+            }
+            return fail(side.span, message);
+        }
+        Ok((Expr::Join(Box::new(checked_left.0), Box::new(checked_right.0)), Type::Str))
+    }
+
+    /// The value that `+=` adds to the end of a text called `name`.
+    fn added_text(&mut self, value: &ast::Expr, name: &str) -> Result<Expr> {
+        let (checked, ty) = self.expr(value)?;
+        if ty == Type::Str || is_raw_block(value) {
+            return Ok(checked);
+        }
+        // This is also what `++` adds, which `str(...)` does not help with.
+        let hint = if matches!(checked, Expr::Number(_)) { "" } else { conversion_hint(Type::Str, ty) };
+        fail(value.span, format!("`{name}` is a str, so only text can be added to it, not a {ty}{hint}"))
+    }
+
+    /// Checks both sides of an operator other than `+`, `==` and `!=`. Also returns the type of the result.
     fn operands(
         &mut self,
         op: BinaryOp,
@@ -1094,22 +1142,7 @@ impl Checker<'_> {
             Subtract,
         };
         let (operands, result) = match op {
-            Add => {
-                let (checked_left, checked_right) = (self.expr(left)?, self.expr(right)?);
-                let sides = [(left, checked_left.1), (right, checked_right.1)];
-                if let Some((text, _)) = sides.iter().find(|(_, ty)| *ty == Type::Str) {
-                    return fail(
-                        text.span,
-                        "this is text, and `+` only adds numbers; use `join(a, b)` to join text, or \
-                         `num(...)` to turn text into a number",
-                    );
-                }
-                return Ok((
-                    Self::has_type(left, checked_left, Type::Num)?,
-                    Self::has_type(right, checked_right, Type::Num)?,
-                    Type::Num,
-                ));
-            }
+            Add => unreachable!("`sum` checks this"),
             Equal | NotEqual => unreachable!("`equality` checks these"),
             Subtract | Multiply | Divide | Modulo => (Type::Num, Type::Num),
             And | Or => (Type::Bool, Type::Bool),
@@ -1128,13 +1161,6 @@ impl Checker<'_> {
     /// Checks a call to a function that is part of the language. Returns nothing for any other call.
     fn built_in(&mut self, call: &ast::Call) -> Result<Option<(Expr, Type)>> {
         let name = call.name.text.as_str();
-        if name == "join" {
-            if call.args.len() < 2 {
-                return fail(call.name.span, "`join` needs two or more values, as in `join(\"Hi \", name)`");
-            }
-            let parts = call.args.iter().map(|arg| Ok(self.expr(arg)?.0)).collect::<Result<_>>()?;
-            return Ok(Some((join(parts), Type::Str)));
-        }
         if self.is_wait(call) {
             return fail(call.name.span, format!("`{name}` does not return a value"));
         }
@@ -1192,6 +1218,8 @@ impl Checker<'_> {
             {
                 let params: String = params.iter().map(|param| format!(", {param}")).collect();
                 message = format!("`{0}` needs a list first, as in `{0}(my_list{params})`", name.text);
+            } else if name.text == "join" {
+                message += "; use `+` to join text, as in `\"Hi \" + name`";
             }
             return fail(name.span, message);
         };
@@ -1422,16 +1450,12 @@ impl HookArgs<'_> {
     }
 }
 
-/// Fails if a variable or item that is changed with `+=` or the like does not hold a number.
-fn check_changes_number(op: BinaryOp, ty: Type, span: Span, name: &str) -> Result<()> {
+/// Fails if a variable or item that is changed with `-=` or the like does not hold a number.
+fn check_changes_number(ty: Type, span: Span, name: &str) -> Result<()> {
     if ty == Type::Num {
         return Ok(());
     }
-    let hint = match (op, ty) {
-        (BinaryOp::Add, Type::Str) => format!("; to add text, write `{name} = join({name}, ...)`"),
-        _ => String::new(),
-    };
-    fail(span, format!("only a num can be changed like this, but `{name}` is a {ty}{hint}"))
+    fail(span, format!("only a num can be changed like this, but `{name}` is a {ty}"))
 }
 
 /// Remembers a written-out name, to be checked once the rest of the project is known.
@@ -1535,15 +1559,6 @@ fn conversion_hint(expected: Type, found: Type) -> &'static str {
         (Type::Bool, _) => "; write a comparison, such as `a == 1`",
         (Type::Num, _) => "",
     }
-}
-
-/// Joins all the parts, splitting them in halves so that many parts do not nest deeply.
-fn join(mut parts: Vec<Expr>) -> Expr {
-    if parts.len() == 1 {
-        return parts.remove(0);
-    }
-    let right = parts.split_off(parts.len() / 2);
-    Expr::Join(Box::new(join(parts)), Box::new(join(right)))
 }
 
 /// A `while` body may be skipped, and so may one half of an `if`, so an `if` only counts if both halves return.

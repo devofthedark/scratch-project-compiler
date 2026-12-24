@@ -9,7 +9,7 @@ on started {
     set_pen_effect_to("color", 50);
     change_pen_effect_by("color", 10);
     set_pen_effect_to("brightness", 80);
-    let which = join("trans", "parency");
+    let which = "trans" + "parency";
     change_pen_effect_by(which, 25);
     set_pen_size(5);
     change_pen_size_by(2);

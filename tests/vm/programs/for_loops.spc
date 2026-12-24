@@ -28,7 +28,7 @@ on started {
     let total = 0;
     for (let i = 0; i < length(scores); i = i + 1) { total = total + scores[i]; }
     for (let i = 0; i < 3; i = i + 1) {
-        for (let j = 0; j <= i; j = j + 1) { add(pairs, join(i, j)); }
+        for (let j = 0; j <= i; j = j + 1) { add(pairs, str(i) + str(j)); }
     }
     let found = index(21);
     let missing = index(4);

@@ -30,7 +30,7 @@ on clicked {
 
 on key_pressed("space") { change_y_by(50); }
 
-on received("game over") { say(join("You got ", score)); }
+on received("game over") { say("You got " + str(score)); }
 ```
 
 ## Building
@@ -102,13 +102,15 @@ project is stopped, for example in the editor before the green flag is clicked.
   in `num("4") == 4`.
 - Two texts are equal if they have the same characters, so `"07" == "7"` is `false`. Upper and lower case count as the
   same: `"A" == "a"` is `true`.
-- `+` only adds numbers. `join("Score: ", score)` makes text out of two or more values.
+- `+` adds two numbers, or joins two texts: `1 + 2` is `3`, and `"1" + "2"` is `"12"`. It does not mix them, so turn a
+  number into text first, as in `"Score: " + str(score)`.
 - `num(...)` turns text into a number, but gives 0 if it is not one, so check it with `is_num(...)` first. `str(...)` turns
-  a number into text.
+  a number or a `bool` into text.
 - `if (...) { }` and `while (...) { }` need a `bool`, such as a comparison. After an `if` you can add
   `else if (...) { }` and `else { }`.
 - `score += 5` adds 5 to a variable that holds a number, and `score++` adds 1. `-=`, `*=`, `/=`, `%=` and `--` work the
   same way, also on a list item, as in `scores[0] += 5`. They are statements, so `let a = score++;` is an error.
+  Of these, only `+=` works on text. It adds more text to the end, as in `name += "!"`.
 - `for (let i = 0; i < 10; i++) { }` runs its block ten times, with `i` going from 0 to 9. The first part runs once
   at the start. The second is checked before each round, and the loop ends when it is `false`. The third runs after each
   round. A variable created in the first part only exists in the loop.

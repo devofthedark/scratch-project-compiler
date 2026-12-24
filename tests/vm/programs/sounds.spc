@@ -8,7 +8,7 @@ on started {
     send_and_wait("next");
     // This is a sound of the sprite, so the stage has none with this name.
     play_sound_and_wait("purr");
-    play_sound_and_wait(join("", "a"));
+    play_sound_and_wait("" + "a");
 }
 //// sprite cat
 let done = 0;

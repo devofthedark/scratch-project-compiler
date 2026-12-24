@@ -10,4 +10,4 @@ on started { seen = level; lives = lives - 1; go_to_front(); sleep(0); send("don
 //// sprite dog
 let name = "Rex";
 let seen = 0;
-on started { seen = level; name = join(name, "!"); go_to_front(); sleep(0); sleep(0); sleep(0); send("done"); }
+on started { seen = level; name += "!"; go_to_front(); sleep(0); sleep(0); sleep(0); send("done"); }

@@ -6,7 +6,7 @@ on started {
     let sum = scores[9] + 5;
     let zero = scores[2] == 0;
     let names = ["Ann"];
-    let text = join("[", names[1], "]");
+    let text = "[" + names[1] + "]";
     let flags = [true];
     let yes = "no";
     if (flags[1]) { yes = "yes"; }

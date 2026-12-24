@@ -1,1 +1,1 @@
-fn join(str a) { }
+fn is_num(str a) { }

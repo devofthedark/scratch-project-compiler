@@ -1,0 +1,1 @@
+1:43: `a` is a str, so only text can be added to it, not a num; use `str(...)` to turn it into text

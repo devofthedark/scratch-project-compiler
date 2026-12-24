@@ -7,5 +7,5 @@ on started {
     let seen = title;
     let mine = 0;
     if (running) { mine = 1; }
-    title = join(title, ": on");
+    title += ": on";
 }

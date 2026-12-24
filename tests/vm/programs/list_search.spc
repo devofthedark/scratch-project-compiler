@@ -8,10 +8,10 @@ on started {
     let b = index_of(codes, "07");
     let c = index_of(codes, "007");
     let d = contains(codes, "X");
-    let e = contains(codes, join("0", ".7"));
+    let e = contains(codes, "0" + ".7");
     let f = contains(codes, codes[2]);
     let g = index_of(codes, "X");
-    let h = index_of(codes, join("7", ".0"));
+    let h = index_of(codes, "7" + ".0");
     let i = contains(codes, "nothing") || contains(codes, "70");
     let n = 0;
     while (n < 400) { add(many, "07"); n = n + 1; }
