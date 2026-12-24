@@ -36,6 +36,13 @@ pub struct VarId(pub usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FunctionId(pub usize);
 
+/// A type of the language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ty {
+    /// What a single Scratch variable can hold.
+    One(Type),
+}
+
 /// Where a variable was declared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
@@ -47,6 +54,18 @@ pub enum Scope {
     Event(usize),
     /// Anywhere in a function.
     Function(FunctionId),
+}
+
+/// A variable or list as the script knows it.
+#[derive(Debug)]
+struct Binding {
+    name: String,
+    /// For a list, the type of its items.
+    ty: Ty,
+    is_list: bool,
+    scope: Scope,
+    /// The Scratch variables that hold it.
+    parts: Vec<VarId>,
 }
 
 /// One variable in the project. Blocks that declare the same name and type can share one, as long as they are not
@@ -306,16 +325,6 @@ pub fn check(
     library: &[ast::Item],
     stage: Option<&BTreeMap<String, Shared>>,
 ) -> Result<Script> {
-    let variables: Vec<Variable> = stage
-        .into_iter()
-        .flatten()
-        .map(|(name, shared)| Variable {
-            name: name.clone(),
-            ty: shared.ty,
-            is_list: shared.is_list,
-            scope: Scope::Stage,
-        })
-        .collect();
     let declared = items.iter().filter_map(|item| match item {
         ast::Item::Function(function) => Some(function.name.text.as_str()),
         _ => None,
@@ -327,8 +336,9 @@ pub fn check(
         _ => None,
     });
     let mut checker = Checker {
-        visible: (0..variables.len()).map(VarId).collect(),
-        variables,
+        variables: Vec::new(),
+        bindings: Vec::new(),
+        visible: Vec::new(),
         functions: Vec::new(),
         current: None,
         event: None,
@@ -343,6 +353,9 @@ pub fn check(
         received: Vec::new(),
         names: Vec::new(),
     };
+    for (name, shared) in stage.into_iter().flatten() {
+        checker.declare(name, Ty::One(shared.ty), shared.is_list, Scope::Stage);
+    }
     for item in library {
         match item {
             ast::Item::Function(function) => checker.function(function).expect("the library is valid"),
@@ -366,8 +379,10 @@ pub fn check(
 
 struct Checker<'a> {
     variables: Vec<Variable>,
-    /// The variables that exist at this point. Later ones hide earlier ones with the same name.
-    visible: Vec<VarId>,
+    /// Everything declared so far, also in blocks that have ended.
+    bindings: Vec<Binding>,
+    /// The positions of the ones that exist at this point. Later ones hide earlier ones with the same name.
+    visible: Vec<usize>,
     functions: Vec<Function>,
     current: Option<Current>,
     /// The position of the `on` block being checked.
@@ -708,7 +723,7 @@ impl Checker<'_> {
                 }
                 let scope = self.scope();
                 // A function can hide variables from outside it, so that it does not have to know about them.
-                let other = self.find_variable(&name.text).map(|id| self.variables[id.0].scope);
+                let other = self.find_variable(&name.text).map(|binding| binding.scope);
                 if let Some(other) = other.filter(|other| self.current.is_none() || *other == scope) {
                     let mut message = format!("variable `{}` already exists", name.text);
                     if other == Scope::Stage {
@@ -722,7 +737,7 @@ impl Checker<'_> {
                     if let Some(function) = &mut self.current {
                         function.list.get_or_insert_with(|| name.clone());
                     }
-                    return Ok(Stmt::Fill(self.declare(&name.text, ty, true, scope), items));
+                    return Ok(Stmt::Fill(self.declare(&name.text, Ty::One(ty), true, scope)[0], items));
                 }
                 if *is_list {
                     let message =
@@ -733,23 +748,23 @@ impl Checker<'_> {
                     Some(ty) => (self.declared_value(name, *ty, value)?, *ty),
                     None => self.expr(value)?,
                 };
-                Stmt::Set(self.declare(&name.text, ty, false, scope), value)
+                Stmt::Set(self.declare(&name.text, Ty::One(ty), false, scope)[0], value)
             }
             StmtKind::Assign { name, op, value } => {
                 if self.find_param(&name.text).is_some() {
                     return fail(name.span, format!("cannot assign to parameter `{}`", name.text));
                 }
-                let Some(variable) = self.find_variable(&name.text) else {
+                let Some(binding) = self.find_variable(&name.text) else {
                     return fail(name.span, self.missing_variable(&name.text));
                 };
-                if self.variables[variable.0].is_list {
+                if binding.is_list {
                     let message = format!(
                         "`{0}` is a list; change one item with `{0}[0] = ...`, or use `clear({0})` and `add({0}, ...)`",
                         name.text
                     );
                     return fail(name.span, message);
                 }
-                let ty = self.variables[variable.0].ty;
+                let (Ty::One(ty), variable) = (binding.ty, binding.parts[0]);
                 let Some(op) = op else {
                     return Ok(Stmt::Set(variable, self.expect(value, ty)?));
                 };
@@ -899,11 +914,12 @@ impl Checker<'_> {
     /// The list with this name, and the type of its items.
     fn list_variable(&self, name: &ast::Name) -> Result<(VarId, Type)> {
         let param = self.find_param(&name.text).map(|(_, ty)| ty);
-        let variable = self.find_variable(&name.text);
-        let ty = match (param, variable) {
+        let ty = match (param, self.find_variable(&name.text)) {
             (Some(ty), _) => ty,
-            (None, Some(id)) if self.variables[id.0].is_list => return Ok((id, self.variables[id.0].ty)),
-            (None, Some(id)) => self.variables[id.0].ty,
+            (None, Some(Binding { ty: Ty::One(ty), is_list: true, parts, .. })) => {
+                return Ok((parts[0], *ty));
+            }
+            (None, Some(Binding { ty: Ty::One(ty), .. })) => *ty,
             (None, None) => return fail(name.span, self.missing_variable(&name.text)),
         };
         let hint = if ty == Type::Str { "; use `letter_of(1, ...)` to get a letter of a text" } else { "" };
@@ -930,7 +946,7 @@ impl Checker<'_> {
     fn is_list_call(&self, call: &ast::Call) -> bool {
         let is_list = |arg: &ast::Expr| match &arg.kind {
             ast::ExprKind::Variable(name) if self.find_param(name).is_none() => {
-                self.find_variable(name).is_some_and(|id| self.variables[id.0].is_list)
+                self.find_variable(name).is_some_and(|binding| binding.is_list)
             }
             _ => false,
         };
@@ -1027,14 +1043,15 @@ impl Checker<'_> {
             ExprKind::Variable(name) => {
                 if let Some((index, ty)) = self.find_param(name) {
                     (Expr::Param(index), ty)
-                } else if let Some(variable) = self.find_variable(name) {
-                    if self.variables[variable.0].is_list {
+                } else if let Some(binding) = self.find_variable(name) {
+                    if binding.is_list {
                         let message = format!(
                             "`{name}` is a list, which cannot be used as a value; use one of its items, as in `{name}[0]`"
                         );
                         return fail(expr.span, message);
                     }
-                    (Expr::Variable(variable), self.variables[variable.0].ty)
+                    let Ty::One(ty) = binding.ty;
+                    (Expr::Variable(binding.parts[0]), ty)
                 } else {
                     return fail(expr.span, self.missing_variable(name));
                 }
@@ -1375,25 +1392,32 @@ impl Checker<'_> {
         params.iter().position(|(param, _)| param == name).map(|index| (index, params[index].1))
     }
 
-    fn find_variable(&self, name: &str) -> Option<VarId> {
-        self.visible.iter().rev().copied().find(|id| self.variables[id.0].name == name)
+    fn find_variable(&self, name: &str) -> Option<&Binding> {
+        self.visible.iter().rev().map(|index| &self.bindings[*index]).find(|binding| binding.name == name)
     }
 
-    /// Makes a variable visible until the end of the current block.
-    fn declare(&mut self, name: &str, ty: Type, is_list: bool, scope: Scope) -> VarId {
+    /// Makes a variable visible until the end of the current block. Returns the Scratch variables that hold it.
+    fn declare(&mut self, name: &str, ty: Ty, is_list: bool, scope: Scope) -> Vec<VarId> {
+        let Ty::One(single) = ty;
+        let parts = vec![self.part(name, single, is_list, scope)];
+        self.visible.push(self.bindings.len());
+        self.bindings.push(Binding { name: name.into(), ty, is_list, scope, parts: parts.clone() });
+        parts
+    }
+
+    /// A Scratch variable for something that is being declared.
+    fn part(&mut self, name: &str, ty: Type, is_list: bool, scope: Scope) -> VarId {
         // One from a block that has ended is not needed any more, unless other scripts can see it.
         let ended = self.variables.iter().enumerate().position(|(index, variable)| {
             !matches!(scope, Scope::Stage | Scope::TopLevel)
                 && (variable.name.as_str(), variable.ty, variable.is_list, variable.scope)
                     == (name, ty, is_list, scope)
-                && !self.visible.contains(&VarId(index))
+                && !self.visible.iter().any(|binding| self.bindings[*binding].parts.contains(&VarId(index)))
         });
-        let id = VarId(ended.unwrap_or(self.variables.len()));
         if ended.is_none() {
             self.variables.push(Variable { name: name.into(), ty, is_list, scope });
         }
-        self.visible.push(id);
-        id
+        VarId(ended.unwrap_or(self.variables.len() - 1))
     }
 
     /// Where a variable declared at this point belongs.
@@ -1409,13 +1433,13 @@ impl Checker<'_> {
     fn missing_variable(&self, name: &str) -> String {
         let here = self.scope();
         let in_event = |scope| matches!(scope, Scope::Event(_));
-        if self.variables.iter().any(|variable| variable.name == name && variable.scope == here) {
+        if self.bindings.iter().any(|binding| binding.name == name && binding.scope == here) {
             format!(
                 "variable `{name}` only exists inside the `{{ }}` that declares it; to use it here, declare it before the `{{`"
             )
         } else if self.declared_variables.contains(name) {
             format!("variable `{name}` is declared further down; move it above this line")
-        } else if self.variables.iter().any(|variable| variable.name == name && in_event(variable.scope)) {
+        } else if self.bindings.iter().any(|binding| binding.name == name && in_event(binding.scope)) {
             format!(
                 "variable `{name}` only exists inside the `on` block that declares it; to share it, declare it above every `on` block"
             )
