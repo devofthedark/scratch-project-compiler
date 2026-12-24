@@ -1,0 +1,15 @@
+define "to_uppercase %s" (text) at once
+  data_setvariableto VALUE="" VARIABLE=to_uppercase.result
+  data_setvariableto VALUE=1 VARIABLE=to_uppercase.i
+  control_repeat_until CONDITION=(operator_gt OPERAND1=$to_uppercase.i OPERAND2=(operator_length STRING=@text))
+    data_setvariableto VALUE=(operator_letter_of LETTER=$to_uppercase.i STRING=@text) VARIABLE=to_uppercase.letter
+    data_setvariableto VALUE=(data_itemnumoflist ITEM=$to_uppercase.letter LIST=all letters) VARIABLE=to_uppercase.place
+    control_if CONDITION=(operator_gt OPERAND1=$to_uppercase.place OPERAND2=0)
+      data_setvariableto VALUE=(data_itemoflist INDEX=$to_uppercase.place LIST=capital letters) VARIABLE=to_uppercase.letter
+    data_setvariableto VALUE=(operator_join STRING1=$to_uppercase.result STRING2=$to_uppercase.letter) VARIABLE=to_uppercase.result
+    data_changevariableby VALUE=1 VARIABLE=to_uppercase.i
+  data_setvariableto VALUE=$to_uppercase.result VARIABLE=return value
+event_whenflagclicked
+  data_setvariableto VALUE="Robot" VARIABLE=a
+  procedures_call "to_uppercase %s" arg_0=$a
+  data_setvariableto VALUE=(operator_join STRING1=$return value STRING2="!") VARIABLE=a

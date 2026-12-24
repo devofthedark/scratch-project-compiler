@@ -1,3 +1,21 @@
+define "%s is the same text as %s (clicked)" (text, other) at once
+  data_setvariableto VALUE=0 VARIABLE=clicked.letter number
+  control_if CONDITION=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=@text) OPERAND2=(operator_join STRING1="x" STRING2=@other))
+    data_setvariableto VALUE=1 VARIABLE=clicked.letter number
+    data_setvariableto VALUE=(data_itemnumoflist ITEM=(operator_letter_of LETTER=$clicked.letter number STRING=@text) LIST=all letters) VARIABLE=clicked.place in alphabet
+    control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$clicked.letter number OPERAND2=(operator_length STRING=@text)) OPERAND2=(operator_not OPERAND=(operator_and OPERAND1=(operator_equals OPERAND1=(operator_letter_of LETTER=$clicked.letter number STRING=@text) OPERAND2=(operator_letter_of LETTER=$clicked.letter number STRING=@other)) OPERAND2=(operator_equals OPERAND1=(sensing_of OBJECT=(operator_join STRING1=(data_itemoflist INDEX=$clicked.place in alphabet LIST=letters before) STRING2=(operator_join STRING1=(operator_letter_of LETTER=$clicked.letter number STRING=@text) STRING2=(data_itemoflist INDEX=$clicked.place in alphabet LIST=letters after))) PROPERTY="costume #") OPERAND2=(sensing_of OBJECT=(operator_join STRING1=(data_itemoflist INDEX=$clicked.place in alphabet LIST=letters before) STRING2=(operator_join STRING1=(operator_letter_of LETTER=$clicked.letter number STRING=@other) STRING2=(data_itemoflist INDEX=$clicked.place in alphabet LIST=letters after))) PROPERTY="costume #")))))
+      data_changevariableby VALUE=1 VARIABLE=clicked.letter number
+      data_setvariableto VALUE=(data_itemnumoflist ITEM=(operator_letter_of LETTER=$clicked.letter number STRING=@text) LIST=all letters) VARIABLE=clicked.place in alphabet
+  data_setvariableto VALUE=(operator_gt OPERAND1=$clicked.letter number OPERAND2=(operator_length STRING=@text)) VARIABLE=return value
+define "%s is the same text as %s" (text, other) at once
+  data_setvariableto VALUE=0 VARIABLE=letter number
+  control_if CONDITION=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=@text) OPERAND2=(operator_join STRING1="x" STRING2=@other))
+    data_setvariableto VALUE=1 VARIABLE=letter number
+    data_setvariableto VALUE=(data_itemnumoflist ITEM=(operator_letter_of LETTER=$letter number STRING=@text) LIST=all letters) VARIABLE=place in alphabet
+    control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$letter number OPERAND2=(operator_length STRING=@text)) OPERAND2=(operator_not OPERAND=(operator_and OPERAND1=(operator_equals OPERAND1=(operator_letter_of LETTER=$letter number STRING=@text) OPERAND2=(operator_letter_of LETTER=$letter number STRING=@other)) OPERAND2=(operator_equals OPERAND1=(sensing_of OBJECT=(operator_join STRING1=(data_itemoflist INDEX=$place in alphabet LIST=letters before) STRING2=(operator_join STRING1=(operator_letter_of LETTER=$letter number STRING=@text) STRING2=(data_itemoflist INDEX=$place in alphabet LIST=letters after))) PROPERTY="costume #") OPERAND2=(sensing_of OBJECT=(operator_join STRING1=(data_itemoflist INDEX=$place in alphabet LIST=letters before) STRING2=(operator_join STRING1=(operator_letter_of LETTER=$letter number STRING=@other) STRING2=(data_itemoflist INDEX=$place in alphabet LIST=letters after))) PROPERTY="costume #")))))
+      data_changevariableby VALUE=1 VARIABLE=letter number
+      data_setvariableto VALUE=(data_itemnumoflist ITEM=(operator_letter_of LETTER=$letter number STRING=@text) LIST=all letters) VARIABLE=place in alphabet
+  data_setvariableto VALUE=(operator_gt OPERAND1=$letter number OPERAND2=(operator_length STRING=@text)) VARIABLE=return value
 define "has %s" (code)
   procedures_call "position of %s in codes" arg_0=@code
   data_setvariableto VALUE=(operator_gt OPERAND1=$return value OPERAND2=0) VARIABLE=return value
@@ -7,16 +25,20 @@ define "has (clicked) %s" (code)
 define "position of %s in codes (clicked)" (text) at once
   data_setvariableto VALUE=(data_itemnumoflist ITEM=@text LIST=codes) VARIABLE=clicked.found position
   control_if CONDITION=(operator_gt OPERAND1=$clicked.found position OPERAND2=0)
-    control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$clicked.found position OPERAND2=(data_lengthoflist LIST=codes)) OPERAND2=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=(data_itemoflist INDEX=$clicked.found position LIST=codes)) OPERAND2=(operator_join STRING1="x" STRING2=@text)))
+    procedures_call "%s is the same text as %s (clicked)" arg_0=@text arg_1=(data_itemoflist INDEX=$clicked.found position LIST=codes)
+    control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$clicked.found position OPERAND2=(data_lengthoflist LIST=codes)) OPERAND2=(operator_gt OPERAND1=$clicked.letter number OPERAND2=(operator_length STRING=@text)))
       data_setvariableto VALUE=(operator_add NUM1=$clicked.found position NUM2=1) VARIABLE=clicked.found position
+      procedures_call "%s is the same text as %s (clicked)" arg_0=@text arg_1=(data_itemoflist INDEX=$clicked.found position LIST=codes)
     control_if CONDITION=(operator_gt OPERAND1=$clicked.found position OPERAND2=(data_lengthoflist LIST=codes))
       data_setvariableto VALUE=0 VARIABLE=clicked.found position
   data_setvariableto VALUE=$clicked.found position VARIABLE=return value
 define "position of %s in codes" (text) at once
   data_setvariableto VALUE=(data_itemnumoflist ITEM=@text LIST=codes) VARIABLE=found position
   control_if CONDITION=(operator_gt OPERAND1=$found position OPERAND2=0)
-    control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$found position OPERAND2=(data_lengthoflist LIST=codes)) OPERAND2=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=(data_itemoflist INDEX=$found position LIST=codes)) OPERAND2=(operator_join STRING1="x" STRING2=@text)))
+    procedures_call "%s is the same text as %s" arg_0=@text arg_1=(data_itemoflist INDEX=$found position LIST=codes)
+    control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$found position OPERAND2=(data_lengthoflist LIST=codes)) OPERAND2=(operator_gt OPERAND1=$letter number OPERAND2=(operator_length STRING=@text)))
       data_setvariableto VALUE=(operator_add NUM1=$found position NUM2=1) VARIABLE=found position
+      procedures_call "%s is the same text as %s" arg_0=@text arg_1=(data_itemoflist INDEX=$found position LIST=codes)
     control_if CONDITION=(operator_gt OPERAND1=$found position OPERAND2=(data_lengthoflist LIST=codes))
       data_setvariableto VALUE=0 VARIABLE=found position
   data_setvariableto VALUE=$found position VARIABLE=return value
@@ -24,11 +46,12 @@ event_whenflagclicked
   data_deletealloflist LIST=codes
   procedures_call "position of %s in codes" arg_0="07"
   data_setvariableto VALUE=(operator_subtract NUM1=$return value NUM2=1) VARIABLE=a
-  data_setvariableto VALUE=(data_listcontainsitem ITEM="dog" LIST=codes) VARIABLE=temp 1
-  control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$temp 1 OPERAND2="true"))
+  procedures_call "position of %s in codes" arg_0="dog"
+  data_setvariableto VALUE=(operator_gt OPERAND1=$return value OPERAND2=0) VARIABLE=temp 2
+  control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$temp 2 OPERAND2="true"))
     procedures_call "has %s" arg_0="7"
-    data_setvariableto VALUE=$return value VARIABLE=temp 1
-  data_setvariableto VALUE=$temp 1 VARIABLE=b
+    data_setvariableto VALUE=$return value VARIABLE=temp 2
+  data_setvariableto VALUE=$temp 2 VARIABLE=b
 event_whenstageclicked
   procedures_call "has (clicked) %s" arg_0="8"
   data_setvariableto VALUE=$return value VARIABLE=clicked.a

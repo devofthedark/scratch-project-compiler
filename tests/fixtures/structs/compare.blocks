@@ -1,7 +1,19 @@
+define "%s is the same text as %s" (text, other) at once
+  data_setvariableto VALUE=0 VARIABLE=letter number
+  control_if CONDITION=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=@text) OPERAND2=(operator_join STRING1="x" STRING2=@other))
+    data_setvariableto VALUE=1 VARIABLE=letter number
+    data_setvariableto VALUE=(data_itemnumoflist ITEM=(operator_letter_of LETTER=$letter number STRING=@text) LIST=all letters) VARIABLE=place in alphabet
+    control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$letter number OPERAND2=(operator_length STRING=@text)) OPERAND2=(operator_not OPERAND=(operator_and OPERAND1=(operator_equals OPERAND1=(operator_letter_of LETTER=$letter number STRING=@text) OPERAND2=(operator_letter_of LETTER=$letter number STRING=@other)) OPERAND2=(operator_equals OPERAND1=(sensing_of OBJECT=(operator_join STRING1=(data_itemoflist INDEX=$place in alphabet LIST=letters before) STRING2=(operator_join STRING1=(operator_letter_of LETTER=$letter number STRING=@text) STRING2=(data_itemoflist INDEX=$place in alphabet LIST=letters after))) PROPERTY="costume #") OPERAND2=(sensing_of OBJECT=(operator_join STRING1=(data_itemoflist INDEX=$place in alphabet LIST=letters before) STRING2=(operator_join STRING1=(operator_letter_of LETTER=$letter number STRING=@other) STRING2=(data_itemoflist INDEX=$place in alphabet LIST=letters after))) PROPERTY="costume #")))))
+      data_changevariableby VALUE=1 VARIABLE=letter number
+      data_setvariableto VALUE=(data_itemnumoflist ITEM=(operator_letter_of LETTER=$letter number STRING=@text) LIST=all letters) VARIABLE=place in alphabet
+  data_setvariableto VALUE=(operator_gt OPERAND1=$letter number OPERAND2=(operator_length STRING=@text)) VARIABLE=return value
 define "made %s" (x)
   data_setvariableto VALUE=@x VARIABLE=y
   data_setvariableto VALUE=@x VARIABLE=return value
   data_setvariableto VALUE=$y VARIABLE=return value 2
+define "same %s %s %s %s %s %s" (a.name, a.at.x, a.at.y, b.name, b.at.x, b.at.y)
+  procedures_call "%s is the same text as %s" arg_0=@a.name arg_1=@b.name
+  data_setvariableto VALUE=(operator_and OPERAND1=(operator_and OPERAND1=(operator_equals OPERAND1=$return value OPERAND2="true") OPERAND2=(operator_equals OPERAND1=@a.at.x OPERAND2=@b.at.x)) OPERAND2=(operator_equals OPERAND1=@a.at.y OPERAND2=@b.at.y)) VARIABLE=return value
 event_whenflagclicked
   data_deletealloflist LIST=pets.name
   data_deletealloflist LIST=pets.at.x
@@ -13,8 +25,10 @@ event_whenflagclicked
   procedures_call "made %s" arg_0=2
   control_if CONDITION=(operator_not OPERAND=(operator_and OPERAND1=(operator_equals OPERAND1=$p.x OPERAND2=$return value) OPERAND2=(operator_equals OPERAND1=$p.y OPERAND2=$return value 2)))
     looks_say MESSAGE="b"
-  control_if CONDITION=(operator_and OPERAND1=(operator_and OPERAND1=(operator_equals OPERAND1=(data_itemoflist INDEX=1 LIST=pets.name) OPERAND2="Bo") OPERAND2=(operator_equals OPERAND1=(data_itemoflist INDEX=1 LIST=pets.at.x) OPERAND2=$p.x)) OPERAND2=(operator_equals OPERAND1=(data_itemoflist INDEX=1 LIST=pets.at.y) OPERAND2=$p.y))
+  procedures_call "%s is the same text as %s" arg_0=(data_itemoflist INDEX=1 LIST=pets.name) arg_1="Bo"
+  control_if CONDITION=(operator_and OPERAND1=(operator_and OPERAND1=(operator_equals OPERAND1=$return value OPERAND2="true") OPERAND2=(operator_equals OPERAND1=(data_itemoflist INDEX=1 LIST=pets.at.x) OPERAND2=$p.x)) OPERAND2=(operator_equals OPERAND1=(data_itemoflist INDEX=1 LIST=pets.at.y) OPERAND2=$p.y))
     looks_say MESSAGE="c"
   data_setvariableto VALUE=(operator_add NUM1=(operator_random FROM=1 TO=2) NUM2=1) VARIABLE=temp 1
-  control_if CONDITION=(operator_and OPERAND1=(operator_and OPERAND1=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=(data_itemoflist INDEX=1 LIST=pets.name)) OPERAND2=(operator_join STRING1="x" STRING2=(data_itemoflist INDEX=$temp 1 LIST=pets.name))) OPERAND2=(operator_equals OPERAND1=(data_itemoflist INDEX=1 LIST=pets.at.x) OPERAND2=(data_itemoflist INDEX=$temp 1 LIST=pets.at.x))) OPERAND2=(operator_equals OPERAND1=(data_itemoflist INDEX=1 LIST=pets.at.y) OPERAND2=(data_itemoflist INDEX=$temp 1 LIST=pets.at.y)))
+  procedures_call "same %s %s %s %s %s %s" arg_0=(data_itemoflist INDEX=1 LIST=pets.name) arg_1=(data_itemoflist INDEX=1 LIST=pets.at.x) arg_2=(data_itemoflist INDEX=1 LIST=pets.at.y) arg_3=(data_itemoflist INDEX=$temp 1 LIST=pets.name) arg_4=(data_itemoflist INDEX=$temp 1 LIST=pets.at.x) arg_5=(data_itemoflist INDEX=$temp 1 LIST=pets.at.y)
+  control_if CONDITION=(operator_equals OPERAND1=$return value OPERAND2="true")
     looks_say MESSAGE="d"

@@ -1,4 +1,4 @@
-// expect: basic = yes no no yes, text = no yes no, nested = yes no, calls = 2, split = 0, missing = yes no, found = 2, rounds = 3, waited = 4 4, skipped = 0, deep = yes, flags = yes no, one = yes no
+// expect: basic = yes no no yes, text = no no no, nested = yes no, calls = 2, split = 0, missing = yes no, found = 2, rounds = 3, waited = 4 4, skipped = 0, deep = yes, flags = yes no, one = yes no
 struct Point { num x; num y; }
 struct Line { Point from; Point to; }
 struct Name { str text; num id; }

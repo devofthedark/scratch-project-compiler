@@ -48,8 +48,8 @@ fn compile_here(source: &str, names: &AssetNames) -> Result<Map<String, Value>, 
     let blocks = codegen::generate(&program, Start::choose(&[&program]), names, &mut BlockIds::default());
     let mut used = BTreeSet::new();
     common::references(&Value::Object(blocks.clone()), &mut used);
-    let created: BTreeSet<_> =
-        program.variables.iter().chain(&program.lists).map(|v| (v.id.clone(), v.name.clone())).collect();
+    let created = program.variables.iter().chain(&program.lists).chain(&program.letter_lists);
+    let created: BTreeSet<_> = created.map(|v| (v.id.clone(), v.name.clone())).collect();
     assert!(used.is_subset(&created), "undeclared: {:?}", used.difference(&created));
     Ok(blocks)
 }

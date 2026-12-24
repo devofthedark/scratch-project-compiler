@@ -1,0 +1,5 @@
+event_whenflagclicked
+  data_setvariableto VALUE=4 VARIABLE=n
+  data_setvariableto VALUE=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=(sensing_answer)) OPERAND2="x4") VARIABLE=a
+  data_setvariableto VALUE=(operator_equals OPERAND1=(sensing_answer) OPERAND2=$n) VARIABLE=b
+  data_setvariableto VALUE=(operator_not OPERAND=(operator_equals OPERAND1=(sensing_answer) OPERAND2=(operator_equals OPERAND1=1 OPERAND2=1))) VARIABLE=c

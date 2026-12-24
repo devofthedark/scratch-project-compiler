@@ -98,10 +98,10 @@ project is stopped, for example in the editor before the green flag is clicked.
   numbers, `str` for text such as `"hello"`, or `bool` for `true` and `false`. You can also write the type yourself, as
   in `num x = 1;`.
 - Operators, from tightest to loosest: `!` and unary `-`, then `* / %`, `+ -`, `< > <= >=`, `== !=`, `&&`, `||`.
-- Values of different types are never equal: `"4" == 4` is `false`, and `"4" != 4` is `true`. Convert one side first, as
-  in `num("4") == 4`.
-- Two texts are equal if they have the same characters, so `"07" == "7"` is `false`. Upper and lower case count as the
-  same: `"A" == "a"` is `true`.
+- `==` and `!=` compare two values of the same type, so `4 == "4"` is an error. Convert one side first, as in
+  `4 == num("4")`.
+- Two texts are equal if they have exactly the same characters, so `"07" == "7"` and `"A" == "a"` are `false`.
+  Scratch's own blocks ignore upper and lower case, so this takes [more than one block](#comparing-texts).
 - `+` adds two numbers, or joins two texts: `1 + 2` is `3`, and `"1" + "2"` is `"12"`. It does not mix them, so turn a
   number into text first, as in `"Score: " + str(score)`.
 - `num(...)` turns text into a number, but gives 0 if it is not one, so check it with `is_num(...)` first. `str(...)` turns
@@ -123,15 +123,15 @@ project is stopped, for example in the editor before the green flag is clicked.
   come before the code that uses them, can call themselves, and can share a name if their parameter types differ.
 - A call to a function that only returns a small calculation, such as `add` at the top, costs nothing: the calculation
   goes where the call was, and that is also what you see in the editor. This does not happen if the statement calls
-  another function that has to run first, or for blocks that wait, such as `sleep`.
+  another function that has to run first, or for blocks that wait, such as `sleep`, or if it compares texts.
 - Calculations with only written-out values, such as `60 * 60 * 24`, are done by `spc`, so the editor shows `86400`. Code
   that can never run, as in `if (1 > 2) { }`, is left out.
 - A function that no `on` block uses, directly or through other functions, is left out of the project, and `spc` warns
   about it. One that is copied to every place that calls it has no block of its own in the editor either.
 - The editor also shows variables that `spc` needs for itself: `return value` is what the last function returned,
   `temp 1` holds a result until it is used, `loop 1` is how a round of a loop ended, `found position` is for searching
-  lists, and the list `saved values` is for functions that call themselves. The name of a function, block or sprite can
-  come first, as in `total.temp 1`.
+  lists, `letter number` and `place in alphabet` are for comparing texts, and the list `saved values` is for functions
+  that call themselves. The name of a function, block or sprite can come first, as in `total.temp 1`.
 - A variable only exists inside the `{ }` that creates it, so two loops can both have an `i`. To use a variable after an
   `if` or a loop, create it before. A name cannot be used again while its variable still exists, except that a function
   can have its own variable with the name of one outside it.
@@ -187,6 +187,28 @@ on started { say(sum_up_to(1000)); }
   one that never ends.
 - `sleep`, `wait_until`, `send_and_wait` and the `glide_to` functions would freeze the project, so using them here is an
   error, also through another function. Waiting for an answer, a sound or a bubble is fine.
+
+### Comparing texts
+
+Scratch thinks that "A" and "a" are equal, and has no block that tells them apart. It does tell the names of sprites
+apart, so `spc` uses those. If a project compares texts that could have letters in them, the editor also shows:
+
+- A custom block called `... is the same text as ...`, which looks at one letter after the other.
+- A hidden sprite with the alphabet as its name. Without it, upper and lower case count as the same.
+- The lists `all letters`, `letters before` and `letters after`, which the stage has for the custom block.
+
+The function `contains` uses these too, and becomes a custom block of its own. It goes through the whole text, so it is
+slower than Scratch's block, which ignores upper and lower case.
+
+If upper and lower case do not matter, such as for an answer that someone typed, use
+`equals_ignoring_case(answer(), "yes")` or `contains_ignoring_case(answer(), "yes")`. They need none of this.
+
+This works for Latin letters, including those of European languages and Vietnamese, and for Greek and Cyrillic. In other
+alphabets, two texts that only differ in upper and lower case can still count as equal, unless both are written out.
+
+`to_lowercase` and `to_uppercase` know the same letters and leave all others as they are. Each is a custom block that
+looks letters up in the lists `all letters` and `capital letters`, and does not need the hidden sprite. `"ß"` turns into
+`"SS"`, and `"Σ"` always into `"σ"`, also at the end of a word.
 
 ## Structs
 
@@ -398,7 +420,9 @@ stage the ones in the `sounds/` folder of the project. Sounds can also be played
 | `sin(num) -> num`, `cos(num) -> num`, `tan(num) -> num`, `asin(num) -> num`, `acos(num) -> num`, `atan(num) -> num` | In degrees |
 | `ln(num) -> num`, `log(num) -> num`, `epow(num) -> num`, `tenpow(num) -> num` | Logarithms, and powers of e and 10 |
 | `apply_mathop(str, num) -> num` | The Scratch block behind most of these, such as `apply_mathop("sqrt", 9)` |
-| `length(str) -> num`, `letter_of(num, str) -> str`, `contains(str, str) -> bool` | Work with text. The first letter is number 1 |
+| `length(str) -> num`, `letter_of(num, str) -> str`, `contains(str, str) -> bool` | Work with text. The first letter is number 1, and `contains` is exact, as with `==` |
+| `equals_ignoring_case(str, str) -> bool`, `contains_ignoring_case(str, str) -> bool` | Like `==` and `contains`, but `"A"` and `"a"` count as the same |
+| `to_lowercase(str) -> str`, `to_uppercase(str) -> str` | Change all letters, as in `to_uppercase("Hi 5!")`, which is `"HI 5!"` |
 
 ### Other blocks
 

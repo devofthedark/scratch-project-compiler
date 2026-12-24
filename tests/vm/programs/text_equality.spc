@@ -1,5 +1,5 @@
 // Texts are equal if they have the same characters, even if both look like numbers.
-// expect: a = false, b = true, c = true, d = false, e = false, f = false, g = true, h = false, i = true, j = true, k = false, l = true, m = false, n = true
+// expect: a = false, b = true, c = true, d = false, e = false, f = false, g = true, h = false, i = false, j = false, k = false, l = true, m = false, n = true
 
 fn read(str s) -> str { return s; }
 on started {

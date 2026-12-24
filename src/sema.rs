@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use crate::blocks::{self, SlotShape};
 use crate::diagnostics::{Result, Span, fail};
+use crate::letters::is_caseless;
 pub use crate::syntax::ast::Type;
 use crate::syntax::ast::{self, BinaryOp, number_text};
 
@@ -20,6 +21,11 @@ const WAIT_UNTIL: &str = "wait_until";
 /// Functions that are part of the language, besides the conversions `num` and `str`, which are keywords.
 const BUILT_IN: [&str; 1] = ["is_num"];
 
+/// These read the lists in `letters`, and are only there for the library.
+const PLACE_IN_ALPHABET: &str = "__place_in_alphabet";
+const LOWER_LETTER: &str = "__lower_letter";
+const UPPER_LETTER: &str = "__upper_letter";
+
 /// Functions whose first argument is a list, and examples of the other arguments.
 const LIST_FUNCTIONS: [(&str, &[&str]); 7] = [
     ("add", &["value"]),
@@ -33,9 +39,6 @@ const LIST_FUNCTIONS: [(&str, &[&str]); 7] = [
 
 /// Goes behind the error for a name that a sprite cannot use again.
 const SHARED_BY_STAGE: &str = ": the stage's script declares it, and shares it with every sprite";
-
-/// Goes in front of two texts to compare them, because Scratch never takes text that starts with it for a number.
-pub const TEXT_LETTER: &str = "x";
 
 /// How many values a struct can have, with the ones of the structs in it. Each level could double them otherwise.
 const MAX_STRUCT_SIZE: usize = 100;
@@ -333,8 +336,10 @@ impl<'a> Piece<'a> {
                 | Expr::Item(_, value)
                 | Expr::Contains(_, value, _)
                 | Expr::IndexOf(_, value, _)
-                | Expr::IsNum(value) => vec![Piece::One(value)],
-                Expr::Binary(_, left, right) | Expr::Join(left, right) | Expr::Mismatch(left, right) => {
+                | Expr::IsNum(value)
+                | Expr::PlaceInAlphabet(value)
+                | Expr::Letter(_, value) => vec![Piece::One(value)],
+                Expr::Binary(_, left, right) | Expr::Join(left, right) | Expr::SameText(left, right) => {
                     vec![Piece::One(left), Piece::One(right)]
                 }
                 Expr::SameStruct(left, right, _) => vec![Piece::Struct(left), Piece::Struct(right)],
@@ -407,12 +412,22 @@ pub enum Expr {
     IndexOf(VarId, Box<Expr>, Search),
     /// Whether a text can be read as a number.
     IsNum(Box<Expr>),
-    /// `==` between different types. Always false, but any calls in the two sides still run.
-    Mismatch(Box<Expr>, Box<Expr>),
+    /// Where the lists in `letters` have a letter, or 0. Upper and lower case have the same place.
+    PlaceInAlphabet(Box<Expr>),
+    /// The letter at a place in the alphabet.
+    Letter(Case, Box<Expr>),
+    /// `==` between two texts.
+    SameText(Box<Expr>, Box<Expr>),
     /// `==` between two structs of the same type, with the types of the values in them.
     SameStruct(Box<StructValue>, Box<StructValue>, Vec<Type>),
     /// One of the values of a struct.
     Part(Box<StructValue>, usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Case {
+    Lower,
+    Upper,
 }
 
 /// How to look for a value in a list.
@@ -420,7 +435,7 @@ pub enum Expr {
 pub enum Search {
     /// Scratch's own way gives the right answer.
     Scratch,
-    /// Scratch would take different texts for the same number, such as "07" and "7".
+    /// Scratch would take different texts for the same, such as "A" and "a", or "07" and "7".
     Exact,
 }
 
@@ -549,7 +564,7 @@ struct Param {
     start: usize,
 }
 
-/// What a call refers to.
+/// What a call refers to. A few calls to library functions turn into a hook too.
 enum Callee {
     Function(FunctionId),
     Hook(Hook),
@@ -1150,7 +1165,9 @@ impl Checker<'_> {
             StmtKind::Call(call) => match self.call(call)? {
                 (Callee::Function(id), args) => {
                     let function = &self.functions[id.0];
-                    if function.returns.is_some() && matches!(function.body, FunctionBody::Binding(_)) {
+                    let only_gives_value =
+                        matches!(function.body, FunctionBody::Binding(_)) || self.is_text_search(id);
+                    if function.returns.is_some() && only_gives_value {
                         return fail(
                             call.name.span,
                             format!("the value of `{}` is not used", call.name.text),
@@ -1158,8 +1175,8 @@ impl Checker<'_> {
                     }
                     Stmt::Call(Call { function: id, args, span: call.name.span })
                 }
-                (Callee::Hook(_), _) if call.name.text == HOOK_RETURN => {
-                    return fail(call.name.span, format!("the value of `{HOOK_RETURN}` is not used"));
+                (Callee::Hook(_), _) if call.name.text != HOOK_VOID => {
+                    return fail(call.name.span, format!("the value of `{}` is not used", call.name.text));
                 }
                 (Callee::Hook(hook), _) => Stmt::Hook(hook),
             },
@@ -1377,7 +1394,8 @@ impl Checker<'_> {
                     return fail(call.name.span, message);
                 };
                 let value = self.expect(value, ty)?;
-                let search = if ty == Type::Str && may_be_number(&value) {
+                let is_exact = |value| may_be_number(value) || !has_no_case(value);
+                let search = if ty == Type::Str && is_exact(&value) {
                     // This takes a loop.
                     self.pauses = true;
                     Search::Exact
@@ -1524,7 +1542,12 @@ impl Checker<'_> {
                 let (callee, args) = self.call(call)?;
                 let returns = match &callee {
                     Callee::Function(id) => self.functions[id.0].returns,
-                    Callee::Hook(_) => (call.name.text == HOOK_RETURN).then_some(Ty::One(Type::Num)),
+                    Callee::Hook(_) => match call.name.text.as_str() {
+                        HOOK_VOID => None,
+                        HOOK_RETURN => Some(Ty::One(Type::Num)),
+                        // `contains`, if it only takes one block.
+                        _ => Some(Ty::One(Type::Bool)),
+                    },
                 };
                 let Some(returns) = returns else {
                     return fail(expr.span, format!("`{}` does not return a value", call.name.text));
@@ -1597,43 +1620,54 @@ impl Checker<'_> {
         Ok(Operand::Struct(StructValue::New(values.collect::<Result<_>>()?)))
     }
 
-    /// `==` or `!=`. Values of different types are never equal, though Scratch would say that "4" is 4. Nor are
-    /// different texts, though Scratch would say that "07" is "7". Two structs are equal if all of their values are.
+    /// `==` or `!=`. Two texts are only equal if they are exactly the same, though Scratch would say that "07" is "7"
+    /// and "A" is "a". Two structs are equal if all of their values are.
     fn equality(&mut self, op: BinaryOp, left: &ast::Expr, right: &ast::Expr) -> Result<Expr> {
-        let (mut checked_left, mut checked_right, left_type, right_type) =
+        let (checked_left, checked_right, left_type, right_type) =
             match (self.value(left)?, self.value(right)?) {
                 (
-                    (Operand::One(checked_left), Ty::One(left)),
-                    (Operand::One(checked_right), Ty::One(right)),
-                ) => (checked_left, checked_right, left, right),
+                    (Operand::One(checked_left), Ty::One(left_type)),
+                    (Operand::One(checked_right), Ty::One(right_type)),
+                ) if left_type == right_type || is_raw_block(left) || is_raw_block(right) => {
+                    (checked_left, checked_right, left_type, right_type)
+                }
                 ((Operand::Struct(left), Ty::Struct(index)), (Operand::Struct(right), Ty::Struct(other)))
                     if index == other =>
                 {
-                    let types = self.structs[index].parts.iter().map(|(_, ty)| *ty).collect();
+                    let types: Vec<Type> = self.structs[index].parts.iter().map(|(_, ty)| *ty).collect();
+                    // Comparing texts takes a loop.
+                    self.pauses |= types.contains(&Type::Str);
                     let same = Expr::SameStruct(Box::new(left), Box::new(right), types);
                     return Ok(if op == BinaryOp::Equal { same } else { Expr::Not(Box::new(same)) });
                 }
-                // This is always a mistake, while `==` can find out what type a single value has.
+                // They are never equal, so this is always a mistake.
                 ((_, left_type), (_, right_type)) => {
                     let hint = match (left_type, right_type) {
-                        (Ty::Struct(_), Ty::One(other)) => self.field_hint(left, left_type, Some(other)),
-                        (Ty::One(other), Ty::Struct(_)) => self.field_hint(right, right_type, Some(other)),
-                        _ => String::new(),
-                    };
+                    (Ty::Struct(_), Ty::One(other)) => self.field_hint(left, left_type, Some(other)),
+                    (Ty::One(other), Ty::Struct(_)) => self.field_hint(right, right_type, Some(other)),
+                    (Ty::One(Type::Num), Ty::One(Type::Str)) | (Ty::One(Type::Str), Ty::One(Type::Num)) => {
+                        "; use `num(...)` to turn the text into a number, or `str(...)` to turn the number \
+                         into text"
+                            .into()
+                    }
+                    (Ty::One(Type::Bool), Ty::One(Type::Str)) | (Ty::One(Type::Str), Ty::One(Type::Bool)) => {
+                        "; use `str(...)` to turn the bool into text".into()
+                    }
+                    _ => String::new(),
+                };
                     let (left_type, right_type) = (self.type_name(left_type), self.type_name(right_type));
                     let message = format!("a {left_type} and a {right_type} cannot be compared{hint}");
                     return fail(left.span.to(right.span), message);
                 }
             };
-        if left_type == right_type || is_raw_block(left) || is_raw_block(right) {
-            let is_text = left_type == Type::Str || right_type == Type::Str;
-            if is_text && may_be_number(&checked_left) && may_be_number(&checked_right) {
-                (checked_left, checked_right) = (never_number(checked_left), never_number(checked_right));
-            }
-            return Ok(Expr::Binary(op, Box::new(checked_left), Box::new(checked_right)));
+        // If only one is, the other is a Scratch block of the script, which could give any text.
+        if left_type == Type::Str || right_type == Type::Str {
+            // This takes a loop.
+            self.pauses |= needs_letters(&checked_left, &checked_right);
+            let same = Expr::SameText(Box::new(checked_left), Box::new(checked_right));
+            return Ok(if op == BinaryOp::Equal { same } else { Expr::Not(Box::new(same)) });
         }
-        let mismatch = Expr::Mismatch(Box::new(checked_left), Box::new(checked_right));
-        Ok(if op == BinaryOp::Equal { mismatch } else { Expr::Not(Box::new(mismatch)) })
+        Ok(Expr::Binary(op, Box::new(checked_left), Box::new(checked_right)))
     }
 
     /// `+`, which adds two numbers or joins two texts.
@@ -1717,12 +1751,21 @@ impl Checker<'_> {
         if self.is_wait(call) {
             return fail(call.name.span, format!("`{name}` does not return a value"));
         }
-        if !matches!(name, "num" | "str" | "is_num") {
+        if !matches!(name, "num" | "str" | "is_num" | PLACE_IN_ALPHABET | LOWER_LETTER | UPPER_LETTER) {
             return Ok(None);
         }
         let [arg] = &call.args[..] else {
             return fail(call.name.span, format!("`{name}` needs exactly one value"));
         };
+        if name == PLACE_IN_ALPHABET {
+            let letter = self.expect(arg, Type::Str)?;
+            return Ok(Some((Expr::PlaceInAlphabet(Box::new(letter)), Type::Num)));
+        }
+        if name == LOWER_LETTER || name == UPPER_LETTER {
+            let case = if name == LOWER_LETTER { Case::Lower } else { Case::Upper };
+            let place = self.expect(arg, Type::Num)?;
+            return Ok(Some((Expr::Letter(case, Box::new(place)), Type::Str)));
+        }
         let (value, ty) = self.expr(arg)?;
         Ok(Some(match (name, ty) {
             ("num", Type::Num) => (value, Type::Num),
@@ -1777,6 +1820,18 @@ impl Checker<'_> {
             }
             return fail(name.span, message);
         };
+        if self.is_text_search(id)
+            && let [Operand::One(text), Operand::One(part)] = &args[..]
+            && (has_no_case(text) || has_no_case(part))
+        {
+            // One block gives the right answer.
+            let slots = args.into_iter().zip(["STRING1", "STRING2"]).map(|(arg, key)| {
+                let Operand::One(value) = arg else { unreachable!("both are texts") };
+                Slot { key: key.into(), kind: SlotKind::Input(Type::Str), is_number: false, value }
+            });
+            let hook = Hook { opcode: "operator_contains".into(), slots: slots.collect() };
+            return Ok((Callee::Hook(hook), Vec::new()));
+        }
         self.calls.insert(id.0);
         self.pauses |= self.functions[id.0].pauses;
         if self.functions[id.0].sprite_only {
@@ -1804,6 +1859,12 @@ impl Checker<'_> {
             }
         }
         Ok((Callee::Function(id), args))
+    }
+
+    /// Whether this is the `contains` of the library, and not one of the script.
+    fn is_text_search(&self, id: FunctionId) -> bool {
+        let function = &self.functions[id.0];
+        function.in_library && function.name == "contains"
     }
 
     /// How to fix the first wrong argument, if there is only one function the call can mean.
@@ -2146,12 +2207,19 @@ pub fn looks_like_number(text: &str) -> bool {
     text.contains(|c: char| c.is_ascii_digit()) || text.contains("Infinity")
 }
 
-/// Puts a letter in front of a text. Two texts are equal exactly when they still are with the letter.
-fn never_number(text: Expr) -> Expr {
+/// Whether a text is written out, and has no letters that could be upper or lower case.
+fn has_no_case(text: &Expr) -> bool {
     match text {
-        Expr::Text(text) => Expr::Text(format!("{TEXT_LETTER}{text}")),
-        other => Expr::Join(Box::new(Expr::Text(TEXT_LETTER.into())), Box::new(other)),
+        Expr::Text(text) => is_caseless(text),
+        Expr::Number(number) => is_caseless(&number_text(*number)),
+        _ => false,
     }
+}
+
+/// Whether `==` has to go through two texts letter by letter, because Scratch's own way could be wrong about them.
+pub fn needs_letters(left: &Expr, right: &Expr) -> bool {
+    let are_known = matches!((left, right), (Expr::Text(_), Expr::Text(_)));
+    !are_known && !has_no_case(left) && !has_no_case(right)
 }
 
 /// How to get a value of the expected type, to go at the end of an error message.

@@ -441,6 +441,48 @@ fn building_needs_a_project() {
     assert!(!dir.path().join("project.sb3").exists());
 }
 
+/// Scratch only tells upper and lower case apart in names, so there is a sprite for that. See `letters`.
+#[test]
+fn comparing_texts_adds_a_hidden_sprite() {
+    let dir = project();
+    let path = dir.path();
+    ok(path, &["sprite", "new", "cat"]);
+    let build = |script: &str| {
+        fs::write(path.join("cat/script.spc"), script).unwrap();
+        let out = spc(path, &[]);
+        assert!(out.status.success());
+        (read_sb3(path).0, String::from_utf8(out.stderr).unwrap())
+    };
+    let (json, _) =
+        build("on started { ask_wait(\"?\"); if (answer() == \"7\" || \"A\" == \"a\") { show_sprite(); } }");
+    assert_eq!(json["targets"].as_array().unwrap().len(), 2);
+    assert_eq!((&json["targets"][0]["lists"], &json["targets"][1]["layerOrder"]), (&json!({}), &json!(1)));
+
+    let (json, warnings) =
+        build("on started { if (answer() == \"a\" && touching(\"dog\")) { show_sprite(); } }");
+    let targets = json["targets"].as_array().unwrap();
+    let [stage, cat, letters] = &targets[..] else { panic!("{} targets", targets.len()) };
+    assert_eq!((&letters["visible"], &letters["blocks"]), (&json!(false), &json!({})));
+    assert_eq!((&cat["layerOrder"], &letters["layerOrder"]), (&json!(2), &json!(1)));
+    let mut used = BTreeSet::new();
+    common::references(&cat["blocks"], &mut used);
+    let lists = stage["lists"].as_object().unwrap();
+    assert_eq!(lists.len(), 3);
+    for (id, list) in lists {
+        assert!(used.contains(&(id.clone(), list[0].as_str().unwrap().into())), "{id}: {used:?}");
+    }
+    // Changing the case only takes lists.
+    let (json, _) = build("on started { say(to_uppercase(answer())); }");
+    assert_eq!(json["targets"].as_array().unwrap().len(), 2);
+    let lists = json["targets"][0]["lists"].as_object().unwrap();
+    assert_eq!(lists.keys().collect::<Vec<_>>(), [".:all letters", ".:capital letters"]);
+    let (json, _) = build("on started { say(to_lowercase(answer())); }");
+    assert_eq!(json["targets"][0]["lists"].as_object().unwrap().len(), 1);
+
+    // The script did not create it, so it would only be confusing here.
+    assert!(warnings.contains("there is no sprite \"dog\"; the project has \"cat\"\n"), "{warnings}");
+}
+
 #[test]
 fn messages_reach_every_target() {
     let dir = project();

@@ -22,7 +22,7 @@ on started {
     // The result decides whether the other call runs, and is needed again after it.
     b = yes() && yes();
     // Nothing reads this one.
-    b = next(8) == "9";
+    b = next(8) == 9;
     // These check again and again, and other scripts can run in between.
     while (next(a) < 9) { a++; }
     wait_for(yes());

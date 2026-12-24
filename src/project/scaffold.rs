@@ -12,7 +12,7 @@ use super::{
 };
 
 /// An empty picture, so a new project compiles before anyone has drawn a costume.
-const BLANK_COSTUME: &str = "<svg version=\"1.1\" width=\"2\" height=\"2\" viewBox=\"-1 -1 2 2\" xmlns=\"http://www.w3.org/2000/svg\"></svg>\n";
+pub const BLANK_COSTUME: &str = "<svg version=\"1.1\" width=\"2\" height=\"2\" viewBox=\"-1 -1 2 2\" xmlns=\"http://www.w3.org/2000/svg\"></svg>\n";
 
 /// Where to put the first code.
 const EMPTY_SCRIPT: &str = "on started {\n}\n";

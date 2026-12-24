@@ -13,10 +13,11 @@ use zip::{CompressionMethod, ZipWriter};
 use crate::blocks;
 use crate::codegen::{self, AssetNames, BlockIds, Start, message_id};
 use crate::diagnostics::{Diagnostic, Span};
+use crate::letters;
 use crate::lower::{Literal, Program, Stage, VarRef};
 use crate::picture::{Picture, prepare_svg};
 use crate::project::config::{self, CostumeConfig, ProjectConfig, SpriteConfig};
-use crate::project::scaffold::write_atomic;
+use crate::project::scaffold::{BLANK_COSTUME, write_atomic};
 use crate::project::{
     CONFIG_FILE, COSTUMES_DIR, OUTPUT_FILE, SCRIPT_FILE, SOUNDS_DIR, is_own_folder, is_reserved_name,
     require_project,
@@ -81,6 +82,7 @@ pub fn build(dir: &Path) -> Result<(), String> {
     for ((folder, name, sprite), program) in sprites.iter().zip(&programs[1..]) {
         targets.push(builder.sprite(folder, name, sprite, program)?);
     }
+    builder.add_letters(&mut targets, &programs);
 
     let json = json!({
         "targets": &targets,
@@ -99,7 +101,8 @@ pub fn build(dir: &Path) -> Result<(), String> {
     warn_about_messages(&scripts);
     suggest_no_refresh(&scripts);
     for (index, script) in scripts.iter().enumerate() {
-        warn_about_names(script, &targets, index);
+        // Without the sprite for comparing letters.
+        warn_about_names(script, &targets[..scripts.len()], index);
     }
     Ok(())
 }
@@ -308,6 +311,54 @@ impl Builder {
             "rotationStyle": sprite.rotation_style,
         })));
         Ok(target.into())
+    }
+
+    /// Adds the lists of the stage that scripts need to compare texts or change their case, and the hidden sprite for
+    /// comparing them. See `letters`.
+    fn add_letters(&mut self, targets: &mut Vec<Json>, programs: &[&Program]) {
+        let is_used = |list: &VarRef| programs.iter().any(|program| program.letter_lists.contains(list));
+        for (list, items) in letters::lists().with_items() {
+            if is_used(&list) {
+                targets[0]["lists"][list.id] = json!([list.name, items]);
+            }
+        }
+        // Only putting a letter into the name of the sprite takes this one.
+        if !is_used(&letters::lists().before) {
+            return;
+        }
+        // It goes behind the others, so that they can still go in front of each other as before.
+        for sprite in &mut targets[1..] {
+            sprite["layerOrder"] = json!(sprite["layerOrder"].as_i64().unwrap_or(1).saturating_add(1));
+        }
+        let id = self.assets.add(BLANK_COSTUME.into(), "svg");
+        targets.push(json!({
+            "name": letters::sprite_name(),
+            "isStage": false,
+            "variables": {},
+            "lists": {},
+            "broadcasts": {},
+            "blocks": {},
+            "comments": {},
+            "currentCostume": 0,
+            "costumes": [{
+                "assetId": id,
+                "name": "letters",
+                "md5ext": format!("{id}.svg"),
+                "dataFormat": "svg",
+                "rotationCenterX": 0,
+                "rotationCenterY": 0,
+            }],
+            "sounds": [],
+            "volume": 100,
+            "layerOrder": 1,
+            "visible": false,
+            "x": 0,
+            "y": 0,
+            "size": 100,
+            "direction": 90,
+            "draggable": false,
+            "rotationStyle": "all around",
+        }));
     }
 
     /// The parts that the stage and sprites have in common.

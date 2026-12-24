@@ -1,5 +1,5 @@
-// Texts are only equal if they have the same characters, also in a list. Case does not matter, as with `==`.
-// expect: a = 2, b = 0, c = -1, d = true, e = false, f = true, g = 1, h = 3, i = false, j = 400, k = 401
+// Texts are only equal if they have the same characters, also in a list. Upper and lower case are different.
+// expect: a = 2, b = 0, c = -1, d = false, e = false, f = true, g = -1, h = 3, i = false, j = 400, k = 401
 str[] codes = ["07", "x", "7", "7.0"];
 str[] many = [];
 fn find(str text) -> num { return index_of(codes, text); }

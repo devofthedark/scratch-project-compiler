@@ -44,7 +44,7 @@ event_whenflagclicked
     data_setvariableto VALUE=$return value VARIABLE=temp 2
   data_setvariableto VALUE=$temp 2 VARIABLE=b
   procedures_call "next %s" arg_0=8
-  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=b
+  data_setvariableto VALUE=(operator_equals OPERAND1=$return value OPERAND2=9) VARIABLE=b
   procedures_call "next %s" arg_0=$a
   data_setvariableto VALUE=$return value VARIABLE=temp 1
   control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$temp 1 OPERAND2=9))

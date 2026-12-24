@@ -1,0 +1,1 @@
+1:32: a bool and a str cannot be compared; use `str(...)` to turn the bool into text

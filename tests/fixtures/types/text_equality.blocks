@@ -1,6 +1,50 @@
+define "%s is the same text as %s (clicked)" (text, other) at once
+  data_setvariableto VALUE=0 VARIABLE=clicked.letter number
+  control_if CONDITION=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=@text) OPERAND2=(operator_join STRING1="x" STRING2=@other))
+    data_setvariableto VALUE=1 VARIABLE=clicked.letter number
+    data_setvariableto VALUE=(data_itemnumoflist ITEM=(operator_letter_of LETTER=$clicked.letter number STRING=@text) LIST=all letters) VARIABLE=clicked.place in alphabet
+    control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$clicked.letter number OPERAND2=(operator_length STRING=@text)) OPERAND2=(operator_not OPERAND=(operator_and OPERAND1=(operator_equals OPERAND1=(operator_letter_of LETTER=$clicked.letter number STRING=@text) OPERAND2=(operator_letter_of LETTER=$clicked.letter number STRING=@other)) OPERAND2=(operator_equals OPERAND1=(sensing_of OBJECT=(operator_join STRING1=(data_itemoflist INDEX=$clicked.place in alphabet LIST=letters before) STRING2=(operator_join STRING1=(operator_letter_of LETTER=$clicked.letter number STRING=@text) STRING2=(data_itemoflist INDEX=$clicked.place in alphabet LIST=letters after))) PROPERTY="costume #") OPERAND2=(sensing_of OBJECT=(operator_join STRING1=(data_itemoflist INDEX=$clicked.place in alphabet LIST=letters before) STRING2=(operator_join STRING1=(operator_letter_of LETTER=$clicked.letter number STRING=@other) STRING2=(data_itemoflist INDEX=$clicked.place in alphabet LIST=letters after))) PROPERTY="costume #")))))
+      data_changevariableby VALUE=1 VARIABLE=clicked.letter number
+      data_setvariableto VALUE=(data_itemnumoflist ITEM=(operator_letter_of LETTER=$clicked.letter number STRING=@text) LIST=all letters) VARIABLE=clicked.place in alphabet
+  data_setvariableto VALUE=(operator_gt OPERAND1=$clicked.letter number OPERAND2=(operator_length STRING=@text)) VARIABLE=return value
+define "%s is the same text as %s" (text, other) at once
+  data_setvariableto VALUE=0 VARIABLE=letter number
+  control_if CONDITION=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=@text) OPERAND2=(operator_join STRING1="x" STRING2=@other))
+    data_setvariableto VALUE=1 VARIABLE=letter number
+    data_setvariableto VALUE=(data_itemnumoflist ITEM=(operator_letter_of LETTER=$letter number STRING=@text) LIST=all letters) VARIABLE=place in alphabet
+    control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$letter number OPERAND2=(operator_length STRING=@text)) OPERAND2=(operator_not OPERAND=(operator_and OPERAND1=(operator_equals OPERAND1=(operator_letter_of LETTER=$letter number STRING=@text) OPERAND2=(operator_letter_of LETTER=$letter number STRING=@other)) OPERAND2=(operator_equals OPERAND1=(sensing_of OBJECT=(operator_join STRING1=(data_itemoflist INDEX=$place in alphabet LIST=letters before) STRING2=(operator_join STRING1=(operator_letter_of LETTER=$letter number STRING=@text) STRING2=(data_itemoflist INDEX=$place in alphabet LIST=letters after))) PROPERTY="costume #") OPERAND2=(sensing_of OBJECT=(operator_join STRING1=(data_itemoflist INDEX=$place in alphabet LIST=letters before) STRING2=(operator_join STRING1=(operator_letter_of LETTER=$letter number STRING=@other) STRING2=(data_itemoflist INDEX=$place in alphabet LIST=letters after))) PROPERTY="costume #")))))
+      data_changevariableby VALUE=1 VARIABLE=letter number
+      data_setvariableto VALUE=(data_itemnumoflist ITEM=(operator_letter_of LETTER=$letter number STRING=@text) LIST=all letters) VARIABLE=place in alphabet
+  data_setvariableto VALUE=(operator_gt OPERAND1=$letter number OPERAND2=(operator_length STRING=@text)) VARIABLE=return value
+define "is_yes %s" (answer)
+  procedures_call "%s is the same text as %s" arg_0=@answer arg_1="yes"
+define "is_yes (clicked) %s" (answer)
+  procedures_call "%s is the same text as %s (clicked)" arg_0=@answer arg_1="yes"
 event_whenflagclicked
   data_setvariableto VALUE="07" VARIABLE=a
   data_setvariableto VALUE=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=$a) OPERAND2="x7") VARIABLE=b
-  data_setvariableto VALUE=(operator_not OPERAND=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=$a) OPERAND2=(operator_join STRING1="x" STRING2=$a))) VARIABLE=c
-  data_setvariableto VALUE=(operator_equals OPERAND1=$a OPERAND2="yes") VARIABLE=d
-  data_setvariableto VALUE=(operator_equals OPERAND1="" OPERAND2=$a) VARIABLE=e
+  data_setvariableto VALUE=(operator_equals OPERAND1="" OPERAND2=$a) VARIABLE=c
+  data_setvariableto VALUE=(operator_not OPERAND=(operator_equals OPERAND1="?!" OPERAND2=$a)) VARIABLE=d
+  procedures_call "%s is the same text as %s" arg_0=$a arg_1=$a
+  data_setvariableto VALUE=(operator_not OPERAND=(operator_equals OPERAND1=$return value OPERAND2="true")) VARIABLE=e
+  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=temp 1
+  control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$temp 1 OPERAND2="true"))
+    procedures_call "%s is the same text as %s" arg_0=$a arg_1="yes"
+    data_setvariableto VALUE=$return value VARIABLE=temp 3
+    control_if CONDITION=(operator_equals OPERAND1=$temp 3 OPERAND2="true")
+      procedures_call "is_yes %s" arg_0=$a
+      data_setvariableto VALUE=$return value VARIABLE=temp 3
+    data_setvariableto VALUE=$temp 3 VARIABLE=temp 1
+  data_setvariableto VALUE=$temp 1 VARIABLE=f
+  procedures_call "%s is the same text as %s" arg_0=$a arg_1="Yes"
+  data_setvariableto VALUE=$return value VARIABLE=temp 1
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$temp 1 OPERAND2="true"))
+    data_setvariableto VALUE=(operator_join STRING1=$a STRING2="!") VARIABLE=a
+    procedures_call "%s is the same text as %s" arg_0=$a arg_1="Yes"
+    data_setvariableto VALUE=$return value VARIABLE=temp 1
+  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=g
+  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=h
+  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=i
+event_whenstageclicked
+  procedures_call "is_yes (clicked) %s" arg_0="Yes"
+  looks_say MESSAGE=$return value

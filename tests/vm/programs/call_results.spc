@@ -28,7 +28,7 @@ on started {
     twice = is_num(word());
     both = yes() && !no();
     count();
-    if (count() == "2") { ignored = 100; }
+    if (count() == 1) { ignored = 100; }
     while (next(rounds) < 4) { rounds = next(rounds); }
     items[next(0)] = square(3) + 1;
     items[0] = square(2);

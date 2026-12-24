@@ -1,0 +1,3 @@
+event_whenflagclicked
+  data_setvariableto VALUE="Robot" VARIABLE=a
+  data_setvariableto VALUE=(operator_or OPERAND1=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=$a) OPERAND2=(operator_join STRING1="x" STRING2="robot")) OPERAND2=(operator_contains STRING1=$a STRING2="BOT")) VARIABLE=b

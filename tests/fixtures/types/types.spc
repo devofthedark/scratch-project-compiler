@@ -7,7 +7,7 @@ on started {
     let name = "Sam";
     let over = false;
     let score = num(name) + 1;
-    over = score == name;
+    over = score == num(name);
     while (!over) { over = true; }
     if (over && true) { name = "a" + str(score) + str(over); }
     if (is_num(name) != both(over, 1 == 2)) { name = shout(str(score), over); }

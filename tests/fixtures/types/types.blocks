@@ -7,7 +7,7 @@ event_whenflagclicked
   data_setvariableto VALUE="Sam" VARIABLE=name
   data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=over
   data_setvariableto VALUE=(operator_add NUM1=(operator_add NUM1=0 NUM2=$name) NUM2=1) VARIABLE=score
-  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=over
+  data_setvariableto VALUE=(operator_equals OPERAND1=$score OPERAND2=(operator_add NUM1=0 NUM2=$name)) VARIABLE=over
   control_repeat_until CONDITION=(operator_equals OPERAND1=$over OPERAND2="true")
     data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=over
   control_if CONDITION=(operator_and OPERAND1=(operator_equals OPERAND1=$over OPERAND2="true") OPERAND2=(operator_equals OPERAND1=1 OPERAND2=1))

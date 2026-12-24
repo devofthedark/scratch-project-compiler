@@ -1,4 +1,4 @@
-// expect: cat.greeting = Hello Sam!, cat.count = 5, cat.last = t, cat.has = true, cat.sum = 12, cat.long = ababab, cat.score = Score: 7
+// expect: cat.greeting = Hello Sam!, cat.count = 5, cat.last = t, cat.has = false, cat.sum = 12, cat.long = ababab, cat.score = Score: 7
 //// sprite cat
 fn greet(str who) -> str { return "Hello " + who + "!"; }
 fn repeat(str text, num times) -> str {

@@ -513,8 +513,55 @@ fn letter_of(num position, str text) -> str [stdcall] {
     return __scratch_stdcall_hook_return("operator_letter_of", "LETTER", position, "STRING", text);
 }
 
-fn contains(str text, str part) -> bool [stdcall] {
+// Scratch's own block for this ignores upper and lower case. The compiler uses it if one of the texts has neither.
+fn contains(str text, str part) -> bool {
+    let last = length(text) - length(part);
+    for (let start = 0; start <= last; start++) {
+        let same = 0;
+        while (same < length(part) && letter_of(start + same + 1, text) == letter_of(same + 1, part)) {
+            same++;
+        }
+        if (same == length(part)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn contains_ignoring_case(str text, str part) -> bool [stdcall] {
     return __scratch_stdcall_hook_return("operator_contains", "STRING1", text, "STRING2", part);
+}
+
+// Scratch takes "07" and "7" for the same number, but never takes text that starts with this letter for one.
+fn equals_ignoring_case(str text, str other) -> bool [stdcall] {
+    return __scratch_stdcall_hook_return("operator_equals", "OPERAND1", "x" + text, "OPERAND2", "x" + other);
+}
+
+// Changes one letter after the other. The three functions with `__` read the lists that the compiler adds for this.
+fn to_lowercase(str text) -> str {
+    let result = "";
+    for (let i = 1; i <= length(text); i++) {
+        let letter = letter_of(i, text);
+        let place = __place_in_alphabet(letter);
+        if (place > 0) {
+            letter = __lower_letter(place);
+        }
+        result += letter;
+    }
+    return result;
+}
+
+fn to_uppercase(str text) -> str {
+    let result = "";
+    for (let i = 1; i <= length(text); i++) {
+        let letter = letter_of(i, text);
+        let place = __place_in_alphabet(letter);
+        if (place > 0) {
+            letter = __upper_letter(place);
+        }
+        result += letter;
+    }
+    return result;
 }
 
 fn apply_mathop(str operator, num n) -> num [stdcall] {

@@ -1,0 +1,35 @@
+define "%s is the same text as %s" (text, other) at once
+  data_setvariableto VALUE=0 VARIABLE=letter number
+  control_if CONDITION=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=@text) OPERAND2=(operator_join STRING1="x" STRING2=@other))
+    data_setvariableto VALUE=1 VARIABLE=letter number
+    data_setvariableto VALUE=(data_itemnumoflist ITEM=(operator_letter_of LETTER=$letter number STRING=@text) LIST=all letters) VARIABLE=place in alphabet
+    control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$letter number OPERAND2=(operator_length STRING=@text)) OPERAND2=(operator_not OPERAND=(operator_and OPERAND1=(operator_equals OPERAND1=(operator_letter_of LETTER=$letter number STRING=@text) OPERAND2=(operator_letter_of LETTER=$letter number STRING=@other)) OPERAND2=(operator_equals OPERAND1=(sensing_of OBJECT=(operator_join STRING1=(data_itemoflist INDEX=$place in alphabet LIST=letters before) STRING2=(operator_join STRING1=(operator_letter_of LETTER=$letter number STRING=@text) STRING2=(data_itemoflist INDEX=$place in alphabet LIST=letters after))) PROPERTY="costume #") OPERAND2=(sensing_of OBJECT=(operator_join STRING1=(data_itemoflist INDEX=$place in alphabet LIST=letters before) STRING2=(operator_join STRING1=(operator_letter_of LETTER=$letter number STRING=@other) STRING2=(data_itemoflist INDEX=$place in alphabet LIST=letters after))) PROPERTY="costume #")))))
+      data_changevariableby VALUE=1 VARIABLE=letter number
+      data_setvariableto VALUE=(data_itemnumoflist ITEM=(operator_letter_of LETTER=$letter number STRING=@text) LIST=all letters) VARIABLE=place in alphabet
+  data_setvariableto VALUE=(operator_gt OPERAND1=$letter number OPERAND2=(operator_length STRING=@text)) VARIABLE=return value
+define "contains %s %s" (text, part) at once
+  data_setvariableto VALUE=(operator_subtract NUM1=(operator_length STRING=@text) NUM2=(operator_length STRING=@part)) VARIABLE=contains.last
+  data_setvariableto VALUE=0 VARIABLE=contains.start
+  control_repeat_until CONDITION=(operator_gt OPERAND1=$contains.start OPERAND2=$contains.last)
+    data_setvariableto VALUE=0 VARIABLE=contains.same
+    data_setvariableto VALUE=(operator_lt OPERAND1=$contains.same OPERAND2=(operator_length STRING=@part)) VARIABLE=contains.temp 1
+    control_if CONDITION=(operator_equals OPERAND1=$contains.temp 1 OPERAND2="true")
+      procedures_call "%s is the same text as %s" arg_0=(operator_letter_of LETTER=(operator_add NUM1=(operator_add NUM1=$contains.start NUM2=$contains.same) NUM2=1) STRING=@text) arg_1=(operator_letter_of LETTER=(operator_add NUM1=$contains.same NUM2=1) STRING=@part)
+      data_setvariableto VALUE=$return value VARIABLE=contains.temp 1
+    control_repeat_until CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$contains.temp 1 OPERAND2="true"))
+      data_changevariableby VALUE=1 VARIABLE=contains.same
+      data_setvariableto VALUE=(operator_lt OPERAND1=$contains.same OPERAND2=(operator_length STRING=@part)) VARIABLE=contains.temp 1
+      control_if CONDITION=(operator_equals OPERAND1=$contains.temp 1 OPERAND2="true")
+        procedures_call "%s is the same text as %s" arg_0=(operator_letter_of LETTER=(operator_add NUM1=(operator_add NUM1=$contains.start NUM2=$contains.same) NUM2=1) STRING=@text) arg_1=(operator_letter_of LETTER=(operator_add NUM1=$contains.same NUM2=1) STRING=@part)
+        data_setvariableto VALUE=$return value VARIABLE=contains.temp 1
+    control_if CONDITION=(operator_equals OPERAND1=$contains.same OPERAND2=(operator_length STRING=@part))
+      data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=return value
+      control_stop STOP_OPTION="this script"
+    data_changevariableby VALUE=1 VARIABLE=contains.start
+  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=return value
+event_whenflagclicked
+  data_setvariableto VALUE="Robot" VARIABLE=a
+  data_setvariableto VALUE=(operator_contains STRING1=$a STRING2="7") VARIABLE=b
+  control_if CONDITION=(operator_and OPERAND1=(operator_contains STRING1="1, 2" STRING2=$a) OPERAND2=(operator_not OPERAND=(operator_contains STRING1=$a STRING2=" ")))
+    procedures_call "contains %s %s" arg_0=$a arg_1="bot"
+    data_setvariableto VALUE=$return value VARIABLE=b

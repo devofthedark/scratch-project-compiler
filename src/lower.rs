@@ -19,17 +19,21 @@ use crate::blocks;
 use crate::diagnostics::{Diagnostic, Result, Span};
 use crate::fold::{self, literal_bool, not, operator};
 use crate::hints::{self, Timing};
+use crate::letters::{self, is_caseless};
 use crate::optimize;
 use crate::sema::{
-    self, Event, Expr, FunctionBody, FunctionId, Hook, Initial, NameUse, Operand, Piece, Scope, Script,
-    Search, Shared, SlotKind, Stmt, StructValue, TEXT_LETTER, Type, VarId,
+    self, Case, Event, Expr, FunctionBody, FunctionId, Hook, Initial, NameUse, Operand, Piece, Scope, Script,
+    Search, Shared, SlotKind, Stmt, StructValue, Type, VarId,
 };
-use crate::syntax::ast::BinaryOp;
+use crate::syntax::ast::{BinaryOp, number_text};
 use crate::syntax::parser::MAX_EXPR_DEPTH;
 
 /// Bindings are copied into each other, so a short script could ask for an enormous number of blocks.
 const MAX_BINDING_BLOCKS: usize = 10_000;
 const MAX_BINDING_NESTING: usize = 500;
+
+/// Goes in front of two texts to compare them, because Scratch never takes text that starts with it for a number.
+const TEXT_LETTER: &str = "x";
 
 /// How many blocks a function can have to be copied to where it is called. As in `size`, plain values count too.
 const MAX_INLINE_BLOCKS: usize = 20;
@@ -68,6 +72,8 @@ pub struct Program {
     /// The calls that only work out a struct that nothing uses, by function, and where they are.
     pub discarded: Vec<(String, Span)>,
     pub timing: Timing,
+    /// The lists of `letters` that the scripts use, which the stage then has to have.
+    pub letter_lists: BTreeSet<VarRef>,
 }
 
 /// A value that is written out in the script.
@@ -236,6 +242,7 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
         results: vec![names.compiler("return value", Owner::Target, "", false)],
         names,
         searches: BTreeMap::new(),
+        comparisons: BTreeMap::new(),
         event: 0,
         function: None,
         next_temporary: 0,
@@ -313,6 +320,7 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
         return Err(error);
     }
     procedures.extend(std::mem::take(&mut lowerer.searches).into_values());
+    procedures.extend(std::mem::take(&mut lowerer.comparisons).into_values());
     optimize::drop_uncalled(&mut procedures, &scripts);
     let mut initial = BTreeMap::new();
     let mut reset = Vec::new();
@@ -353,6 +361,12 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
         unused: unused.map(|function| (function.name.clone(), function.span)).collect(),
         discarded: hints::discarded(script),
         timing: hints::timing(script, target == "."),
+        letter_lists: letters::lists()
+            .with_items()
+            .map(|(list, _)| list)
+            .into_iter()
+            .filter(|l| used.contains(l))
+            .collect(),
         variables,
         initial,
         lists,
@@ -602,6 +616,8 @@ struct Lowerer<'a> {
     names: Names<'a>,
     /// Custom blocks that look for a text in a list, by list and script.
     searches: BTreeMap<(VarRef, usize), Procedure>,
+    /// Custom blocks that find out whether two texts are the same, by script.
+    comparisons: BTreeMap<usize, Procedure>,
     /// The script that the current code is for, by position.
     event: usize,
     function: Option<FunctionId>,
@@ -888,8 +904,99 @@ impl Lowerer<'_> {
         self.own_variable(&format!("loop {}", self.loops + 1))
     }
 
-    /// The position of the first item that is the same text as `value`, or 0. Scratch's own block for this takes "07"
-    /// and "7" for the same number, so it only gives the place to start looking.
+    /// Whether two values are the same text. Scratch's own block for this ignores upper and lower case, and takes "07"
+    /// and "7" for the same number.
+    fn same_text(&mut self, left: Value, right: Value, out: &mut Vec<Block>) -> Value {
+        if let (Value::Text(left), Value::Text(right)) = (&left, &right) {
+            return literal_bool(left == right);
+        }
+        let has_no_case = |value: &Value| match value {
+            Value::Text(text) => is_caseless(text),
+            Value::Number(number) | Value::Computed(number) => is_caseless(&number_text(*number)),
+            _ => false,
+        };
+        if has_no_case(&left) || has_no_case(&right) {
+            return same_value(left, right, Type::Str);
+        }
+        let args = vec![left, right];
+        self.release_for(&args, out);
+        let (proccode, _) = self.comparison();
+        out.push(Block::Call { proccode, args });
+        let temporary = self.temporary();
+        out.push(Block::Set(temporary.clone(), Value::Variable(self.results[0].clone())));
+        Value::Variable(temporary)
+    }
+
+    /// The custom block that compares two texts, and whether its last call found that they are the same. The second
+    /// only works where the first text is an argument called `text`.
+    fn comparison(&mut self) -> (String, Value) {
+        let owner = Owner::Event(self.event);
+        let label = self.copies.owner(self.event);
+        let at = self.names.compiler("letter number", owner, label, false);
+        let place = self.names.compiler("place in alphabet", owner, label, false);
+        let param = |name: &str| Value::Param(name.into());
+        let here = || Value::Variable(at.clone());
+        let text = |value| HookInput::Value(Type::Str, value);
+        let length = reporter("operator_length", vec![("STRING", text(param("text")))]);
+        // It only gets past the last letter if all of them are the same.
+        let is_past_end = operator(Operator::Greater, here(), length);
+        if let Some(procedure) = self.comparisons.get(&self.event) {
+            return (procedure.proccode.clone(), is_past_end);
+        }
+        let letters::Lists { letters, before, after, .. } = letters::lists();
+        let letter = |name: &str| {
+            let number = HookInput::Value(Type::Num, here());
+            reporter("operator_letter_of", vec![("LETTER", number), ("STRING", text(param(name)))])
+        };
+        // 1 for a lower case letter, and else 0. See `letters`.
+        let case = |name: &str| {
+            let part = |list: &VarRef| Value::Item(list.clone(), Box::new(Value::Variable(place.clone())));
+            let end = operator(Operator::Join, letter(name), part(&after));
+            let menu = HookInput::Menu {
+                opcode: "sensing_of_object_menu".into(),
+                shown: String::new(),
+                value: operator(Operator::Join, part(&before), end),
+                is_number: false,
+            };
+            let property = HookInput::Field(Value::Text("costume #".into()));
+            reporter("sensing_of", vec![("PROPERTY", property), ("OBJECT", menu)])
+        };
+        // The letters can differ even if the texts do not for Scratch, because of the two small sigmas in Greek.
+        let is_same = operator(
+            Operator::And,
+            operator(Operator::Equal, letter("text"), letter("other")),
+            operator(Operator::Equal, case("text"), case("other")),
+        );
+        let find_place =
+            || Block::Set(place.clone(), Value::Position(letters.clone(), Box::new(letter("text"))));
+        let compare_letters = vec![
+            Block::Set(at.clone(), Value::Number(1.0)),
+            find_place(),
+            Block::RepeatUntil(
+                operator(Operator::Or, is_past_end.clone(), not(is_same)),
+                vec![Block::Change(at.clone(), Value::Number(1.0)), find_place()],
+            ),
+        ];
+        let may_be_same = same_value(param("text"), param("other"), Type::Str);
+        let body = vec![
+            Block::Set(at.clone(), Value::Number(0.0)),
+            Block::If(may_be_same, compare_letters, Vec::new()),
+            Block::Set(self.results[0].clone(), is_past_end.clone()),
+        ];
+        // Long texts can take so long that Scratch lets other scripts run, so scripts cannot share this.
+        let suffix = match self.comparisons.is_empty() {
+            true => String::new(),
+            false => format!(" ({})", self.copies.labels[self.event]),
+        };
+        let proccode = format!("%s is the same text as %s{suffix}");
+        let params = vec!["text".into(), "other".into()];
+        let procedure = Procedure { proccode: proccode.clone(), params, body, warp: true };
+        self.comparisons.insert(self.event, procedure);
+        (proccode, is_past_end)
+    }
+
+    /// The position of the first item that is the same text as `value`, or 0. Scratch's own block for this takes some
+    /// different texts for the same, so it only gives the place to start looking.
     fn search(&mut self, list: VarRef, value: Value, out: &mut Vec<Block>) -> Value {
         self.release_for(std::slice::from_ref(&value), out);
         let owner = Owner::Event(self.event);
@@ -901,17 +1008,18 @@ impl Lowerer<'_> {
             // Long lists can take so long that Scratch lets other scripts run, so scripts cannot share this.
             let suffix =
                 if is_first { String::new() } else { format!(" ({})", self.copies.labels[self.event]) };
-            let exact = |text| operator(Operator::Join, Value::Text("x".into()), text);
+            let (proccode, is_found) = self.comparison();
             let param = || Value::Param("text".into());
             let here = || Value::Variable(at.clone());
             let item = Value::Item(list.clone(), Box::new(here()));
             let is_past_end = || operator(Operator::Greater, here(), Value::Length(list.clone()));
-            let is_found = operator(Operator::Equal, exact(item), exact(param()));
+            let compare = Block::Call { proccode, args: vec![param(), item] };
             let next = operator(Operator::Add, here(), Value::Number(1.0));
             let look = vec![
+                compare.clone(),
                 Block::RepeatUntil(
                     operator(Operator::Or, is_past_end(), is_found),
-                    vec![Block::Set(at.clone(), next)],
+                    vec![Block::Set(at.clone(), next), compare],
                 ),
                 Block::If(is_past_end(), vec![Block::Set(at.clone(), Value::Number(0.0))], Vec::new()),
             ];
@@ -1145,18 +1253,30 @@ impl Lowerer<'_> {
                 };
                 operator(Operator::Subtract, position, Value::Number(1.0))
             }
-            Expr::Mismatch(left, right) => {
-                // Only the calls matter.
-                self.expr(left, params, out);
-                self.expr(right, params, out);
-                literal_bool(false)
+            Expr::SameText(left, right) => {
+                let left = self.expr(left, params, out);
+                let right = self.expr(right, params, out);
+                self.same_text(left, right, out)
             }
             Expr::SameStruct(left, right, types) => {
                 // Each side is only worked out once, and gives a value for each part.
                 let left = self.struct_values(left, false, params, out);
                 let right = self.struct_values(right, false, params, out);
                 let parts = left.into_iter().zip(right).zip(types);
-                all(parts.map(|((left, right), ty)| same_value(left, right, *ty)).collect())
+                let parts = parts.map(|((left, right), ty)| match ty {
+                    Type::Str => self.same_text(left, right, out),
+                    _ => same_value(left, right, *ty),
+                });
+                all(parts.collect())
+            }
+            Expr::PlaceInAlphabet(letter) => {
+                let letter = self.expr(letter, params, out);
+                Value::Position(letters::lists().letters, Box::new(letter))
+            }
+            Expr::Letter(case, place) => {
+                let lists = letters::lists();
+                let list = if *case == Case::Upper { lists.capitals } else { lists.letters };
+                Value::Item(list, Box::new(self.expr(place, params, out)))
             }
             Expr::IsNum(operand) => {
                 let value = self.expr(operand, params, out);
@@ -1360,17 +1480,18 @@ impl Lowerer<'_> {
     fn own_size(&self, expr: &Expr) -> Option<(usize, usize)> {
         Some(match expr {
             Expr::Number(_) | Expr::Text(_) | Expr::Variable(_) | Expr::Param(_) | Expr::Length(_) => (1, 1),
-            Expr::Bool(_) | Expr::Mismatch(..) => (2, 3),
-            // An `and` and a comparison for each part, and for texts also two letters and the blocks to join them. The
-            // `and` blocks are a tree, which 100 parts make 7 high.
-            Expr::SameStruct(_, _, types) => {
-                (9, types.iter().map(|ty| if *ty == Type::Str { 6 } else { 2 }).sum())
-            }
+            Expr::Bool(_) => (2, 3),
+            Expr::SameText(left, right) if sema::needs_letters(left, right) => return None,
+            // Also two letters and the blocks to join them.
+            Expr::SameText(..) => (2, 5),
+            Expr::SameStruct(_, _, types) if types.contains(&Type::Str) => return None,
+            // An `and` and a comparison for each part. The `and` blocks are a tree, which 100 parts make 7 high.
+            Expr::SameStruct(_, _, types) => (9, 2 * types.len()),
             Expr::Contains(_, _, Search::Exact) | Expr::IndexOf(_, _, Search::Exact) => return None,
             // The arguments go into the function.
             Expr::Call(call) => (*self.sizes.get(call.function.0)?)?,
             Expr::Hook(hook) => self.hook_size(hook)?,
-            Expr::Not(_) | Expr::Contains(..) => (1, 1),
+            Expr::Not(_) | Expr::Contains(..) | Expr::PlaceInAlphabet(_) | Expr::Letter(..) => (1, 1),
             Expr::Negate(_) => (1, 2),
             Expr::Item(..) | Expr::IndexOf(..) => (2, 3),
             Expr::IsNum(_) => (2, 5),
@@ -1397,6 +1518,8 @@ impl Lowerer<'_> {
         }
         let runs_one = match value {
             Piece::One(Expr::Contains(_, _, Search::Exact) | Expr::IndexOf(_, _, Search::Exact)) => true,
+            Piece::One(Expr::SameText(left, right)) => sema::needs_letters(left, right),
+            Piece::One(Expr::SameStruct(_, _, types)) => types.contains(&Type::Str),
             Piece::One(Expr::Call(call)) | Piece::Struct(StructValue::Call(call)) => {
                 self.has_calls[call.function.0]
             }
@@ -1587,8 +1710,13 @@ fn binary(op: BinaryOp, left: Value, right: Value) -> Value {
     if negated { not(value) } else { value }
 }
 
-/// Whether two values of the same type are equal, as with `==`. See `equality` in `sema`, which does this for the ones
-/// that are not in a struct.
+/// A block of Scratch that gives a value.
+fn reporter(opcode: &str, inputs: Vec<(&str, HookInput)>) -> Value {
+    let inputs = inputs.into_iter().map(|(key, input)| (key.to_owned(), input)).collect();
+    Value::Hook(HookBlock { opcode: opcode.into(), inputs })
+}
+
+/// Whether two values of the same type are equal, except that this ignores upper and lower case. See `same_text`.
 fn same_value(left: Value, right: Value, ty: Type) -> Value {
     let may_be_number = |value: &Value| !matches!(value, Value::Text(text) if !sema::looks_like_number(text));
     if ty != Type::Str || !may_be_number(&left) || !may_be_number(&right) {
