@@ -1,4 +1,4 @@
-//! Finds functions that would be faster with `[no_refresh]`.
+//! Finds functions that would be faster with `[no_refresh]`, and calls that do nothing.
 //!
 //! While something moves, Scratch only runs one round of every loop for each update of the screen. A calculation of 300
 //! rounds then takes ten seconds instead of an instant. If nothing moves, or if what moves sleeps in between, there is
@@ -32,13 +32,42 @@ pub struct Calculation {
     pub events: BTreeSet<usize>,
 }
 
-pub fn timing(script: &Script, is_stage: bool) -> Timing {
-    let mut finder = Finder { functions: Vec::new() };
-    for function in &script.functions {
-        // Functions can only use themselves and those that come before them.
-        let facts = finder.function(function);
-        finder.functions.push(facts);
+/// The calls that only work out a struct, which the script then does not use, and where they are. Structs are copied, so
+/// `moved(p);` does not change `p`, which is easy to forget.
+pub fn discarded(script: &Script) -> Vec<(String, Span)> {
+    let finder = Finder::new(script);
+    let is_own = |id: &VarId| matches!(script.variables[id.0].scope, Scope::Function(_));
+    let is_useless = |function: usize| {
+        let facts = &finder.functions[function];
+        script.functions[function].returns_struct() && !facts.has_effects && facts.changes.iter().all(is_own)
+    };
+    let bodies = script.functions.iter().filter_map(|function| match &function.body {
+        FunctionBody::Block { statements, .. } => Some(statements),
+        FunctionBody::Binding(_) => None,
+    });
+    let mut found = Vec::new();
+    let mut waiting: Vec<&Stmt> =
+        bodies.chain(script.events.iter().map(|event| &event.body)).flatten().collect();
+    while let Some(statement) = waiting.pop() {
+        match statement {
+            Stmt::Call(call) if is_useless(call.function.0) => {
+                found.push((script.functions[call.function.0].name.clone(), call.span));
+            }
+            Stmt::If(_, body, otherwise) => waiting.extend(body.iter().chain(otherwise)),
+            Stmt::While(_, body) => waiting.extend(body),
+            Stmt::For { start, step, body, .. } => {
+                waiting.extend([&**start, &**step]);
+                waiting.extend(body);
+            }
+            _ => {}
+        }
     }
+    found.sort_by_key(|(_, span)| span.start);
+    found
+}
+
+pub fn timing(script: &Script, is_stage: bool) -> Timing {
+    let finder = Finder::new(script);
     let events: Vec<Facts> = script
         .events
         .iter()
@@ -108,6 +137,8 @@ struct Facts {
     glides: bool,
     /// Waits for some time, or for something to happen.
     waits: bool,
+    /// Does something besides changing variables and returning a value.
+    has_effects: bool,
     /// Does anything else than changing variables, or could take forever.
     does_more: bool,
     /// Lets the screen update in between, because of a loop or because it calls itself.
@@ -125,6 +156,7 @@ impl Facts {
         self.moves |= other.moves;
         self.glides |= other.glides;
         self.waits |= other.waits;
+        self.has_effects |= other.has_effects;
         self.does_more |= other.does_more;
         self.repeats |= other.repeats;
         self.animates |= other.animates;
@@ -139,6 +171,16 @@ struct Finder {
 }
 
 impl Finder {
+    fn new(script: &Script) -> Self {
+        let mut finder = Finder { functions: Vec::new() };
+        for function in &script.functions {
+            // Functions can only use themselves and those that come before them.
+            let facts = finder.function(function);
+            finder.functions.push(facts);
+        }
+        finder
+    }
+
     fn function(&self, function: &Function) -> Facts {
         let mut facts = Facts::default();
         match &function.body {
@@ -210,6 +252,7 @@ impl Finder {
             Stmt::WaitUntil(condition) => {
                 self.value(condition, facts);
                 facts.waits = true;
+                facts.has_effects = true;
                 facts.does_more = true;
             }
             Stmt::For { start, condition, step, body, .. } => {
@@ -249,6 +292,7 @@ impl Finder {
         facts.moves |= blocks::redraws(&hook.opcode);
         facts.glides |= hook.opcode.starts_with("motion_glide");
         facts.waits |= blocks::pauses(&hook.opcode);
+        facts.has_effects |= !blocks::find(&hook.opcode).is_some_and(|block| block.returns_value);
         // Everything else has an effect, or depends on something that could change.
         facts.does_more |= !hook.opcode.starts_with("operator_");
         hook.slots.iter().for_each(|slot| self.value(&slot.value, facts));

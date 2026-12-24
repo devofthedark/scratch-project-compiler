@@ -65,6 +65,8 @@ pub struct Program {
     pub names: Vec<NameUse>,
     /// The functions of the script that are left out because nothing needs them, and where they are.
     pub unused: Vec<(String, Span)>,
+    /// The calls that only work out a struct that nothing uses, by function, and where they are.
+    pub discarded: Vec<(String, Span)>,
     pub timing: Timing,
 }
 
@@ -349,6 +351,7 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
     Ok(Program {
         is_stage: target == ".",
         unused: unused.map(|function| (function.name.clone(), function.span)).collect(),
+        discarded: hints::discarded(script),
         timing: hints::timing(script, target == "."),
         variables,
         initial,

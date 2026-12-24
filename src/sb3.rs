@@ -95,6 +95,7 @@ pub fn build(dir: &Path) -> Result<(), String> {
     let archive = builder.assets.archive(&json).map_err(|e| format!("cannot create {OUTPUT_FILE}: {e}"))?;
     write_atomic(&dir.join(OUTPUT_FILE), &archive)?;
     warn_about_functions(&scripts);
+    warn_about_discarded_structs(&scripts);
     warn_about_messages(&scripts);
     suggest_no_refresh(&scripts);
     for (index, script) in scripts.iter().enumerate() {
@@ -124,6 +125,19 @@ fn warn_about_functions(scripts: &[Compiled]) {
     for Compiled { program, shown_path, source } in scripts {
         for (name, span) in &program.unused {
             let message = format!("no `on` block uses `{name}`, so it is left out of the project");
+            eprintln!("warning: {}", Diagnostic { span: *span, message }.render(shown_path, source));
+        }
+    }
+}
+
+/// Changing a struct in a function only changes the copy that it returns.
+fn warn_about_discarded_structs(scripts: &[Compiled]) {
+    for Compiled { program, shown_path, source } in scripts {
+        for (name, span) in &program.discarded {
+            let message = format!(
+                "`{name}` only works out a struct, which is not used here; store it in a variable, as in \
+                 `p = {name}(...)`"
+            );
             eprintln!("warning: {}", Diagnostic { span: *span, message }.render(shown_path, source));
         }
     }

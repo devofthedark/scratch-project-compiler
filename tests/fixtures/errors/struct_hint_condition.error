@@ -1,0 +1,1 @@
+2:39: expected bool, found Point; use one of its fields, as in `p.x`, in a comparison

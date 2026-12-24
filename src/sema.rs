@@ -1,6 +1,6 @@
 //! Checks names and types, and resolves every name to the thing it refers to.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use crate::blocks::{self, SlotShape};
@@ -219,6 +219,12 @@ pub struct Function {
     pub calls: BTreeSet<usize>,
 }
 
+impl Function {
+    pub fn returns_struct(&self) -> bool {
+        matches!(self.returns, Some(Ty::Struct(_)))
+    }
+}
+
 #[derive(Debug)]
 pub enum FunctionBody {
     /// Becomes a custom block.
@@ -426,7 +432,7 @@ pub fn check(items: &[ast::Item], library: &[ast::Item], stage: Option<&Shared>)
         _ => None,
     });
     let declared_structs = items.iter().filter_map(|item| match item {
-        ast::Item::Struct(structure) => Some(structure.name.text.as_str()),
+        ast::Item::Struct(structure) => Some((structure.name.text.as_str(), structure)),
         _ => None,
     });
     let mut checker = Checker {
@@ -500,8 +506,8 @@ struct Checker<'a> {
     declared: BTreeSet<&'a str>,
     /// The same for top-level variables.
     declared_variables: BTreeSet<&'a str>,
-    /// The same for structs.
-    declared_structs: BTreeSet<&'a str>,
+    /// The same for structs, with what they are.
+    declared_structs: BTreeMap<&'a str, &'a ast::Struct>,
     /// Whether the functions being checked are the ones of the library.
     in_library: bool,
     is_stage: bool,
@@ -547,8 +553,11 @@ impl Checker<'_> {
     fn structure(&mut self, structure: &ast::Struct) -> Result<()> {
         let name = &structure.name;
         check_reserved(name, &["__"])?;
+        // `Name(...)` always creates the struct, so it would hide every function with that name, and one of the stage
+        // would do that in every sprite.
         let is_built_in = BUILT_IN.contains(&name.text.as_str())
             || name.text == WAIT_UNTIL
+            || self.functions.iter().any(|function| function.in_library && function.name == name.text)
             || LIST_FUNCTIONS.iter().any(|(function, _)| *function == name.text);
         if is_built_in {
             return fail(
@@ -580,6 +589,17 @@ impl Checker<'_> {
             {
                 return fail(ty.span, format!("a `{0}` cannot have another `{0}` in it", name.text));
             }
+            if let ast::TypeName::Struct(ty) = &field.ty
+                && self.find_struct(&ty.text).is_none()
+                && self.will_contain(&ty.text, &name.text)
+            {
+                // Moving one of them above the other would not help.
+                let message = format!(
+                    "a `{0}` cannot have a `{1}` in it, because a `{1}` has a `{0}` in it",
+                    name.text, ty.text
+                );
+                return fail(ty.span, message);
+            }
             let ty = self.resolve(&field.ty)?;
             parts.extend(self.parts(&format!(".{}", field.name.text), ty));
             if parts.len() > MAX_STRUCT_SIZE {
@@ -598,6 +618,26 @@ impl Checker<'_> {
         self.structs.iter().position(|structure| structure.name == name)
     }
 
+    /// Whether a struct that is declared further down has `other` in it, directly or in one of its structs.
+    fn will_contain(&self, name: &str, other: &str) -> bool {
+        let mut waiting = vec![name];
+        let mut seen = BTreeSet::new();
+        while let Some(name) = waiting.pop() {
+            if name == other {
+                return true;
+            }
+            if let Some(structure) = self.declared_structs.get(name)
+                && seen.insert(name)
+            {
+                waiting.extend(structure.fields.iter().filter_map(|field| match &field.ty {
+                    ast::TypeName::Struct(ty) => Some(ty.text.as_str()),
+                    ast::TypeName::Plain(_) => None,
+                }));
+            }
+        }
+        false
+    }
+
     /// The type with this name.
     fn resolve(&self, name: &ast::TypeName) -> Result<Ty> {
         let name = match name {
@@ -606,7 +646,7 @@ impl Checker<'_> {
         };
         match self.find_struct(&name.text) {
             Some(index) => Ok(Ty::Struct(index)),
-            None if self.declared_structs.contains(name.text.as_str()) => {
+            None if self.declared_structs.contains_key(name.text.as_str()) => {
                 fail(name.span, declared_later(&name.text))
             }
             None => {
@@ -1383,28 +1423,48 @@ impl Checker<'_> {
         match self.value(expr)? {
             (Operand::One(checked), Ty::One(ty)) => Self::has_type(expr, (checked, ty), expected),
             (_, ty) => {
-                let (found, hint) = (self.type_name(ty), self.field_hint(expr, ty));
+                let (found, hint) = (self.type_name(ty), self.field_hint(expr, ty, Some(expected)));
                 fail(expr.span, format!("expected {expected}, found {found}{hint}"))
             }
         }
     }
 
-    /// How to use a struct where only a single value works, to go at the end of an error message.
-    fn field_hint(&self, expr: &ast::Expr, ty: Ty) -> String {
+    /// How to use a struct where only a single value works, to go at the end of an error message. Without `expected`,
+    /// every type works.
+    fn field_hint(&self, expr: &ast::Expr, ty: Ty, expected: Option<Type>) -> String {
         let Ty::Struct(index) = ty else { return String::new() };
-        let (field, _) = &self.structs[index].fields[0];
+        // These are never structs themselves.
+        let parts = &self.structs[index].parts;
+        let fitting = parts.iter().find(|(_, ty)| expected.is_none_or(|expected| *ty == expected));
+        let (path, _) = fitting.unwrap_or(&parts[0]);
+        let conversion = match expected {
+            Some(expected) if fitting.is_none() => match expected {
+                Type::Num => ", with `num(...)` around it",
+                Type::Str => ", with `str(...)` around it",
+                Type::Bool => ", in a comparison",
+            },
+            _ => "",
+        };
         match &expr.kind {
-            ast::ExprKind::Variable(name) => format!("; use one of its fields, as in `{name}.{field}`"),
-            _ => format!("; use one of its fields, such as `{field}`"),
+            ast::ExprKind::Variable(name) => {
+                format!("; use one of its fields, as in `{name}{path}`{conversion}")
+            }
+            _ => format!("; use one of its fields, such as `{}`{conversion}", path.trim_start_matches('.')),
         }
     }
 
     /// A value of any type that is not a struct.
     fn expr(&mut self, expr: &ast::Expr) -> Result<(Expr, Type)> {
-        match self.value(expr)? {
+        let value = self.value(expr)?;
+        self.single(expr, value, None)
+    }
+
+    /// `value` is what `expr` turned into, which must not be a struct. `expected` is for the error message.
+    fn single(&self, expr: &ast::Expr, value: (Operand, Ty), expected: Option<Type>) -> Result<(Expr, Type)> {
+        match value {
             (Operand::One(checked), Ty::One(ty)) => Ok((checked, ty)),
             (_, ty) => {
-                let (name, hint) = (self.type_name(ty), self.field_hint(expr, ty));
+                let (name, hint) = (self.type_name(ty), self.field_hint(expr, ty, expected));
                 fail(expr.span, format!("a {name} is a struct, which cannot be used here{hint}"))
             }
         }
@@ -1556,7 +1616,15 @@ impl Checker<'_> {
 
     /// `+`, which adds two numbers or joins two texts.
     fn sum(&mut self, left: &ast::Expr, right: &ast::Expr) -> Result<(Expr, Type)> {
-        let (checked_left, checked_right) = (self.expr(left)?, self.expr(right)?);
+        let (checked_left, checked_right) = (self.value(left)?, self.value(right)?);
+        // A field only helps if it goes with the other side.
+        let addable = |ty| match ty {
+            Ty::One(ty @ (Type::Num | Type::Str)) => Some(ty),
+            _ => None,
+        };
+        let (left_type, right_type) = (addable(checked_left.1), addable(checked_right.1));
+        let checked_left = self.single(left, checked_left, right_type)?;
+        let checked_right = self.single(right, checked_right, left_type)?;
         let is_text = |(_, ty): &(Expr, Type)| *ty == Type::Str;
         if !is_text(&checked_left) && !is_text(&checked_right) {
             let left = Self::has_type(left, checked_left, Type::Num)?;
@@ -1582,7 +1650,8 @@ impl Checker<'_> {
 
     /// The value that `+=` adds to the end of a text called `name`.
     fn added_text(&mut self, value: &ast::Expr, name: &str) -> Result<Expr> {
-        let (checked, ty) = self.expr(value)?;
+        let checked = self.value(value)?;
+        let (checked, ty) = self.single(value, checked, Some(Type::Str))?;
         if ty == Type::Str || is_raw_block(value) {
             return Ok(checked);
         }
@@ -1674,7 +1743,7 @@ impl Checker<'_> {
                 message += self.argument_hint(&name.text, &types);
             } else if self.declared.contains(name.text.as_str()) {
                 message = format!("`{0}` is declared further down; move `fn {0}` above this line", name.text);
-            } else if self.declared_structs.contains(name.text.as_str()) {
+            } else if self.declared_structs.contains_key(name.text.as_str()) {
                 message = declared_later(&name.text);
             } else if let Some((_, params)) =
                 LIST_FUNCTIONS.iter().find(|(list_function, _)| *list_function == name.text)

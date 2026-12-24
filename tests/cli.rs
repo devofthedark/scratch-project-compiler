@@ -496,6 +496,42 @@ fn unused_functions_are_reported() {
     assert_eq!(blocks.filter(|block| block["opcode"] == "procedures_definition").count(), 1);
 }
 
+/// Structs are copied, so calling a function that returns the changed one is not enough.
+#[test]
+fn structs_that_are_not_used_are_reported() {
+    let dir = project();
+    let path = dir.path();
+    let script = "struct Point { num x; num y; }\n\
+        Point last = Point(0, 0);\n\
+        fn moved(Point p) -> Point { return Point(p.x + random(1, 9), p.y); }\n\
+        fn turned(Point p) -> Point { let q = p; for (let i = 0; i < 3; i++) { q = moved(q); } return q; }\n\
+        fn next() -> Point { last.x++; return last; }\n\
+        fn twice() -> Point { next(); return next(); }\n\
+        fn asked() -> Point { return Point(ask_number(\"x\"), 0); }\n\
+        fn cleared() -> Point { erase_all(); return Point(0, 0); }\n\
+        fn waited() -> Point { wait_until(mouse_down()); return last; }\n\
+        fn number(num n) -> num { return n; }\n\
+        on started {\n\
+        let p = Point(1, 2); p = moved(p); number(1);\n\
+        next(); twice(); asked(); cleared(); waited();\n\
+        moved(p);\n\
+        for (let i = 0; i < 3; i++) { if (i == 1) { p = turned(p); } else { turned(p); } }\n\
+        }\n";
+    fs::write(path.join("script.spc"), script).unwrap();
+    let out = spc(path, &[]);
+    let warnings = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{warnings}");
+    for (place, name) in [("14:1", "moved"), ("15:69", "turned")] {
+        let warning = format!(
+            "warning: script.spc:{place}: `{name}` only works out a struct, which is not used here; store it in a \
+             variable, as in `p = {name}(...)`"
+        );
+        assert!(warnings.contains(&warning), "{warnings}");
+    }
+    // The other functions do something else too.
+    assert_eq!(warnings.matches("warning:").count(), 2, "{warnings}");
+}
+
 /// The functions that `spc` suggests `[no_refresh]` for, if these are the scripts of the stage and a sprite.
 fn hints(stage: &str, sprite: &str) -> Vec<String> {
     let dir = project();

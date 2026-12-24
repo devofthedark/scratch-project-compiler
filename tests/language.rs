@@ -107,14 +107,14 @@ fn compiler_variables_of_sprites_and_the_stage_have_different_names() {
     assert!(own.is_disjoint(&taken), "{own:?} {taken:?}");
 }
 
-/// Structs of the stage are there in every sprite, but the library does not see them.
+/// Structs of the stage are there in every sprite.
 #[test]
 fn sprites_share_the_structs_of_the_stage() {
-    let source = "struct Point { num x; num y; } struct apply_mathop { Point at; } \
-                  Point place = Point(1, 2); Point[] path = [Point(3, 4)]; apply_mathop other = apply_mathop(place);";
+    let source = "struct Point { num x; num y; } struct Marker { Point at; } \
+                  Point place = Point(1, 2); Point[] path = [Point(3, 4)]; Marker other = Marker(place);";
     // The last value is not written out.
     assert!(spc::compile_script(source, ".", None).is_err());
-    let source = source.replace("apply_mathop(place)", "apply_mathop(Point(5, 6))");
+    let source = source.replace("Marker(place)", "Marker(Point(5, 6))");
     let compile = |sprite: &str| {
         let (_, shared) = spc::compile_script(&source, ".", None).unwrap();
         let stage = Stage { shared, taken: BTreeSet::new() };

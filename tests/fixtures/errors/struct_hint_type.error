@@ -1,0 +1,1 @@
+2:46: expected bool, found Pet; use one of its fields, as in `p.tame`

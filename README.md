@@ -218,8 +218,10 @@ on started {
 - `Point(100, 50)` creates a struct. It takes a value for each field, in the order in which they are declared.
 - Declare structs outside every `{ }`, and above the code that uses them. If the stage declares one, every sprite can use
   it too. A struct can have others in it, but not itself and no lists.
+- A struct cannot have the name of a built-in function, such as `size`.
 - Setting a variable to a struct, or giving one to a function, makes a copy. Changing the copy does not change the
   original. A function that should change a struct can return the new one, as in `p = moved(p);`.
+  `spc` warns about `moved(p);`, which leaves `p` as it is, if that is all the function does.
 - Two structs are different types, even if they have the same fields.
 - Structs cannot be compared with `==`. Compare their fields instead, as in `a.x == b.x && a.y == b.y`.
 - A struct has at most 100 values, counting the ones of the structs in it. `[stdcall]` functions cannot take or
