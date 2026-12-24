@@ -198,7 +198,9 @@ pub struct Function {
     pub params: Vec<(String, Type)>,
     /// What it takes in the script.
     types: Vec<Ty>,
-    pub returns: Option<Type>,
+    returns: Option<Ty>,
+    /// How many single values it returns.
+    pub results: usize,
     pub body: FunctionBody,
     /// Comes with the compiler, instead of from the script.
     pub in_library: bool,
@@ -277,6 +279,7 @@ pub enum StructValue {
     Params(Range<usize>),
     /// The value of each field.
     New(Vec<Operand>),
+    Call(Call),
     /// Some of the values of another struct.
     Part(Box<StructValue>, Range<usize>),
 }
@@ -330,6 +333,7 @@ impl<'a> Piece<'a> {
             Piece::Struct(value) => match value {
                 StructValue::Variables(_) | StructValue::Params(_) => Vec::new(),
                 StructValue::New(fields) => fields.iter().map(Piece::from).collect(),
+                StructValue::Call(call) => call.args.iter().map(Piece::from).collect(),
                 StructValue::Part(value, _) => vec![Piece::Struct(value)],
             },
         }
@@ -356,7 +360,7 @@ pub enum Stmt {
     Hook(Hook),
     Break,
     Continue,
-    Return(Option<Expr>),
+    Return(Option<Operand>),
     /// The second list runs if the condition is false.
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     While(Expr, Vec<Stmt>),
@@ -509,7 +513,7 @@ struct Current {
     id: FunctionId,
     name: String,
     params: Vec<Param>,
-    returns: Option<Type>,
+    returns: Option<Ty>,
     is_binding: bool,
     no_refresh: bool,
     calls_itself: bool,
@@ -693,8 +697,10 @@ impl Checker<'_> {
         let returns = match &function.returns {
             None => None,
             Some(ty) => match self.resolve(ty)? {
-                Ty::One(ty) => Some(ty),
-                Ty::Struct(_) => return fail(name.span, "a function cannot return a struct yet"),
+                Ty::Struct(_) if function.stdcall => {
+                    return fail(name.span, "a [stdcall] function cannot return a struct");
+                }
+                ty => Some(ty),
             },
         };
         let id = FunctionId(self.functions.len());
@@ -726,6 +732,7 @@ impl Checker<'_> {
             params: parts,
             types,
             returns,
+            results: returns.map_or(0, |ty| self.parts("", ty).len()),
             body: FunctionBody::Block { statements: Vec::new(), calls_itself: false },
             in_library: self.in_library,
             used: false,
@@ -749,6 +756,7 @@ impl Checker<'_> {
             if let Some(ty) = returns
                 && !always_returns(&statements)
             {
+                let ty = self.type_name(ty);
                 return fail(
                     name.span,
                     format!("function `{}` can finish without returning a {ty}", name.text),
@@ -1150,7 +1158,7 @@ impl Checker<'_> {
         fail(span, format!("only a num can be changed like this, but `{name}` is a {ty}"))
     }
 
-    fn return_value(&mut self, value: Option<&ast::Expr>, statement: Span) -> Result<Option<Expr>> {
+    fn return_value(&mut self, value: Option<&ast::Expr>, statement: Span) -> Result<Option<Operand>> {
         let Some(function) = &self.current else {
             return match value {
                 Some(value) => fail(value.span, "cannot return a value outside a function"),
@@ -1159,9 +1167,11 @@ impl Checker<'_> {
         };
         match (value, function.returns) {
             (None, None) => Ok(None),
-            (None, Some(ty)) => fail(statement, format!("`{}` must return a {ty}", function.name)),
+            (None, Some(ty)) => {
+                fail(statement, format!("`{}` must return a {}", function.name, self.type_name(ty)))
+            }
             (Some(value), None) => fail(value.span, format!("`{}` does not return a value", function.name)),
-            (Some(value), Some(ty)) => self.expect(value, ty).map(Some),
+            (Some(value), Some(ty)) => self.expect_any(value, ty).map(Some),
         }
     }
 
@@ -1407,16 +1417,21 @@ impl Checker<'_> {
                 let (callee, args) = self.call(call)?;
                 let returns = match &callee {
                     Callee::Function(id) => self.functions[id.0].returns,
-                    Callee::Hook(_) => (call.name.text == HOOK_RETURN).then_some(Type::Num),
+                    Callee::Hook(_) => (call.name.text == HOOK_RETURN).then_some(Ty::One(Type::Num)),
                 };
                 let Some(returns) = returns else {
                     return fail(expr.span, format!("`{}` does not return a value", call.name.text));
                 };
-                let value = match callee {
-                    Callee::Function(id) => Expr::Call(Call { function: id, args, span: call.name.span }),
-                    Callee::Hook(hook) => Expr::Hook(hook),
+                let id = match callee {
+                    Callee::Function(id) => id,
+                    Callee::Hook(hook) => return Ok((Operand::One(Expr::Hook(hook)), returns)),
                 };
-                (value, returns)
+                let call = Call { function: id, args, span: call.name.span };
+                let value = match returns {
+                    Ty::One(_) => Operand::One(Expr::Call(call)),
+                    Ty::Struct(_) => Operand::Struct(StructValue::Call(call)),
+                };
+                return Ok((value, returns));
             }
             ExprKind::Negate(operand) => {
                 (Expr::Negate(Box::new(self.expect(operand, Type::Num)?)), Type::Num)
@@ -1875,7 +1890,7 @@ fn part(value: StructValue, range: Range<usize>, ty: Ty) -> Operand {
         StructValue::Part(value, all) => {
             StructValue::Part(value, all.start + range.start..all.start + range.end)
         }
-        StructValue::New(_) => StructValue::Part(Box::new(value), range),
+        StructValue::New(_) | StructValue::Call(_) => StructValue::Part(Box::new(value), range),
     };
     if matches!(ty, Ty::Struct(_)) {
         return Operand::Struct(value);
@@ -1884,7 +1899,7 @@ fn part(value: StructValue, range: Range<usize>, ty: Ty) -> Operand {
         StructValue::Variables(variables) => Expr::Variable(variables[0]),
         StructValue::Params(range) => Expr::Param(range.start),
         StructValue::Part(value, range) => Expr::Part(value, range.start),
-        StructValue::New(_) => unreachable!("a new struct was wrapped above"),
+        StructValue::New(_) | StructValue::Call(_) => unreachable!("these were wrapped above"),
     })
 }
 

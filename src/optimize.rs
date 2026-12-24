@@ -9,14 +9,14 @@ use crate::lower::{
 
 /// Lets blocks read the result of a call where the call left it, instead of from a copy in a temporary variable.
 ///
-/// Every call in the target leaves its result in the same variable, `result`. That is only safe to read until something
-/// else can run, so this only changes the block right after the call, and only if it reads its values once.
-pub fn read_results_directly(blocks: &mut Vec<Block>, result: &VarRef, temporaries: &BTreeSet<VarRef>) {
-    Results { result, temporaries }.shorten(blocks, Live::new());
+/// Every call in the target leaves its result in the same variables, `results`. Those are only safe to read until
+/// something else can run, so this only changes the block right after the call, and only if it reads its values once.
+pub fn read_results_directly(blocks: &mut Vec<Block>, results: &[VarRef], temporaries: &BTreeSet<VarRef>) {
+    Results { results, temporaries }.shorten(blocks, Live::new());
 }
 
 struct Results<'a> {
-    result: &'a VarRef,
+    results: &'a [VarRef],
     temporaries: &'a BTreeSet<VarRef>,
 }
 
@@ -28,7 +28,7 @@ impl Results<'_> {
         let mut after_reading: Option<Live> = None;
         for mut block in std::mem::take(blocks).into_iter().rev() {
             // Built back to front, and reversed at the end.
-            if let Some(copy) = self.copy(&block) {
+            if let Some((copy, result)) = self.copy(&block) {
                 if !live.contains(copy) {
                     continue;
                 }
@@ -37,7 +37,7 @@ impl Results<'_> {
                 {
                     each_value(next, &mut |value| {
                         if matches!(value, Value::Variable(variable) if variable == copy) {
-                            *value = Value::Variable(self.result.clone());
+                            *value = Value::Variable(result.clone());
                         }
                     });
                     live.remove(copy);
@@ -79,13 +79,13 @@ impl Results<'_> {
         live
     }
 
-    /// The temporary variable that this block copies a result into, if that is what it does.
-    fn copy<'b>(&self, block: &'b Block) -> Option<&'b VarRef> {
+    /// The temporary variable that this block copies a result into, and that result, if that is what it does.
+    fn copy<'b>(&self, block: &'b Block) -> Option<(&'b VarRef, &'b VarRef)> {
         match block {
             Block::Set(variable, Value::Variable(from))
-                if from == self.result && self.temporaries.contains(variable) =>
+                if self.results.contains(from) && self.temporaries.contains(variable) =>
             {
-                Some(variable)
+                Some((variable, from))
             }
             _ => None,
         }

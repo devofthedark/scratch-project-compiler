@@ -1,0 +1,52 @@
+define "around %s" (angle)
+  data_setvariableto VALUE=10 VARIABLE=size
+  data_setvariableto VALUE=(operator_multiply NUM1=(operator_mathop NUM=@angle OPERATOR="cos") NUM2=$size) VARIABLE=return value
+  data_setvariableto VALUE=(operator_multiply NUM1=(operator_mathop NUM=@angle OPERATOR="sin") NUM2=$size) VARIABLE=return value 2
+define "end %s" (angle)
+  data_setvariableto VALUE=(operator_divide NUM1=@angle NUM2=2) VARIABLE=half
+  procedures_call "line %s" arg_0=$half
+  data_setvariableto VALUE=$return value 3 VARIABLE=return value
+  data_setvariableto VALUE=$return value 4 VARIABLE=return value 2
+define "line %s" (angle)
+  procedures_call "around %s" arg_0=@angle
+  data_setvariableto VALUE=$return value VARIABLE=line.temp 1
+  data_setvariableto VALUE=$return value 2 VARIABLE=line.temp 2
+  procedures_call "opposite %s" arg_0=@angle
+  data_setvariableto VALUE=$return value VARIABLE=line.temp 3
+  data_setvariableto VALUE=$return value 2 VARIABLE=line.temp 4
+  data_setvariableto VALUE=$line.temp 1 VARIABLE=return value
+  data_setvariableto VALUE=$line.temp 2 VARIABLE=return value 2
+  data_setvariableto VALUE=$line.temp 3 VARIABLE=return value 3
+  data_setvariableto VALUE=$line.temp 4 VARIABLE=return value 4
+define "opposite %s" (angle)
+  looks_say MESSAGE="turning"
+  procedures_call "around %s" arg_0=(operator_add NUM1=@angle NUM2=180)
+event_whenflagclicked
+  data_setvariableto VALUE=#4 VARIABLE=p.x
+  data_setvariableto VALUE=2 VARIABLE=p.y
+  data_setvariableto VALUE=(operator_add NUM1=$p.x NUM2=(operator_random FROM=1 TO=5)) VARIABLE=p.x
+  procedures_call "around %s" arg_0=30
+  data_setvariableto VALUE=$return value VARIABLE=p.x
+  data_setvariableto VALUE=$return value 2 VARIABLE=p.y
+  procedures_call "end %s" arg_0=30
+  data_setvariableto VALUE=$return value VARIABLE=p.x
+  data_setvariableto VALUE=$return value 2 VARIABLE=p.y
+  procedures_call "around %s" arg_0=60
+  looks_say MESSAGE=$return value 2
+  procedures_call "around %s" arg_0=1
+  data_setvariableto VALUE=$return value VARIABLE=temp 1
+  data_setvariableto VALUE=$return value 2 VARIABLE=temp 2
+  procedures_call "around %s" arg_0=2
+  data_setvariableto VALUE=$return value VARIABLE=temp 3
+  data_setvariableto VALUE=$return value 2 VARIABLE=temp 4
+  data_setvariableto VALUE=$temp 1 VARIABLE=both.from.x
+  data_setvariableto VALUE=$temp 2 VARIABLE=both.from.y
+  data_setvariableto VALUE=$temp 3 VARIABLE=both.to.x
+  data_setvariableto VALUE=$temp 4 VARIABLE=both.to.y
+  procedures_call "around %s" arg_0=3
+  data_setvariableto VALUE=$return value 2 VARIABLE=temp 2
+  procedures_call "around %s" arg_0=3
+  data_setvariableto VALUE=$return value VARIABLE=temp 3
+  data_setvariableto VALUE=$temp 2 VARIABLE=p.x
+  data_setvariableto VALUE=$temp 3 VARIABLE=p.y
+  procedures_call "around %s" arg_0=4

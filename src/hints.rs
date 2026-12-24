@@ -249,7 +249,9 @@ impl Finder {
 
     fn value<'a>(&self, value: impl Into<Piece<'a>>, facts: &mut Facts) {
         match value.into() {
-            Piece::One(Expr::Call(call)) => self.call(call.function.0, &call.args, facts),
+            Piece::One(Expr::Call(call)) | Piece::Struct(StructValue::Call(call)) => {
+                self.call(call.function.0, &call.args, facts)
+            }
             Piece::One(Expr::Hook(hook)) => self.hook(hook, facts),
             other => {
                 facts.reads.extend(variables(other));

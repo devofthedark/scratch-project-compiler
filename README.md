@@ -202,10 +202,15 @@ fn distance(Point a, Point b) -> num {
     return sqrt(pow(a.x - b.x, 2) + pow(a.y - b.y, 2));
 }
 
+fn halfway(Point a, Point b) -> Point {
+    return Point((a.x + b.x) / 2, (a.y + b.y) / 2);
+}
+
 on started {
     let goal = Point(100, 50);
     player.pos.x += 10;
     player.name = "Bo";
+    player.pos = halfway(player.pos, goal);
     say(distance(player.pos, goal));
 }
 ```
@@ -214,12 +219,13 @@ on started {
 - Declare structs outside every `{ }`, and above the code that uses them. A struct can have others in it, but not itself
   and no lists.
 - Setting a variable to a struct, or giving one to a function, makes a copy. Changing the copy does not change the
-  original.
+  original. A function that should change a struct can return the new one, as in `p = moved(p);`.
 - Two structs are different types, even if they have the same fields.
 - Structs cannot be compared with `==`. Compare their fields instead, as in `a.x == b.x && a.y == b.y`.
-- A struct has at most 100 values, counting the ones of the structs in it. `[stdcall]` functions cannot take one.
+- A struct has at most 100 values, counting the ones of the structs in it. `[stdcall]` functions cannot take or
+  return one.
 - Scratch has no structs, so the editor shows a variable for each value, such as `player.pos.x`. A function has an input
-  for each value too.
+  for each value too, and leaves the ones it returns in `return value`, `return value 2` and so on.
 
 ## Lists
 

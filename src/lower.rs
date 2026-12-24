@@ -231,7 +231,7 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
         proccodes: proccodes(script, &copies),
         copies,
         variables,
-        return_value: names.compiler("return value", Owner::Target, "", false),
+        results: vec![names.compiler("return value", Owner::Target, "", false)],
         names,
         searches: BTreeMap::new(),
         event: 0,
@@ -270,7 +270,7 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
             lowerer.temporaries.clear();
             let mut body = lowerer.statements(statements, &Params::Own(function));
             // Before looking for what to save around calls, so that nothing is saved for a copy that is gone.
-            optimize::read_results_directly(&mut body, &lowerer.return_value, &lowerer.temporaries);
+            optimize::read_results_directly(&mut body, &lowerer.results, &lowerer.temporaries);
             optimize::drop_last_stop(&mut body);
             let proccode = lowerer.proccodes[&(index, event)].clone();
             if *calls_itself {
@@ -300,7 +300,7 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
     for (index, event) in script.events.iter().enumerate() {
         lowerer.event = index;
         let mut body = lowerer.statements(&event.body, &Params::Filled(Vec::new()));
-        optimize::read_results_directly(&mut body, &lowerer.return_value, &lowerer.temporaries);
+        optimize::read_results_directly(&mut body, &lowerer.results, &lowerer.temporaries);
         if let Some(stack) = stacks.get(&index) {
             // Stopping a script in the middle of a call leaves values behind.
             body.insert(0, Block::Clear(stack.clone()));
@@ -590,7 +590,8 @@ struct Lowerer<'a> {
     copies: Copies,
     proccodes: BTreeMap<(usize, usize), String>,
     variables: BTreeMap<(VarId, usize), VarRef>,
-    return_value: VarRef,
+    /// Where functions leave what they return. Only structs need more than the first one.
+    results: Vec<VarRef>,
     names: Names<'a>,
     /// Custom blocks that look for a text in a list, by list and script.
     searches: BTreeMap<(VarRef, usize), Procedure>,
@@ -718,8 +719,9 @@ impl Lowerer<'_> {
             Stmt::Continue => out.push(Block::Jump(Jump::Continue)),
             Stmt::Return(value) => {
                 if let Some(value) = value {
-                    let value = self.last_expr(value, params, out);
-                    out.push(Block::Set(self.return_value.clone(), value));
+                    let values = self.last_operand(value, params, out);
+                    let results = self.results(values.len());
+                    self.write_together(&results, values, out, Block::Set);
                 }
                 out.push(Block::Stop);
             }
@@ -880,7 +882,7 @@ impl Lowerer<'_> {
         self.release_for(std::slice::from_ref(&value), out);
         let owner = Owner::Event(self.event);
         let at = self.names.compiler("found position", owner, self.copies.owner(self.event), false);
-        let result = self.return_value.clone();
+        let result = self.results[0].clone();
         let is_first = !self.searches.keys().any(|(other, _)| *other == list);
         let key = (list.clone(), self.event);
         if !self.searches.contains_key(&key) {
@@ -926,9 +928,21 @@ impl Lowerer<'_> {
 
     /// The same for something that can be a struct. Returns its single values.
     fn last_operand(&mut self, operand: &Operand, params: &Params, out: &mut Vec<Block>) -> Vec<Value> {
-        let values = self.operand(operand, params, out);
+        let values = match operand {
+            Operand::One(_) => self.operand(operand, params, out),
+            Operand::Struct(value) => self.struct_values(value, true, params, out),
+        };
         self.release_all(out);
         values
+    }
+
+    /// The variables that a function leaves this many values in.
+    fn results(&mut self, count: usize) -> Vec<VarRef> {
+        while self.results.len() < count {
+            let purpose = format!("return value {}", self.results.len() + 1);
+            self.results.push(self.names.compiler(&purpose, Owner::Target, "", false));
+        }
+        self.results[..count].to_vec()
     }
 
     /// Adds a block for each part of a struct. They follow each other directly, so that no other script can see a
@@ -952,7 +966,13 @@ impl Lowerer<'_> {
                 out.push(Block::Set(temporary, value));
             }
         }
-        out.extend(targets.iter().cloned().zip(values).map(|(target, value)| block(target, value)));
+        for (target, value) in targets.iter().zip(values) {
+            // Often only some of the values in a struct change.
+            let is_same = matches!(&value, Value::Variable(variable) if variable == target);
+            if !is_same || targets.len() == 1 {
+                out.push(block(target.clone(), value));
+            }
+        }
     }
 
     fn release_all(&mut self, out: &mut Vec<Block>) {
@@ -991,19 +1011,48 @@ impl Lowerer<'_> {
     fn operand(&mut self, operand: &Operand, params: &Params, out: &mut Vec<Block>) -> Vec<Value> {
         match operand {
             Operand::One(expr) => vec![self.expr(expr, params, out)],
-            Operand::Struct(value) => self.struct_values(value, params, out),
+            Operand::Struct(value) => self.struct_values(value, false, params, out),
         }
     }
 
-    /// Like `expr`, for each part of a struct.
-    fn struct_values(&mut self, value: &StructValue, params: &Params, out: &mut Vec<Block>) -> Vec<Value> {
+    /// Like `expr`, for each part of a struct. `is_last` is for the last value a statement needs before its own block.
+    fn struct_values(
+        &mut self,
+        value: &StructValue,
+        is_last: bool,
+        params: &Params,
+        out: &mut Vec<Block>,
+    ) -> Vec<Value> {
         match value {
             StructValue::Variables(variables) => {
                 variables.iter().map(|variable| Value::Variable(self.variable(*variable))).collect()
             }
             StructValue::Params(range) => range.clone().map(|index| params.value(index)).collect(),
             StructValue::New(fields) => self.operands(fields, params, out),
-            StructValue::Part(value, range) => self.struct_values(value, params, out)[range.clone()].to_vec(),
+            StructValue::Part(value, range) => {
+                self.struct_values(value, is_last, params, out)[range.clone()].to_vec()
+            }
+            StructValue::Call(call) => {
+                let args = self.operands(&call.args, params, out);
+                let script = self.script;
+                let function = &script.functions[call.function.0];
+                if self.inlines {
+                    return self.inlined(function, args, out);
+                }
+                self.release_for(&args, out);
+                out.push(self.call(call.function, args));
+                let results = self.results(function.results);
+                if is_last && self.delayed.is_empty() {
+                    // Nothing else can run before these are read.
+                    return results.into_iter().map(Value::Variable).collect();
+                }
+                let copies = results.into_iter().map(|result| {
+                    let temporary = self.temporary();
+                    out.push(Block::Set(temporary.clone(), Value::Variable(result)));
+                    Value::Variable(temporary)
+                });
+                copies.collect()
+            }
         }
     }
 
@@ -1015,29 +1064,21 @@ impl Lowerer<'_> {
             Expr::Bool(value) => literal_bool(*value),
             Expr::Variable(variable) => Value::Variable(self.variable(*variable)),
             Expr::Param(index) => params.value(*index),
-            Expr::Part(value, index) => self.struct_values(value, params, out).swap_remove(*index),
+            Expr::Part(value, index) => self.struct_values(value, false, params, out).swap_remove(*index),
             Expr::Call(call) => {
                 let args = self.operands(&call.args, params, out);
-                match &self.script.functions[call.function.0].body {
+                let script = self.script;
+                let function = &script.functions[call.function.0];
+                match &function.body {
                     FunctionBody::Binding(hook) => fold::hook(self.binding(hook, args, call.span, out)),
-                    FunctionBody::Block { statements, .. } if self.inlines => {
-                        let [Stmt::Return(Some(value))] = &statements[..] else {
-                            unreachable!("only functions like this have a size")
-                        };
-                        let args = args.into_iter().enumerate();
-                        // Working out an argument again takes time, and could give something else.
-                        let args = args.map(|(index, arg)| match uses(value, index) {
-                            0 | 1 => arg,
-                            _ => self.reusable(arg),
-                        });
-                        let args = Params::Filled(args.collect());
-                        self.expr(value, &args, out)
+                    FunctionBody::Block { .. } if self.inlines => {
+                        self.inlined(function, args, out).swap_remove(0)
                     }
                     FunctionBody::Block { .. } => {
                         self.release_for(&args, out);
                         out.push(self.call(call.function, args));
                         let temporary = self.temporary();
-                        out.push(Block::Set(temporary.clone(), Value::Variable(self.return_value.clone())));
+                        out.push(Block::Set(temporary.clone(), Value::Variable(self.results[0].clone())));
                         Value::Variable(temporary)
                     }
                 }
@@ -1100,6 +1141,24 @@ impl Lowerer<'_> {
                 operator(Operator::Equal, number, value)
             }
         }
+    }
+
+    /// What a call to a function returns, without a custom block.
+    fn inlined(&mut self, function: &sema::Function, args: Vec<Value>, out: &mut Vec<Block>) -> Vec<Value> {
+        let FunctionBody::Block { statements, .. } = &function.body else {
+            unreachable!("bindings are never custom blocks")
+        };
+        let [Stmt::Return(Some(value))] = &statements[..] else {
+            unreachable!("only functions like this have a size")
+        };
+        let args = args.into_iter().enumerate();
+        // Working out an argument again takes time, and could give something else.
+        let args = args.map(|(index, arg)| match uses(value, index) {
+            0 | 1 => arg,
+            _ => self.reusable(arg),
+        });
+        let args = Params::Filled(args.collect());
+        self.operand(value, &args, out)
     }
 
     /// For a value that is used twice. Anything that takes blocks to work out is kept in a variable.
@@ -1184,11 +1243,10 @@ impl Lowerer<'_> {
     /// between what would have been a call and the statement, so it does not matter that they read variables later.
     fn can_inline(&self, statement: &Stmt) -> bool {
         let values: Vec<Piece> = match statement {
-            Stmt::Set(_, value) => vec![value.into()],
+            Stmt::Set(_, value) | Stmt::Return(Some(value)) => vec![value.into()],
             Stmt::Change(_, value)
             | Stmt::Add(_, value)
             | Stmt::Remove(_, value)
-            | Stmt::Return(Some(value))
             | Stmt::If(value, ..)
             | Stmt::WaitUntil(value) => vec![value.into()],
             Stmt::Insert(_, index, value)
@@ -1241,6 +1299,7 @@ impl Lowerer<'_> {
                 Piece::Struct(StructValue::Variables(variables)) => (1, variables.len()),
                 Piece::Struct(StructValue::Params(range)) => (1, range.len()),
                 Piece::Struct(StructValue::New(_) | StructValue::Part(..)) => (0, 0),
+                Piece::Struct(StructValue::Call(call)) => (*self.sizes.get(call.function.0)?)?,
                 Piece::One(expr) => self.own_size(expr)?,
             };
             // The slots of a hook are already in its size.
@@ -1289,7 +1348,9 @@ impl Lowerer<'_> {
         }
         let runs_one = match value {
             Piece::One(Expr::Contains(_, _, Search::Exact) | Expr::IndexOf(_, _, Search::Exact)) => true,
-            Piece::One(Expr::Call(call)) => self.has_calls[call.function.0],
+            Piece::One(Expr::Call(call)) | Piece::Struct(StructValue::Call(call)) => {
+                self.has_calls[call.function.0]
+            }
             _ => false,
         };
         runs_one || value.inside().into_iter().any(|value| self.contains_call(value))
