@@ -1,1 +1,1 @@
-2:43: a Point is a struct, which cannot be used here; use one of its fields, as in `p.x`, with `str(...)` around it
+2:43: a Point is a struct, which cannot be used here; use `str(...)` to turn it into text

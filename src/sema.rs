@@ -40,6 +40,9 @@ const LIST_FUNCTIONS: [(&str, &[&str]); 7] = [
 /// The ones of these that can also look at one field of every item, as in `index_of(enemies.name, "Bo")`.
 const FIELD_FUNCTIONS: [&str; 2] = ["contains", "index_of"];
 
+/// Functions of the library that show a text or number, and also take a struct, which they show as `str(...)` does.
+const SHOW_FUNCTIONS: [&str; 4] = ["say", "say_for", "think", "think_for"];
+
 /// Goes behind the error for a name that a sprite cannot use again.
 const SHARED_BY_STAGE: &str = ": the stage's script declares it, and shares it with every sprite";
 
@@ -350,7 +353,7 @@ impl<'a> Piece<'a> {
                     vec![Piece::One(left), Piece::One(right)]
                 }
                 Expr::SameStruct(left, right, _) => vec![Piece::Struct(left), Piece::Struct(right)],
-                Expr::Part(value, _) => vec![Piece::Struct(value)],
+                Expr::Part(value, _) | Expr::StructText(value, _) => vec![Piece::Struct(value)],
             },
             Piece::Struct(value) => match value {
                 StructValue::Variables(_) | StructValue::Params(_) => Vec::new(),
@@ -431,6 +434,8 @@ pub enum Expr {
     SameStruct(Box<StructValue>, Box<StructValue>, Vec<Type>),
     /// One of the values of a struct.
     Part(Box<StructValue>, usize),
+    /// A struct as text, as in `Point(1, 2)`. These are the texts around its values, so there is one more of them.
+    StructText(Box<StructValue>, Vec<String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -742,6 +747,34 @@ impl Checker<'_> {
         let Struct { name, fields, .. } = &self.structs[index];
         let fields: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
         format!("{name}({})", fields.join(", "))
+    }
+
+    /// A struct as text, written like it is in a script.
+    fn struct_text(&self, value: StructValue, ty: Ty) -> Expr {
+        let mut texts = vec![String::new()];
+        self.add_texts(ty, &mut texts);
+        Expr::StructText(Box::new(value), texts)
+    }
+
+    /// Adds what is around the values of something with this type. The last text goes on.
+    fn add_texts(&self, ty: Ty, texts: &mut Vec<String>) {
+        let add = |texts: &mut Vec<String>, text: &str| *texts.last_mut().expect("there is one") += text;
+        match ty {
+            Ty::One(ty) => {
+                let quote = if ty == Type::Str { "\"" } else { "" };
+                add(texts, quote);
+                texts.push(quote.into());
+            }
+            Ty::Struct(index) => {
+                let Struct { name, fields, .. } = &self.structs[index];
+                add(texts, &format!("{name}("));
+                for (index, (_, ty)) in fields.iter().enumerate() {
+                    add(texts, if index == 0 { "" } else { ", " });
+                    self.add_texts(*ty, texts);
+                }
+                add(texts, ")");
+            }
+        }
     }
 
     fn signature(&self, name: &str, types: &[Ty]) -> String {
@@ -1485,10 +1518,13 @@ impl Checker<'_> {
         let parts = &self.structs[index].parts;
         let fitting = parts.iter().find(|(_, ty)| expected.is_none_or(|expected| *ty == expected));
         let (path, _) = fitting.unwrap_or(&parts[0]);
+        if expected == Some(Type::Str) && fitting.is_none() {
+            return "; use `str(...)` to turn it into text".into();
+        }
         let conversion = match expected {
             Some(expected) if fitting.is_none() => match expected {
                 Type::Num => ", with `num(...)` around it",
-                Type::Str => ", with `str(...)` around it",
+                Type::Str => unreachable!("handled above"),
                 Type::Bool => ", in a comparison",
             },
             _ => "",
@@ -1789,7 +1825,14 @@ impl Checker<'_> {
             let place = self.expect(arg, Type::Num)?;
             return Ok(Some((Expr::Letter(case, Box::new(place)), Type::Str)));
         }
-        let (value, ty) = self.expr(arg)?;
+        let value = self.value(arg)?;
+        let value = match value {
+            (Operand::Struct(value), ty) if name == "str" => {
+                return Ok(Some((self.struct_text(value, ty), Type::Str)));
+            }
+            other => other,
+        };
+        let (value, ty) = self.single(arg, value, None)?;
         Ok(Some(match (name, ty) {
             ("num", Type::Num) => (value, Type::Num),
             // Scratch turns whatever it adds into a number.
@@ -1815,6 +1858,17 @@ impl Checker<'_> {
             let (arg, ty) = self.value(arg)?;
             args.push(arg);
             types.push(ty);
+        }
+        if SHOW_FUNCTIONS.contains(&name.text.as_str())
+            && self.find_function(&name.text, &types).is_none()
+            && let [Ty::Struct(_), rest @ ..] = &types[..]
+        {
+            let as_text: Vec<Ty> = std::iter::once(&Ty::One(Type::Str)).chain(rest).copied().collect();
+            if self.find_function(&name.text, &as_text).is_some() {
+                let Operand::Struct(value) = args.remove(0) else { unreachable!("it is a struct") };
+                args.insert(0, Operand::One(self.struct_text(value, types[0])));
+                types = as_text;
+            }
         }
         let Some(id) = self.find_function(&name.text, &types) else {
             let mut message = format!("function `{}` does not exist", self.signature(&name.text, &types));

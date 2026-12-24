@@ -105,7 +105,7 @@ project is stopped, for example in the editor before the green flag is clicked.
 - `+` adds two numbers, or joins two texts: `1 + 2` is `3`, and `"1" + "2"` is `"12"`. It does not mix them, so turn a
   number into text first, as in `"Score: " + str(score)`.
 - `num(...)` turns text into a number, but gives 0 if it is not one, so check it with `is_num(...)` first. `str(...)` turns
-  a number or a `bool` into text.
+  a number, a `bool` or a [struct](#structs) into text.
 - `if (...) { }` and `while (...) { }` need a `bool`, such as a comparison. After an `if` you can add
   `else if (...) { }` and `else { }`.
 - `score += 5` adds 5 to a variable that holds a number, and `score++` adds 1. `-=`, `*=`, `/=`, `%=` and `--` work the
@@ -249,6 +249,8 @@ on started {
 - Two structs are different types, even if they have the same fields.
 - Two structs of the same type are equal if all of their fields are, so `player.pos == goal` compares both `x` and `y`.
   Comparing a struct with anything else is an error.
+- `str(player)` turns a struct into text that looks like it does in a script, as in `Player(Point(0, 0), "Ann")`. `say`,
+  `think`, `say_for` and `think_for` also take a struct and show the same, which helps to find mistakes.
 - A struct has at most 100 values, counting the ones of the structs in it. `[stdcall]` functions cannot take or
   return one.
 - Scratch has no structs, so the editor shows a variable for each value, such as `player.pos.x`. A function has an input

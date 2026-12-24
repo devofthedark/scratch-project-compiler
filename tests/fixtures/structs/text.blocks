@@ -1,0 +1,7 @@
+event_whenflagclicked
+  data_setvariableto VALUE="Bo" VARIABLE=pet.name
+  data_setvariableto VALUE=1 VARIABLE=pet.at.x
+  data_setvariableto VALUE=2 VARIABLE=pet.at.y
+  data_setvariableto VALUE=(operator_join STRING1=(operator_join STRING1=(operator_join STRING1="Point(" STRING2=$pet.at.x) STRING2=", ") STRING2=(operator_join STRING1=$pet.at.y STRING2=")")) VARIABLE=shown
+  looks_say MESSAGE=(operator_join STRING1=(operator_join STRING1=(operator_join STRING1="Pet(\"" STRING2=$pet.name) STRING2=(operator_join STRING1="\", Point(" STRING2=$pet.at.x)) STRING2=(operator_join STRING1=(operator_join STRING1=", " STRING2=$pet.at.y) STRING2="))"))
+  looks_thinkforsecs MESSAGE=(operator_join STRING1=(operator_join STRING1=(operator_join STRING1="Point(" STRING2=$pet.at.x) STRING2=", ") STRING2=(operator_join STRING1=$pet.at.y STRING2=")")) SECS=2

@@ -1371,6 +1371,15 @@ impl Lowerer<'_> {
                 });
                 all(parts.collect())
             }
+            Expr::StructText(value, texts) => {
+                let values = self.struct_values(value, false, params, out);
+                let mut texts = texts.iter().cloned().map(Value::Text);
+                let mut parts: Vec<Value> = texts.next().into_iter().collect();
+                for (value, text) in values.into_iter().zip(texts) {
+                    parts.extend([value, text]);
+                }
+                tree(Operator::Join, parts)
+            }
             Expr::PlaceInAlphabet(letter) => {
                 let letter = self.expr(letter, params, out);
                 Value::Position(letters::lists().letters, Box::new(letter))
@@ -1601,6 +1610,8 @@ impl Lowerer<'_> {
             Expr::SameStruct(_, _, types) if types.contains(&Type::Str) => return None,
             // An `and` and a comparison for each part. The `and` blocks are a tree, which 100 parts make 7 high.
             Expr::SameStruct(_, _, types) => (9, 2 * types.len()),
+            // The texts around the values and the blocks to join them, which are a tree too.
+            Expr::StructText(_, texts) => (9, 3 * texts.len()),
             Expr::Contains(_, _, Search::Exact) | Expr::IndexOf(_, _, Search::Exact) => return None,
             // The arguments go into the function.
             Expr::Call(call) => (*self.sizes.get(call.function.0)?)?,
@@ -1863,13 +1874,18 @@ fn shared_path<'a>(paths: &[&'a str]) -> &'a str {
 }
 
 /// Whether all of these conditions hold. There is at least one.
-fn all(mut conditions: Vec<Value>) -> Value {
-    if conditions.len() == 1 {
-        return conditions.remove(0);
+fn all(conditions: Vec<Value>) -> Value {
+    tree(Operator::And, conditions)
+}
+
+/// Puts the operator between all of these values. There is at least one.
+fn tree(op: Operator, mut values: Vec<Value>) -> Value {
+    if values.len() == 1 {
+        return values.remove(0);
     }
     // Halves keep the blocks from getting very deep.
-    let right = conditions.split_off(conditions.len().div_ceil(2));
-    operator(Operator::And, all(conditions), all(right))
+    let right = values.split_off(values.len().div_ceil(2));
+    operator(op, tree(op, values), tree(op, right))
 }
 
 /// How often a value refers to a parameter.

@@ -1,1 +1,1 @@
-2:14: function `say(Point)` does not exist; there is `say(num)` and `say(str)`
+2:14: function `set_size(Point)` does not exist; there is `set_size(num)`

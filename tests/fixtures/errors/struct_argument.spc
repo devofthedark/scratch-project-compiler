@@ -1,2 +1,2 @@
 struct Point { num x; num y; }
-on started { say(Point(1, 2)); }
+on started { set_size(Point(1, 2)); }
