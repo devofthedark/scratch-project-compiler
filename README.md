@@ -114,6 +114,8 @@ project is stopped, for example in the editor before the green flag is clicked.
 - `for (let i = 0; i < 10; i++) { }` runs its block ten times, with `i` going from 0 to 9. The first part runs once
   at the start. The second is checked before each round, and the loop ends when it is `false`. The third runs after each
   round. A variable created in the first part only exists in the loop.
+  If all three parts only use written-out whole numbers, as here, the loop becomes a "repeat 10" block, which is faster.
+  That needs a loop without `break` that does not change `i` itself. If the loop does not use `i`, it is left out.
 - `break;` leaves the innermost loop around it, and `continue;` goes on to its next round. In a `for` loop, `continue`
   still runs the third part.
 - `&&` and `||` stop early: in `a > 0 && check(a)`, `check` only runs if `a > 0`.

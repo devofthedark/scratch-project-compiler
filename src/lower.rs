@@ -113,6 +113,8 @@ pub enum Block {
     /// The second list runs if the condition is false.
     If(Value, Vec<Block>, Vec<Block>),
     RepeatUntil(Value, Vec<Block>),
+    /// Runs the blocks this many times.
+    Repeat(u32, Vec<Block>),
     Stop,
     /// Only exists until the loop around it is complete. See `Lowerer::repeat`.
     Jump(Jump),
@@ -683,7 +685,7 @@ impl Lowerer<'_> {
                 let otherwise = self.statements(otherwise, params);
                 out.push(Block::If(condition, body, otherwise));
             }
-            Stmt::While(condition, body) => self.repeat(condition, body, None, params, out),
+            Stmt::While(condition, body) => self.repeat(condition, body, None, None, params, out),
             Stmt::WaitUntil(condition) => {
                 let mut calls = Vec::new();
                 let condition = self.last_expr(condition, params, &mut calls);
@@ -696,12 +698,38 @@ impl Lowerer<'_> {
                     out.push(Block::RepeatUntil(condition, calls));
                 }
             }
-            Stmt::For { start, condition, step, body } => {
+            Stmt::For { start, condition, step, body, is_own } => {
+                let counter = self.counter(start, condition, step, *is_own);
                 self.statement(start, params, out);
                 self.next_temporary = 0;
-                self.repeat(condition, body, Some(step), params, out);
+                self.repeat(condition, body, Some(step), counter, params, out);
             }
         }
+    }
+
+    /// How often a `for` loop runs, if that is clear from the numbers in it.
+    fn counter(&self, start: &Stmt, condition: &Expr, step: &Stmt, is_own: bool) -> Option<Counter> {
+        let Stmt::Set(id, first) = start else { return None };
+        if !matches!(self.script.variables[id.0].scope, Scope::Event(_) | Scope::Function(_)) {
+            // Other scripts and functions could change it.
+            return None;
+        }
+        let is_counter = |expr: &Expr| matches!(expr, Expr::Variable(other) if other == id);
+        let step = match step {
+            Stmt::Change(other, step) if other == id => written_number(step)?,
+            Stmt::Set(other, Expr::Binary(op, left, right)) if other == id && is_counter(left) => match op {
+                BinaryOp::Add => written_number(right)?,
+                BinaryOp::Subtract => -written_number(right)?,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let Expr::Binary(op, left, last) = condition else { return None };
+        if !is_counter(left) {
+            return None;
+        }
+        let rounds = rounds(written_number(first)?, *op, written_number(last)?, step)?;
+        Some(Counter { variable: self.variable(*id), rounds, is_own })
     }
 
     /// A loop that runs `body` and then `step` while `condition` holds.
@@ -710,6 +738,7 @@ impl Lowerer<'_> {
         condition: &Expr,
         body: &[Stmt],
         step: Option<&Stmt>,
+        counter: Option<Counter>,
         params: &Params,
         out: &mut Vec<Block>,
     ) {
@@ -732,9 +761,24 @@ impl Lowerer<'_> {
                 body.insert(0, Block::Set(state, Value::Text(String::new())));
             }
         }
+        let counter = counter.filter(|counter| !breaks && !changes(&body, &counter.variable));
+        if let Some(Counter { variable, is_own: true, rounds }) = &counter {
+            let mut used = BTreeSet::new();
+            collect_used(&body, &mut used);
+            if !used.contains(variable) {
+                // Only the number of rounds matters, so the variable does not need its first value or the others.
+                out.pop();
+                out.push(Block::Repeat(*rounds, body));
+                return;
+            }
+        }
         if let Some(step) = step.filter(|_| !ends_script(body.last())) {
             self.next_temporary = 0;
             self.statement(step, params, &mut body);
+        }
+        if let Some(Counter { rounds, .. }) = counter {
+            out.push(Block::Repeat(rounds, body));
+            return;
         }
         if !ends_script(body.last()) {
             // The calls in the condition have to run again before each check.
@@ -1210,6 +1254,61 @@ impl Lowerer<'_> {
     }
 }
 
+/// A `for` loop that counts between numbers which are written out.
+struct Counter {
+    variable: VarRef,
+    rounds: u32,
+    /// Whether nothing outside the loop can use the variable.
+    is_own: bool,
+}
+
+fn written_number(expr: &Expr) -> Option<f64> {
+    match expr {
+        Expr::Number(number) => Some(*number),
+        Expr::Negate(operand) => written_number(operand).map(|number| -number),
+        _ => None,
+    }
+}
+
+/// How often a loop runs that goes on while `first`, plus `step` for each round, is less than `last`, or whatever `op`
+/// says. Nothing if it would not end, or if adding up `step` could need rounding.
+fn rounds(first: f64, op: BinaryOp, last: f64, step: f64) -> Option<u32> {
+    const LARGEST: f64 = 1e9;
+    let is_exact = |number: f64| number.fract() == 0.0 && number.abs() <= LARGEST;
+    // Whole numbers are less than 2.5 if they are less than 3, and at most 2.5 if they are at most 2.
+    let (last, includes_last) = match op {
+        BinaryOp::Less => (last.ceil(), false),
+        BinaryOp::LessEqual => (last.floor(), true),
+        BinaryOp::Greater => (last.floor(), false),
+        BinaryOp::GreaterEqual => (last.ceil(), true),
+        _ => return None,
+    };
+    if ![first, last, step].into_iter().all(is_exact) {
+        return None;
+    }
+    let goes_up = matches!(op, BinaryOp::Less | BinaryOp::LessEqual);
+    let (distance, step) = if goes_up { (last - first, step) } else { (first - last, -step) };
+    let distance = distance as i64 + i64::from(includes_last);
+    if distance <= 0 {
+        return Some(0);
+    }
+    if step <= 0.0 {
+        return None;
+    }
+    let step = step as i64;
+    u32::try_from((distance + step - 1) / step).ok()
+}
+
+/// Whether any of these blocks set the variable.
+fn changes(blocks: &[Block], variable: &VarRef) -> bool {
+    blocks.iter().any(|block| match block {
+        Block::Set(other, _) | Block::Change(other, _) | Block::Restore(_, other) => other == variable,
+        Block::If(_, body, otherwise) => changes(body, variable) || changes(otherwise, variable),
+        Block::RepeatUntil(_, body) | Block::Repeat(_, body) => changes(body, variable),
+        _ => false,
+    })
+}
+
 /// Whether a value takes no blocks to work out.
 fn is_simple(value: &Value) -> bool {
     matches!(value, Value::Number(_) | Value::Text(_) | Value::Variable(_) | Value::Param(_))
@@ -1364,7 +1463,7 @@ fn runs_scratch_blocks(blocks: &[Block]) -> bool {
     blocks.iter().any(|block| match block {
         Block::Hook(_) => true,
         Block::If(_, body, otherwise) => runs_scratch_blocks(body) || runs_scratch_blocks(otherwise),
-        Block::RepeatUntil(_, body) => runs_scratch_blocks(body),
+        Block::RepeatUntil(_, body) | Block::Repeat(_, body) => runs_scratch_blocks(body),
         _ => false,
     })
 }
@@ -1469,6 +1568,7 @@ fn keep_going_after_caps(blocks: Vec<Block>) -> Vec<Block> {
             Block::If(condition, keep_going_after_caps(body), keep_going_after_caps(otherwise))
         }
         Block::RepeatUntil(condition, body) => Block::RepeatUntil(condition, keep_going_after_caps(body)),
+        Block::Repeat(rounds, body) => Block::Repeat(rounds, keep_going_after_caps(body)),
         other => other,
     });
     fixed.collect()
@@ -1491,6 +1591,7 @@ fn collect_used(blocks: &[Block], used: &mut BTreeSet<VarRef>) {
                 collect_reads(condition, used);
                 collect_used(body, used);
             }
+            Block::Repeat(_, body) => collect_used(body, used),
             Block::Call { args, .. } => args.iter().for_each(|arg| collect_reads(arg, used)),
             Block::Hook(hook) => collect_hook_reads(hook, used),
             Block::Append(_, value) | Block::Remove(_, value) => collect_reads(value, used),
@@ -1542,9 +1643,9 @@ impl Recursion<'_> {
                     changed |= self.protect(body, live.clone());
                     changed |= self.protect(otherwise, live.clone());
                 }
-                Block::RepeatUntil(..) => {
+                Block::RepeatUntil(..) | Block::Repeat(..) => {
                     let at_check = needed_before(&block, live.clone());
-                    if let Block::RepeatUntil(_, body) = &mut block {
+                    if let Block::RepeatUntil(_, body) | Block::Repeat(_, body) = &mut block {
                         changed |= self.protect(body, at_check);
                     }
                 }
@@ -1586,6 +1687,7 @@ pub fn needed_before(block: &Block, mut live: Live) -> Live {
             live.append(&mut needed_before_all(body, Live::new()));
             collect_reads(condition, &mut live);
         }
+        Block::Repeat(_, body) => live.append(&mut needed_before_all(body, Live::new())),
         Block::Stop => live.clear(),
         Block::Jump(_) => unreachable!("loops replace their jumps"),
         Block::Append(_, value) | Block::Remove(_, value) => collect_reads(value, &mut live),
@@ -1599,4 +1701,48 @@ pub fn needed_before(block: &Block, mut live: Live) -> Live {
         Block::RemoveLast(_) | Block::Clear(_) => {}
     }
     live
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Compares with counting the rounds one by one.
+    #[test]
+    fn rounds_are_counted_right() {
+        let ends = [-7.0, -2.5, -1.0, 0.0, 0.5, 1.0, 2.0, 2.5, 6.0, 7.0];
+        for op in [BinaryOp::Less, BinaryOp::LessEqual, BinaryOp::Greater, BinaryOp::GreaterEqual] {
+            for first in -7..=7 {
+                for step in -4..=4 {
+                    for last in ends {
+                        let mut value = f64::from(first);
+                        let mut expected = 0;
+                        while expected < 100
+                            && match op {
+                                BinaryOp::Less => value < last,
+                                BinaryOp::LessEqual => value <= last,
+                                BinaryOp::Greater => value > last,
+                                _ => value >= last,
+                            }
+                        {
+                            value += f64::from(step);
+                            expected += 1;
+                        }
+                        let expected = (expected < 100).then_some(expected);
+                        let found = rounds(f64::from(first), op, last, f64::from(step));
+                        assert_eq!(found, expected, "{first} {op:?} {last}, step {step}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rounds_that_need_rounding_are_not_counted() {
+        assert_eq!(rounds(0.0, BinaryOp::Less, 1.0, 0.1), None);
+        assert_eq!(rounds(0.5, BinaryOp::Less, 3.0, 1.0), None);
+        assert_eq!(rounds(0.0, BinaryOp::Less, 1e300, 1.0), None);
+        assert_eq!(rounds(0.0, BinaryOp::Less, f64::INFINITY, 1.0), None);
+        assert_eq!(rounds(0.0, BinaryOp::NotEqual, 3.0, 1.0), None);
+    }
 }

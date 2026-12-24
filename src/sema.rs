@@ -256,6 +256,8 @@ pub enum Stmt {
         condition: Expr,
         step: Box<Stmt>,
         body: Vec<Stmt>,
+        /// Whether `start` creates the variable, so that nothing outside the loop can use it.
+        is_own: bool,
     },
 }
 
@@ -821,8 +823,10 @@ impl Checker<'_> {
                 self.pauses = true;
                 // The variable is there for the whole loop, but not after it.
                 let outside = self.visible.len();
+                let start = Box::new(self.statement(start)?);
                 let checked = Stmt::For {
-                    start: Box::new(self.statement(start)?),
+                    start,
+                    is_own: self.visible.len() > outside,
                     condition: self.expect(condition, Type::Bool)?,
                     step: Box::new(self.statement(step)?),
                     body: self.block(body)?,

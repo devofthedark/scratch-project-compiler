@@ -12,6 +12,7 @@ use crate::syntax::ast::number_text;
 
 /// Codes for the values Scratch writes directly into an input.
 const NUMBER: u8 = 4;
+const COUNT: u8 = 6;
 const INTEGER: u8 = 7;
 const COLOR: u8 = 9;
 const TEXT: u8 = 10;
@@ -256,6 +257,14 @@ impl Generator<'_> {
                 }
             }
             Block::RepeatUntil(condition, body) => self.branch("control_repeat_until", condition, body, id),
+            Block::Repeat(rounds, body) => {
+                let contents =
+                    Contents::new("control_repeat").input("TIMES", json!([1, [COUNT, rounds.to_string()]]));
+                match self.stack(body, id) {
+                    Some(first) => contents.input("SUBSTACK", json!([2, first])),
+                    None => contents,
+                }
+            }
             Block::Jump(_) => unreachable!("loops replace their jumps"),
             Block::Stop => Contents::new("control_stop")
                 .field("STOP_OPTION", json!(["this script", null]))
@@ -418,6 +427,7 @@ fn height(blocks: &[Block]) -> usize {
                 60 + height(body) + if otherwise.is_empty() { 0 } else { 40 + height(otherwise) },
             ),
             Block::RepeatUntil(condition, body) => (size(condition).0, 60 + height(body)),
+            Block::Repeat(_, body) => (0, 60 + height(body)),
             Block::Restore(..) => (1, 0),
             Block::Append(_, value) | Block::Remove(_, value) => (size(value).0, 0),
             Block::Insert(_, position, value) | Block::Replace(_, position, value) => {

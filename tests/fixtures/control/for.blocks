@@ -1,12 +1,12 @@
 define "find %s" (wanted)
   data_setvariableto VALUE=0 VARIABLE=find.i
-  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$find.i OPERAND2=9))
+  control_repeat TIMES=9
     control_if CONDITION=(operator_equals OPERAND1=$find.i OPERAND2=@wanted)
       data_setvariableto VALUE=$find.i VARIABLE=__scratch_compiler_function_return_value_.
       control_stop STOP_OPTION="this script"
     data_setvariableto VALUE=(operator_add NUM1=$find.i NUM2=1) VARIABLE=find.i
   data_setvariableto VALUE=9 VARIABLE=find.i
-  control_repeat_until CONDITION=(operator_not OPERAND=(operator_gt OPERAND1=$find.i OPERAND2=0))
+  control_repeat TIMES=9
     data_setvariableto VALUE=$find.i VARIABLE=__scratch_compiler_function_return_value_.
     control_stop STOP_OPTION="this script"
   data_setvariableto VALUE=-1 VARIABLE=__scratch_compiler_function_return_value_.

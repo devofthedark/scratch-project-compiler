@@ -56,9 +56,9 @@ impl Results<'_> {
                     after_reading = reads_once.then(|| live.clone());
                     collect_reads(condition, &mut live);
                 }
-                Block::RepeatUntil(..) => {
+                Block::RepeatUntil(..) | Block::Repeat(..) => {
                     live = needed_before(&block, live);
-                    if let Block::RepeatUntil(_, body) = &mut block {
+                    if let Block::RepeatUntil(_, body) | Block::Repeat(_, body) = &mut block {
                         self.shorten(body, live.clone());
                     }
                     after_reading = None;
@@ -119,7 +119,12 @@ fn each_value(block: &mut Block, visit: &mut impl FnMut(&mut Value)) {
         }
         Block::Call { args, .. } => args.iter_mut().for_each(|arg| each_part(arg, visit)),
         Block::Hook(hook) => each_input(hook, visit),
-        Block::Stop | Block::Jump(_) | Block::Restore(..) | Block::RemoveLast(_) | Block::Clear(_) => {}
+        Block::Repeat(..)
+        | Block::Stop
+        | Block::Jump(_)
+        | Block::Restore(..)
+        | Block::RemoveLast(_)
+        | Block::Clear(_) => {}
     }
 }
 
