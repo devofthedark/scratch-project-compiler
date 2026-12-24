@@ -21,12 +21,27 @@ impl fmt::Display for Type {
     }
 }
 
+/// A type as it is written.
+#[derive(Debug)]
+pub enum TypeName {
+    Plain(Type),
+    Struct(Name),
+}
+
 #[derive(Debug)]
 pub enum Item {
+    Struct(Struct),
     Function(Function),
     Event(Event),
     /// Only declarations of variables are allowed here, which is checked later to give a better error.
     Statement(Stmt),
+}
+
+/// `struct name { fields }`
+#[derive(Debug)]
+pub struct Struct {
+    pub name: Name,
+    pub fields: Vec<Param>,
 }
 
 /// `on name(args) { body }`
@@ -41,7 +56,7 @@ pub struct Event {
 pub struct Function {
     pub name: Name,
     pub params: Vec<Param>,
-    pub returns: Option<Type>,
+    pub returns: Option<TypeName>,
     pub stdcall: bool,
     /// Whether it is marked `[no_refresh]`. Never together with `stdcall`.
     pub no_refresh: bool,
@@ -54,10 +69,19 @@ pub struct Name {
     pub span: Span,
 }
 
+/// A parameter of a function, or a field of a struct.
 #[derive(Debug)]
 pub struct Param {
     pub name: Name,
-    pub ty: Type,
+    pub ty: TypeName,
+}
+
+/// What an assignment changes: `name`, `name[index]`, or a field of either, as in `name[index].a.b`.
+#[derive(Debug)]
+pub struct Place {
+    pub name: Name,
+    pub index: Option<Expr>,
+    pub fields: Vec<Name>,
 }
 
 #[derive(Debug)]
@@ -71,21 +95,14 @@ pub enum StmtKind {
     /// `ty` is missing after `let`, which takes the type of the value. For a list, it is the type of the items.
     Declare {
         name: Name,
-        ty: Option<Type>,
+        ty: Option<TypeName>,
         /// Whether the type is written with `[]`.
         is_list: bool,
         value: Expr,
     },
-    /// With an operator, `name += value;` or `name++;`, where the value is 1.
+    /// With an operator, `place += value;` or `place++;`, where the value is 1.
     Assign {
-        name: Name,
-        op: Option<BinaryOp>,
-        value: Expr,
-    },
-    /// The same for `list[index]`.
-    AssignItem {
-        list: Name,
-        index: Expr,
+        place: Place,
         op: Option<BinaryOp>,
         value: Expr,
     },
@@ -143,7 +160,12 @@ pub enum ExprKind {
         list: Name,
         index: Box<Expr>,
     },
-    /// Includes the conversions `num(...)` and `str(...)`, whose names are keywords.
+    /// `object.field`
+    Field {
+        object: Box<Expr>,
+        field: Name,
+    },
+    /// Includes the conversions `num(...)` and `str(...)`, whose names are keywords, and `Name(...)` for a new struct.
     Call(Call),
     Negate(Box<Expr>),
     Not(Box<Expr>),

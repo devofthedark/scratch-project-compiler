@@ -21,8 +21,8 @@ use crate::fold::{self, literal_bool, not, operator};
 use crate::hints::{self, Timing};
 use crate::optimize;
 use crate::sema::{
-    self, Call, Event, Expr, FunctionBody, FunctionId, Hook, Initial, NameUse, Scope, Script, Search, Shared,
-    SlotKind, Stmt, Type, VarId,
+    self, Event, Expr, FunctionBody, FunctionId, Hook, Initial, NameUse, Operand, Piece, Scope, Script,
+    Search, Shared, SlotKind, Stmt, StructValue, Type, VarId,
 };
 use crate::syntax::ast::BinaryOp;
 use crate::syntax::parser::MAX_EXPR_DEPTH;
@@ -250,7 +250,7 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
         // Bindings can only use functions that come before them.
         let has_calls = match &function.body {
             FunctionBody::Block { .. } => true,
-            FunctionBody::Binding(hook) => hook.slots.iter().any(|slot| lowerer.contains_call(&slot.value)),
+            FunctionBody::Binding(hook) => slot_values(hook).any(|value| lowerer.contains_call(value)),
         };
         lowerer.has_calls.push(has_calls);
         let size = lowerer.function_size(function);
@@ -497,7 +497,7 @@ struct Names<'a> {
 }
 
 impl Names<'_> {
-    /// Uses `name` if it is free, else `owner.name`, else adds a number. Source names never contain a dot.
+    /// Uses `name` if it is free, else `owner.name`, else adds a number.
     fn create(&mut self, name: &str, owner: &str, ty: Type, is_list: bool) -> VarRef {
         let mut unique = name.to_owned();
         let mut attempt = 1;
@@ -559,7 +559,7 @@ fn proccodes(script: &Script, copies: &Copies) -> BTreeMap<(usize, usize), Strin
             let rest = format!("{}{}", copies.suffix(index, *event), " %s".repeat(function.params.len()));
             let mut proccode = format!("{}{rest}", function.name);
             if taken.contains(&proccode) {
-                proccode = format!("{}{rest}", function.signature());
+                proccode = format!("{}{rest}", function.signature);
             }
             taken.insert(proccode.clone());
             result.insert((index, *event), proccode);
@@ -574,6 +574,15 @@ enum Params<'a> {
     Own(&'a sema::Function),
     /// The values passed to a binding.
     Filled(Vec<Value>),
+}
+
+impl Params<'_> {
+    fn value(&self, index: usize) -> Value {
+        match self {
+            Params::Own(function) => Value::Param(function.params[index].0.clone()),
+            Params::Filled(values) => values[index].clone(),
+        }
+    }
 }
 
 struct Lowerer<'a> {
@@ -638,9 +647,10 @@ impl Lowerer<'_> {
         self.inlines = false;
         self.inlines = self.can_inline(statement);
         match statement {
-            Stmt::Set(variable, value) => {
-                let value = self.last_expr(value, params, out);
-                out.push(Block::Set(self.variable(*variable), value));
+            Stmt::Set(variables, value) => {
+                let values = self.last_operand(value, params, out);
+                let variables: Vec<VarRef> = variables.iter().map(|id| self.variable(*id)).collect();
+                self.write_together(&variables, values, out, Block::Set);
             }
             Stmt::Change(variable, value) => {
                 let value = self.last_expr(value, params, out);
@@ -666,7 +676,7 @@ impl Lowerer<'_> {
             Stmt::Update(list, index, op, value) => {
                 let index = self.expr(index, params, out);
                 let mut position = position(index);
-                if contains_hook(&position) {
+                if contains_hook(&position, &|_| true) {
                     // A reporter such as `random` can differ each time it runs, but this is one item.
                     position = self.reusable(position);
                 }
@@ -686,7 +696,7 @@ impl Lowerer<'_> {
                 out.push(Block::Remove(self.variable(*list), position(index)));
             }
             Stmt::Call(call) => {
-                let args = self.exprs(&call.args, params, out);
+                let args = self.operands(&call.args, params, out);
                 match &self.script.functions[call.function.0].body {
                     FunctionBody::Binding(hook) => {
                         let hook = self.binding(hook, args, call.span, out);
@@ -753,7 +763,8 @@ impl Lowerer<'_> {
 
     /// How often a `for` loop runs, if that is clear from the numbers in it.
     fn counter(&self, start: &Stmt, condition: &Expr, step: &Stmt, is_own: bool) -> Option<Counter> {
-        let Stmt::Set(id, first) = start else { return None };
+        let Stmt::Set(variables, Operand::One(first)) = start else { return None };
+        let id = &variables[0];
         if !matches!(self.script.variables[id.0].scope, Scope::Event(_) | Scope::Function(_)) {
             // Other scripts and functions could change it.
             return None;
@@ -761,11 +772,15 @@ impl Lowerer<'_> {
         let is_counter = |expr: &Expr| matches!(expr, Expr::Variable(other) if other == id);
         let step = match step {
             Stmt::Change(other, step) if other == id => written_number(step)?,
-            Stmt::Set(other, Expr::Binary(op, left, right)) if other == id && is_counter(left) => match op {
-                BinaryOp::Add => written_number(right)?,
-                BinaryOp::Subtract => -written_number(right)?,
-                _ => return None,
-            },
+            Stmt::Set(other, Operand::One(Expr::Binary(op, left, right)))
+                if other[0] == *id && is_counter(left) =>
+            {
+                match op {
+                    BinaryOp::Add => written_number(right)?,
+                    BinaryOp::Subtract => -written_number(right)?,
+                    _ => return None,
+                }
+            }
             _ => return None,
         };
         let Expr::Binary(op, left, last) = condition else { return None };
@@ -789,7 +804,7 @@ impl Lowerer<'_> {
         let mut calls = Vec::new();
         let is_endless = matches!(condition, Expr::Bool(true));
         self.inlines = false;
-        self.inlines = self.can_inline_all(&[condition]);
+        self.inlines = self.can_inline_all(&[condition.into()]);
         let mut until = not(self.last_expr(condition, params, &mut calls));
         if fold::known_bool(&until) == Some(true) {
             // There is no first round.
@@ -909,6 +924,37 @@ impl Lowerer<'_> {
         value
     }
 
+    /// The same for something that can be a struct. Returns its single values.
+    fn last_operand(&mut self, operand: &Operand, params: &Params, out: &mut Vec<Block>) -> Vec<Value> {
+        let values = self.operand(operand, params, out);
+        self.release_all(out);
+        values
+    }
+
+    /// Adds a block for each part of a struct. They follow each other directly, so that no other script can see a
+    /// struct that is only half changed.
+    fn write_together(
+        &mut self,
+        targets: &[VarRef],
+        mut values: Vec<Value>,
+        out: &mut Vec<Block>,
+        block: impl Fn(VarRef, Value) -> Block,
+    ) {
+        debug_assert_eq!(targets.len(), values.len());
+        for (index, value) in values.iter_mut().enumerate().skip(1) {
+            let mut reads = BTreeSet::new();
+            collect_reads(value, &mut reads);
+            // By the time this one is needed, the blocks before it have changed what it reads.
+            let is_changed = targets[..index].iter().any(|target| reads.contains(target));
+            if is_changed || contains_hook(value, &|hook| blocks::pauses(&hook.opcode)) {
+                let temporary = self.temporary();
+                let value = std::mem::replace(value, Value::Variable(temporary.clone()));
+                out.push(Block::Set(temporary, value));
+            }
+        }
+        out.extend(targets.iter().cloned().zip(values).map(|(target, value)| block(target, value)));
+    }
+
     fn release_all(&mut self, out: &mut Vec<Block>) {
         out.extend(self.delayed.drain(..).map(|(variable, value)| Block::Set(variable, value)));
     }
@@ -937,8 +983,28 @@ impl Lowerer<'_> {
         }
     }
 
-    fn exprs(&mut self, exprs: &[Expr], params: &Params, out: &mut Vec<Block>) -> Vec<Value> {
-        exprs.iter().map(|expr| self.expr(expr, params, out)).collect()
+    /// The single values of these, one after the other.
+    fn operands(&mut self, operands: &[Operand], params: &Params, out: &mut Vec<Block>) -> Vec<Value> {
+        operands.iter().flat_map(|operand| self.operand(operand, params, out)).collect()
+    }
+
+    fn operand(&mut self, operand: &Operand, params: &Params, out: &mut Vec<Block>) -> Vec<Value> {
+        match operand {
+            Operand::One(expr) => vec![self.expr(expr, params, out)],
+            Operand::Struct(value) => self.struct_values(value, params, out),
+        }
+    }
+
+    /// Like `expr`, for each part of a struct.
+    fn struct_values(&mut self, value: &StructValue, params: &Params, out: &mut Vec<Block>) -> Vec<Value> {
+        match value {
+            StructValue::Variables(variables) => {
+                variables.iter().map(|variable| Value::Variable(self.variable(*variable))).collect()
+            }
+            StructValue::Params(range) => range.clone().map(|index| params.value(index)).collect(),
+            StructValue::New(fields) => self.operands(fields, params, out),
+            StructValue::Part(value, range) => self.struct_values(value, params, out)[range.clone()].to_vec(),
+        }
     }
 
     /// Returns the value of `expr`, after adding any calls it needs to `out`.
@@ -948,12 +1014,10 @@ impl Lowerer<'_> {
             Expr::Text(text) => Value::Text(text.clone()),
             Expr::Bool(value) => literal_bool(*value),
             Expr::Variable(variable) => Value::Variable(self.variable(*variable)),
-            Expr::Param(index) => match params {
-                Params::Own(function) => Value::Param(function.params[*index].0.clone()),
-                Params::Filled(values) => values[*index].clone(),
-            },
+            Expr::Param(index) => params.value(*index),
+            Expr::Part(value, index) => self.struct_values(value, params, out).swap_remove(*index),
             Expr::Call(call) => {
-                let args = self.exprs(&call.args, params, out);
+                let args = self.operands(&call.args, params, out);
                 match &self.script.functions[call.function.0].body {
                     FunctionBody::Binding(hook) => fold::hook(self.binding(hook, args, call.span, out)),
                     FunctionBody::Block { statements, .. } if self.inlines => {
@@ -984,7 +1048,9 @@ impl Lowerer<'_> {
                 operator(Operator::Subtract, Value::Number(0.0), operand)
             }
             Expr::Not(operand) => not(self.expr(operand, params, out)),
-            Expr::Binary(op @ (BinaryOp::And | BinaryOp::Or), left, right) if self.contains_call(right) => {
+            Expr::Binary(op @ (BinaryOp::And | BinaryOp::Or), left, right)
+                if self.contains_call(&**right) =>
+            {
                 self.short_circuit(*op == BinaryOp::And, left, right, params, out)
             }
             Expr::Binary(op, left, right) => {
@@ -1083,9 +1149,9 @@ impl Lowerer<'_> {
         if self.too_large.is_some() {
             return nothing;
         }
-        let has_calls = hook.slots.iter().any(|slot| self.contains_call(&slot.value));
+        let has_calls = slot_values(hook).any(|value| self.contains_call(value));
         for (index, arg) in args.iter_mut().enumerate() {
-            if hook.slots.iter().map(|slot| uses(&slot.value, index)).sum::<usize>() < 2 {
+            if slot_values(hook).map(|value| uses(value, index)).sum::<usize>() < 2 {
                 continue;
             }
             // A reporter such as `random` can differ each time it runs, and a call between two uses can change a
@@ -1094,7 +1160,7 @@ impl Lowerer<'_> {
             collect_reads(arg, &mut reads);
             // What a function returns would also be copied, which can add up.
             let is_inlined = self.inlines && !is_simple(arg);
-            if is_inlined || contains_hook(arg) || (has_calls && !reads.is_empty()) {
+            if is_inlined || contains_hook(arg, &|_| true) || (has_calls && !reads.is_empty()) {
                 let temporary = self.temporary();
                 self.delayed.push((temporary.clone(), std::mem::replace(arg, Value::Variable(temporary))));
             }
@@ -1117,23 +1183,25 @@ impl Lowerer<'_> {
     /// Whether the functions that a statement calls for its values can all be copied into it. Then nothing can run
     /// between what would have been a call and the statement, so it does not matter that they read variables later.
     fn can_inline(&self, statement: &Stmt) -> bool {
-        let values: Vec<&Expr> = match statement {
-            Stmt::Set(_, value)
-            | Stmt::Change(_, value)
+        let values: Vec<Piece> = match statement {
+            Stmt::Set(_, value) => vec![value.into()],
+            Stmt::Change(_, value)
             | Stmt::Add(_, value)
             | Stmt::Remove(_, value)
             | Stmt::Return(Some(value))
             | Stmt::If(value, ..)
-            | Stmt::WaitUntil(value) => vec![value],
+            | Stmt::WaitUntil(value) => vec![value.into()],
             Stmt::Insert(_, index, value)
             | Stmt::Replace(_, index, value)
-            | Stmt::Update(_, index, _, value) => vec![index, value],
-            Stmt::Fill(_, items) => items.iter().collect(),
+            | Stmt::Update(_, index, _, value) => vec![index.into(), value.into()],
+            Stmt::Fill(_, items) => items.iter().map(Piece::from).collect(),
             Stmt::Call(call) => match &self.script.functions[call.function.0].body {
                 FunctionBody::Binding(hook) if checks_again(hook) => return false,
-                FunctionBody::Binding(hook) => slot_values(hook).chain(&call.args).collect(),
+                FunctionBody::Binding(hook) => {
+                    slot_values(hook).chain(call.args.iter().map(Piece::from)).collect()
+                }
                 // The call itself comes after its arguments.
-                FunctionBody::Block { .. } => call.args.iter().collect(),
+                FunctionBody::Block { .. } => call.args.iter().map(Piece::from).collect(),
             },
             Stmt::Hook(hook) if checks_again(hook) => return false,
             Stmt::Hook(hook) => slot_values(hook).collect(),
@@ -1145,8 +1213,8 @@ impl Lowerer<'_> {
         self.can_inline_all(&values)
     }
 
-    fn can_inline_all(&self, values: &[&Expr]) -> bool {
-        values.iter().any(|value| self.contains_call(value))
+    fn can_inline_all(&self, values: &[Piece]) -> bool {
+        values.iter().any(|value| self.contains_call(*value))
             && self.inlined_size(values.iter().copied()).is_some()
     }
 
@@ -1156,7 +1224,7 @@ impl Lowerer<'_> {
             FunctionBody::Binding(hook) => self.hook_size(hook),
             FunctionBody::Block { statements, .. } => match &statements[..] {
                 [Stmt::Return(Some(value))] => {
-                    self.inlined_size([value]).filter(|(_, blocks)| *blocks <= MAX_INLINE_BLOCKS)
+                    self.inlined_size([value.into()]).filter(|(_, blocks)| *blocks <= MAX_INLINE_BLOCKS)
                 }
                 _ => None,
             },
@@ -1165,43 +1233,43 @@ impl Lowerer<'_> {
 
     /// The height and number of blocks that these turn into, at most, counted as in `size`. Nothing if they need a
     /// custom block, or are too large without one.
-    fn inlined_size<'e>(&self, exprs: impl IntoIterator<Item = &'e Expr>) -> Option<(usize, usize)> {
+    fn inlined_size<'e>(&self, pieces: impl IntoIterator<Item = Piece<'e>>) -> Option<(usize, usize)> {
         let mut total = (0, 0);
-        for expr in exprs {
-            // What the expression adds to the height and number of blocks of the ones inside it.
-            let (operands, depth, blocks): (Vec<&Expr>, _, _) = match expr {
-                Expr::Number(_) | Expr::Text(_) | Expr::Variable(_) | Expr::Param(_) | Expr::Length(_) => {
-                    (vec![], 1, 1)
-                }
-                Expr::Bool(_) => (vec![], 2, 3),
-                Expr::Contains(_, _, Search::Exact) | Expr::IndexOf(_, _, Search::Exact) => return None,
-                // The arguments go into the function.
-                Expr::Call(call) => {
-                    let (depth, blocks) = (*self.sizes.get(call.function.0)?)?;
-                    (call.args.iter().collect(), depth, blocks)
-                }
-                Expr::Hook(hook) => {
-                    let (depth, blocks) = self.hook_size(hook)?;
-                    (vec![], depth, blocks)
-                }
-                Expr::Not(operand) | Expr::Contains(_, operand, _) => (vec![operand], 1, 1),
-                Expr::Negate(operand) => (vec![operand], 1, 2),
-                Expr::Item(_, operand) | Expr::IndexOf(_, operand, _) => (vec![operand], 2, 3),
-                Expr::IsNum(operand) => (vec![operand], 2, 5),
-                Expr::Binary(
-                    BinaryOp::NotEqual | BinaryOp::GreaterEqual | BinaryOp::LessEqual,
-                    left,
-                    right,
-                ) => (vec![left, right], 2, 2),
-                Expr::Binary(_, left, right) | Expr::Join(left, right) => (vec![left, right], 1, 1),
-                Expr::Mismatch(left, right) => (vec![left, right], 2, 3),
+        for piece in pieces {
+            // What this adds to the height and number of blocks of the ones inside it.
+            let (depth, blocks) = match piece {
+                Piece::Struct(StructValue::Variables(variables)) => (1, variables.len()),
+                Piece::Struct(StructValue::Params(range)) => (1, range.len()),
+                Piece::Struct(StructValue::New(_) | StructValue::Part(..)) => (0, 0),
+                Piece::One(expr) => self.own_size(expr)?,
             };
-            let inside = self.inlined_size(operands)?;
+            // The slots of a hook are already in its size.
+            let is_hook = matches!(piece, Piece::One(Expr::Hook(_)));
+            let inside = if is_hook { (0, 0) } else { self.inlined_size(piece.inside())? };
             let (depth, blocks) = (depth + inside.0, blocks + inside.1);
             total = (total.0.max(depth), total.1 + blocks);
         }
         // Leaves room for the block of the statement, which has the same limits if it is a binding.
         (total.0 < MAX_EXPR_DEPTH && total.1 < MAX_BINDING_BLOCKS).then_some(total)
+    }
+
+    /// The height and number of blocks that an expression adds to the ones inside it. For a hook, with those.
+    fn own_size(&self, expr: &Expr) -> Option<(usize, usize)> {
+        Some(match expr {
+            Expr::Number(_) | Expr::Text(_) | Expr::Variable(_) | Expr::Param(_) | Expr::Length(_) => (1, 1),
+            Expr::Bool(_) | Expr::Mismatch(..) => (2, 3),
+            Expr::Contains(_, _, Search::Exact) | Expr::IndexOf(_, _, Search::Exact) => return None,
+            // The arguments go into the function.
+            Expr::Call(call) => (*self.sizes.get(call.function.0)?)?,
+            Expr::Hook(hook) => self.hook_size(hook)?,
+            Expr::Not(_) | Expr::Contains(..) => (1, 1),
+            Expr::Negate(_) => (1, 2),
+            Expr::Item(..) | Expr::IndexOf(..) => (2, 3),
+            Expr::IsNum(_) => (2, 5),
+            Expr::Binary(BinaryOp::NotEqual | BinaryOp::GreaterEqual | BinaryOp::LessEqual, ..) => (2, 2),
+            Expr::Binary(..) | Expr::Join(..) => (1, 1),
+            Expr::Part(..) => (0, 0),
+        })
     }
 
     /// Like `inlined_size`, for a block that is a value.
@@ -1213,33 +1281,18 @@ impl Lowerer<'_> {
         Some((depth + 1, blocks + 1))
     }
 
-    /// Whether evaluating an expression runs a custom block.
-    fn contains_call(&self, expr: &Expr) -> bool {
+    /// Whether working out a value runs a custom block.
+    fn contains_call<'e>(&self, value: impl Into<Piece<'e>>) -> bool {
+        let value = value.into();
         if self.inlines {
             return false;
         }
-        match expr {
-            Expr::Number(_)
-            | Expr::Text(_)
-            | Expr::Bool(_)
-            | Expr::Variable(_)
-            | Expr::Param(_)
-            | Expr::Length(_) => false,
-            Expr::Contains(_, _, Search::Exact) | Expr::IndexOf(_, _, Search::Exact) => true,
-            Expr::Call(Call { function, args, .. }) => {
-                self.has_calls[function.0] || args.iter().any(|arg| self.contains_call(arg))
-            }
-            Expr::Hook(hook) => hook.slots.iter().any(|slot| self.contains_call(&slot.value)),
-            Expr::Negate(operand)
-            | Expr::Not(operand)
-            | Expr::IsNum(operand)
-            | Expr::Item(_, operand)
-            | Expr::Contains(_, operand, _)
-            | Expr::IndexOf(_, operand, _) => self.contains_call(operand),
-            Expr::Binary(_, left, right) | Expr::Join(left, right) | Expr::Mismatch(left, right) => {
-                self.contains_call(left) || self.contains_call(right)
-            }
-        }
+        let runs_one = match value {
+            Piece::One(Expr::Contains(_, _, Search::Exact) | Expr::IndexOf(_, _, Search::Exact)) => true,
+            Piece::One(Expr::Call(call)) => self.has_calls[call.function.0],
+            _ => false,
+        };
+        runs_one || value.inside().into_iter().any(|value| self.contains_call(value))
     }
 
     fn hook(&mut self, hook: &Hook, params: &Params, out: &mut Vec<Block>) -> HookBlock {
@@ -1292,7 +1345,7 @@ impl Lowerer<'_> {
             let is_block = matches!(other.body, FunctionBody::Block { .. });
             other.name == function.name && (!other.in_library || other.used && is_block)
         });
-        let name = if overloaded { function.signature() } else { function.name.clone() };
+        let name = if overloaded { function.signature.clone() } else { function.name.clone() };
         name + &self.copies.suffix(id.0, self.copies.copy(id.0, self.event))
     }
 
@@ -1379,8 +1432,8 @@ fn is_simple(value: &Value) -> bool {
     )
 }
 
-fn slot_values(hook: &Hook) -> impl Iterator<Item = &Expr> {
-    hook.slots.iter().map(|slot| &slot.value)
+fn slot_values(hook: &Hook) -> impl Iterator<Item = Piece<'_>> {
+    hook.slots.iter().map(|slot| Piece::One(&slot.value))
 }
 
 /// Whether a block could work out its values again while it waits. A call in them only runs once.
@@ -1424,22 +1477,12 @@ fn binary(op: BinaryOp, left: Value, right: Value) -> Value {
     if negated { not(value) } else { value }
 }
 
-/// How often an expression refers to a parameter.
-fn uses(expr: &Expr, param: usize) -> usize {
-    match expr {
-        Expr::Param(index) => usize::from(*index == param),
-        Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Variable(_) | Expr::Length(_) => 0,
-        Expr::Call(call) => call.args.iter().map(|arg| uses(arg, param)).sum(),
-        Expr::Hook(hook) => hook.slots.iter().map(|slot| uses(&slot.value, param)).sum(),
-        Expr::Negate(operand)
-        | Expr::Not(operand)
-        | Expr::IsNum(operand)
-        | Expr::Item(_, operand)
-        | Expr::Contains(_, operand, _)
-        | Expr::IndexOf(_, operand, _) => uses(operand, param),
-        Expr::Binary(_, left, right) | Expr::Join(left, right) | Expr::Mismatch(left, right) => {
-            uses(left, param) + uses(right, param)
-        }
+/// How often a value refers to a parameter.
+fn uses<'e>(value: impl Into<Piece<'e>>, param: usize) -> usize {
+    match value.into() {
+        Piece::One(Expr::Param(index)) => usize::from(*index == param),
+        Piece::Struct(StructValue::Params(range)) => usize::from(range.contains(&param)),
+        other => other.inside().into_iter().map(|value| uses(value, param)).sum(),
     }
 }
 
@@ -1474,9 +1517,12 @@ pub fn hook_size(hook: &HookBlock) -> (usize, usize) {
     (total.0 + 1, total.1 + 1)
 }
 
-fn contains_hook(value: &Value) -> bool {
+/// Whether a value has a block of the script in it that `test` is true for.
+fn contains_hook(value: &Value, test: &impl Fn(&HookBlock) -> bool) -> bool {
     match value {
-        Value::Hook(_) => true,
+        Value::Hook(hook) => {
+            test(hook) || hook.inputs.iter().any(|(_, input)| contains_hook(input.value(), test))
+        }
         Value::Number(_)
         | Value::Computed(_)
         | Value::Text(_)
@@ -1484,9 +1530,9 @@ fn contains_hook(value: &Value) -> bool {
         | Value::Param(_)
         | Value::Length(_) => false,
         Value::Not(value) | Value::Item(_, value) | Value::Contains(_, value) | Value::Position(_, value) => {
-            contains_hook(value)
+            contains_hook(value, test)
         }
-        Value::Operator(_, left, right) => contains_hook(left) || contains_hook(right),
+        Value::Operator(_, left, right) => contains_hook(left, test) || contains_hook(right, test),
     }
 }
 

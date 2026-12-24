@@ -20,15 +20,15 @@ pub struct Token {
     pub on_new_line: bool,
 }
 
-pub const KEYWORDS: [&str; 16] = [
+pub const KEYWORDS: [&str; 17] = [
     "if", "else", "while", "for", "break", "continue", "let", "num", "str", "bool", "true", "false", "fn",
-    "on", "return", "stdcall",
+    "on", "return", "stdcall", "struct",
 ];
 
 /// Longer spellings come first, so that `<=` is not read as `<` and `=`. `--` is not here, because `5--3` is 5 minus -3.
-pub const SYMBOLS: [&str; 29] = [
+pub const SYMBOLS: [&str; 30] = [
     "+=", "-=", "*=", "/=", "%=", "==", "!=", ">=", "<=", "->", "&&", "||", "+", "-", "*", "/", "%", "=",
-    ">", "<", "!", "(", ")", "{", "}", "[", "]", ";", ",",
+    ">", "<", "!", "(", ")", "{", "}", "[", "]", ";", ",", ".",
 ];
 
 impl fmt::Display for TokenKind {

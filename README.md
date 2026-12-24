@@ -76,8 +76,8 @@ in the coordinates of an SVG. If both are 0, the middle is used:
 
 ## The language
 
-A script holds variables, functions and `on` blocks. Code that does something goes into an `on` block,
-which says when to run it:
+A script holds variables, functions, [structs](#structs) and `on` blocks. Code that does something goes into an
+`on` block, which says when to run it:
 
 | Event | When it runs |
 |---|---|
@@ -187,6 +187,39 @@ on started { say(sum_up_to(1000)); }
   one that never ends.
 - `sleep`, `wait_until`, `send_and_wait` and the `glide_to` functions would freeze the project, so using them here is an
   error, also through another function. Waiting for an answer, a sound or a bubble is fine.
+
+## Structs
+
+A struct is a type of your own that keeps several values together:
+
+```
+struct Point { num x; num y; }
+struct Player { Point pos; str name; }
+
+Player player = Player(Point(0, 0), "Ann");
+
+fn distance(Point a, Point b) -> num {
+    return sqrt(pow(a.x - b.x, 2) + pow(a.y - b.y, 2));
+}
+
+on started {
+    let goal = Point(100, 50);
+    player.pos.x += 10;
+    player.name = "Bo";
+    say(distance(player.pos, goal));
+}
+```
+
+- `Point(100, 50)` creates a struct. It takes a value for each field, in the order in which they are declared.
+- Declare structs outside every `{ }`, and above the code that uses them. A struct can have others in it, but not itself
+  and no lists.
+- Setting a variable to a struct, or giving one to a function, makes a copy. Changing the copy does not change the
+  original.
+- Two structs are different types, even if they have the same fields.
+- Structs cannot be compared with `==`. Compare their fields instead, as in `a.x == b.x && a.y == b.y`.
+- A struct has at most 100 values, counting the ones of the structs in it. `[stdcall]` functions cannot take one.
+- Scratch has no structs, so the editor shows a variable for each value, such as `player.pos.x`. A function has an input
+  for each value too.
 
 ## Lists
 

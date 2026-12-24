@@ -1,6 +1,9 @@
 //! Recursive descent, with precedence climbing for operators.
 
-use super::ast::{BinaryOp, Call, Event, Expr, ExprKind, Function, Item, Name, Param, Stmt, StmtKind, Type};
+use super::ast::{
+    BinaryOp, Call, Event, Expr, ExprKind, Function, Item, Name, Param, Place, Stmt, StmtKind, Struct, Type,
+    TypeName,
+};
 use super::lexer::tokenize;
 use super::token::{Token, TokenKind};
 use crate::diagnostics::{Diagnostic, Result, Span, fail};
@@ -17,6 +20,8 @@ pub fn parse(source: &str) -> Result<Vec<Item>> {
             Item::Function(parser.function()?)
         } else if parser.at("on") {
             Item::Event(parser.event()?)
+        } else if parser.at("struct") {
+            Item::Struct(parser.structure()?)
         } else {
             Item::Statement(parser.statement()?)
         });
@@ -86,6 +91,43 @@ impl Parser {
         result
     }
 
+    fn structure(&mut self) -> Result<Struct> {
+        self.expect("struct")?;
+        let name = self.expect_name("a name for the struct")?;
+        let open = self.expect("{")?;
+        let mut fields = Vec::new();
+        while self.accept("}").is_none() {
+            if self.peek().kind == TokenKind::EndOfFile {
+                return fail(open, "this `{` is never closed");
+            }
+            let ty = match self.accept_type() {
+                Some(ty) => ty,
+                None => TypeName::Struct(
+                    self.expect_name("the type of a field (`num`, `str`, `bool` or a struct)")?,
+                ),
+            };
+            if self.at("[") {
+                return fail(self.peek().span, "a struct cannot hold a list");
+            }
+            fields.push(Param { name: self.expect_name("the name of the field")?, ty });
+            if self.at("=") {
+                return fail(
+                    self.peek().span,
+                    format!("fields get their values when a struct is created, as in `{}(...)`", name.text),
+                );
+            }
+            self.end_of_statement()?;
+        }
+        if fields.is_empty() {
+            return fail(name.span, "a struct needs at least one field, as in `num x;`");
+        }
+        // Some languages want one there.
+        if self.at(";") {
+            return fail(self.peek().span, "there is no `;` after the `}` of a struct");
+        }
+        Ok(Struct { name, fields })
+    }
+
     fn function(&mut self) -> Result<Function> {
         self.expect("fn")?;
         let name = self.expect_name("a function name")?;
@@ -94,7 +136,8 @@ impl Parser {
         while self.accept(")").is_none() {
             let ty = self
                 .accept_type()
-                .ok_or_else(|| self.expected("a parameter type (`num`, `str` or `bool`)"))?;
+                .or_else(|| self.accept_struct_type())
+                .ok_or_else(|| self.expected("a parameter type (`num`, `str`, `bool` or a struct)"))?;
             if self.at("[") {
                 return fail(
                     self.peek().span,
@@ -107,9 +150,12 @@ impl Parser {
             }
         }
         let returns = match self.accept("->") {
-            Some(_) => Some(
-                self.accept_type().ok_or_else(|| self.expected("a return type (`num`, `str` or `bool`)"))?,
-            ),
+            Some(_) => Some(match self.accept_type() {
+                Some(ty) => ty,
+                None => {
+                    TypeName::Struct(self.expect_name("a return type (`num`, `str`, `bool` or a struct)")?)
+                }
+            }),
             None => None,
         };
         let bracket = self.accept("[");
@@ -140,10 +186,37 @@ impl Parser {
         Ok(Event { name, args, body: self.block()? })
     }
 
-    fn accept_type(&mut self) -> Option<Type> {
+    fn accept_type(&mut self) -> Option<TypeName> {
         [("num", Type::Num), ("str", Type::Str), ("bool", Type::Bool)]
             .into_iter()
-            .find_map(|(word, ty)| self.accept(word).map(|_| ty))
+            .find_map(|(word, ty)| self.accept(word).map(|_| TypeName::Plain(ty)))
+    }
+
+    /// The name of a struct, if another name or `[]` follows it on the same line.
+    fn accept_struct_type(&mut self) -> Option<TypeName> {
+        let next = self.tokens.get(self.pos + 1)?;
+        let is_type = match next.kind {
+            TokenKind::Identifier(_) => !next.on_new_line,
+            TokenKind::Symbol("[") => {
+                matches!(self.tokens.get(self.pos + 2)?.kind, TokenKind::Symbol("]"))
+            }
+            _ => false,
+        };
+        if !is_type {
+            return None;
+        }
+        self.expect_name("a type").ok().map(TypeName::Struct)
+    }
+
+    /// The same at the start of a statement, where it has to look like a declaration.
+    fn accept_declared_type(&mut self) -> Option<TypeName> {
+        let kind = |offset| self.tokens.get(self.pos + offset).map(|token: &Token| &token.kind);
+        let is_declaration = match kind(1)? {
+            TokenKind::Identifier(_) => matches!(kind(2)?, TokenKind::Symbol("=" | ";")),
+            // `name[] = ...` is more likely a forgotten index.
+            _ => matches!(kind(3)?, TokenKind::Identifier(_)),
+        };
+        if is_declaration { self.accept_struct_type() } else { None }
     }
 
     fn block(&mut self) -> Result<Vec<Stmt>> {
@@ -217,6 +290,9 @@ impl Parser {
             TokenKind::Symbol("on") => {
                 return fail(start, "an `on` block cannot be inside another block");
             }
+            TokenKind::Symbol("struct") => {
+                return fail(start, "structs can only be declared at the top level");
+            }
             _ => {
                 let kind = self.simple_statement()?;
                 self.end_of_statement()?;
@@ -272,7 +348,7 @@ impl Parser {
 
     fn simple_statement(&mut self) -> Result<StmtKind> {
         let is_let = self.accept("let").is_some();
-        let ty = if is_let { None } else { self.accept_type() };
+        let ty = if is_let { None } else { self.accept_type().or_else(|| self.accept_declared_type()) };
         if is_let || ty.is_some() {
             let is_list = ty.is_some() && self.accept("[").is_some();
             if is_list {
@@ -296,13 +372,14 @@ impl Parser {
         if self.at("(") {
             return Ok(StmtKind::Call(self.call(name)?));
         }
-        if self.at("[") {
-            let index = self.index()?;
-            let (op, value) = self.assigned("`=`")?;
-            return Ok(StmtKind::AssignItem { list: name, index, op, value });
+        let index = if self.at("[") { Some(self.index()?) } else { None };
+        let mut fields = Vec::new();
+        while self.accept(".").is_some() {
+            fields.push(self.field()?);
         }
-        let (op, value) = self.assigned("`=` or `(`")?;
-        Ok(StmtKind::Assign { name, op, value })
+        let is_variable = index.is_none() && fields.is_empty();
+        let (op, value) = self.assigned(if is_variable { "`=` or `(`" } else { "`=`" })?;
+        Ok(StmtKind::Assign { place: Place { name, index, fields }, op, value })
     }
 
     /// What follows the variable in `x = 1`, `x += 1` or `x++`.
@@ -361,6 +438,23 @@ impl Parser {
         Ok(index)
     }
 
+    /// The name of a field after its `.`.
+    fn field(&mut self) -> Result<Name> {
+        let field = self.expect_name("the name of a field")?;
+        if self.at("[") {
+            let message = format!("`{}` is a field, and fields cannot hold a list", field.text);
+            return fail(self.peek().span, message);
+        }
+        if self.at("(") {
+            let message = format!(
+                "`{0}` is a field, and only functions can be called, as in `{0}(...)` without the `.`",
+                field.text
+            );
+            return fail(self.peek().span, message);
+        }
+        Ok(field)
+    }
+
     /// The items of a list after its `[`. A comma after the last one is fine.
     fn items(&mut self) -> Result<Vec<Expr>> {
         let mut items = Vec::new();
@@ -411,7 +505,7 @@ impl Parser {
     fn unary(&mut self) -> Result<Expr> {
         let negate = self.at("-");
         if !negate && !self.at("!") {
-            return self.primary();
+            return self.with_fields();
         }
         let start = self.advance().span;
         let operand = self.nested(Self::unary)?;
@@ -422,6 +516,17 @@ impl Parser {
             _ => ExprKind::Not(Box::new(operand)),
         };
         node(kind, span, depth)
+    }
+
+    /// A value, and any `.field` after it.
+    fn with_fields(&mut self) -> Result<Expr> {
+        let mut value = self.primary()?;
+        while self.accept(".").is_some() {
+            let field = self.field()?;
+            let (span, depth) = (value.span.to(field.span), value.depth);
+            value = node(ExprKind::Field { object: Box::new(value), field }, span, depth)?;
+        }
+        Ok(value)
     }
 
     fn primary(&mut self) -> Result<Expr> {
@@ -515,6 +620,7 @@ mod tests {
             ExprKind::Variable(name) => name.clone(),
             ExprKind::List(items) => format!("[{}]", items.iter().map(show).collect::<Vec<_>>().join(" ")),
             ExprKind::Item { list, index } => format!("{}@{}", list.text, show(index)),
+            ExprKind::Field { object, field } => format!("{}.{}", show(object), field.text),
             ExprKind::Call(call) => {
                 format!("{}[{}]", call.name.text, call.args.iter().map(show).collect::<Vec<_>>().join(" "))
             }
@@ -549,6 +655,8 @@ mod tests {
         assert_eq!(expr("f(a, g(), (b))"), "f[a g[] b]");
         assert_eq!(expr("a[b + 1] * c[d[0]]"), "(Multiply a@(Add b 1) c@d@0)");
         assert_eq!(expr("[a, -1, f(b),]"), "[a -1 f[b]]");
+        assert_eq!(expr("-a.b.c * d[a.b].c"), "(Multiply (neg a.b.c) d@a.b.c)");
+        assert_eq!(expr("f(a).b + (a).b"), "(Add f[a].b a.b)");
         assert_eq!(expr("!true || num(a) == 1"), "(Or (not true) (Equal num[a] 1))");
     }
 
@@ -611,6 +719,34 @@ mod tests {
     }
 
     #[test]
+    fn structs() {
+        assert!(parse("struct A { num x; str y; } struct B { A a; bool b; }").is_ok());
+        assert!(
+            parse(
+                "A a = A(1); A[] b = [a]; a.x = 1; a.b.x += 2; b[0].x++; b[0] = a; fn f(A a, A b) -> A { }"
+            )
+            .is_ok()
+        );
+        assert!(error("struct A { }").contains("at least one field"));
+        assert!(error("struct A { num x").starts_with("expected `;`"));
+        assert!(error("struct A { num x;").contains("never closed"));
+        assert!(error("struct A { num x; };").contains("no `;` after"));
+        assert!(error("struct A { num x, num y; }").starts_with("expected `;`, found `,`"));
+        assert!(error("struct A { num x = 1; }").contains("when a struct is created"));
+        assert!(error("struct A { num[] x; }").contains("cannot hold a list"));
+        assert!(error("struct A { x; }").starts_with("expected the name of the field, found `;`"));
+        assert!(error("on started { struct A { num x; } }").contains("at the top level"));
+        assert!(error("A a;").starts_with("expected `=`, found `;`"));
+        assert!(error("a.b(1);").contains("is a field"));
+        assert!(error("x = a.b[1];").contains("is a field"));
+        assert!(error("x = a.;").starts_with("expected the name of a field"));
+        assert!(error("a.x;").starts_with("expected `=`, found `;`"));
+        assert!(error("fn f(A[] a) { }").contains("cannot take a list"));
+        assert!(error("fn f() -> A[] { }").contains("cannot return a list"));
+        assert!(error("a\nb = 1;").starts_with("expected `=` or `(`, found `b`"));
+    }
+
+    #[test]
     fn deep_input_is_an_error_not_a_crash() {
         crate::with_large_stack(check_deep_input);
     }
@@ -624,6 +760,7 @@ mod tests {
         assert!(error(&"if (a) {".repeat(deep)).contains("nested too deeply"));
         assert!(error(&"if (a) { } else ".repeat(deep)).contains("nested too deeply"));
         assert!(error(&format!("x = 1{};", "+1".repeat(deep))).contains("too long"));
+        assert!(error(&format!("x = a{};", ".b".repeat(deep))).contains("too long"));
         assert!(parse(&format!("x = 1{};", "+1".repeat(2900))).is_ok());
     }
 

@@ -1,0 +1,1 @@
+struct A { num x; str x; }

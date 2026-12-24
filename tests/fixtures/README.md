@@ -12,6 +12,7 @@
 - `library/`: programs that use the built-in functions. Checked by hand.
 - `events/`: programs with several `on` blocks. Checked by hand.
 - `lists/`: programs that use lists. Checked by hand.
+- `structs/`: programs that use structs. Checked by hand.
 - `errors/`: programs that must be rejected. Each `.error` file holds `line:column: message`.
 
 A `.blocks` file is the project's block graph written as text, so block IDs do not matter but connections do.

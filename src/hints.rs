@@ -9,7 +9,9 @@ use std::collections::BTreeSet;
 
 use crate::blocks;
 use crate::diagnostics::Span;
-use crate::sema::{Event, Expr, Function, FunctionBody, Hook, Scope, Script, Stmt, VarId};
+use crate::sema::{
+    Event, Expr, Function, FunctionBody, Hook, Operand, Piece, Scope, Script, Stmt, StructValue, VarId,
+};
 
 /// What matters about the `on` blocks of a script. They are known by their position.
 #[derive(Debug, Default)]
@@ -169,36 +171,37 @@ impl Finder {
 
     fn statement(&self, statement: &Stmt, facts: &mut Facts) {
         match statement {
-            Stmt::Set(id, value)
-            | Stmt::Change(id, value)
-            | Stmt::Add(id, value)
-            | Stmt::Remove(id, value) => {
+            Stmt::Set(ids, value) => {
+                facts.changes.extend(ids);
+                self.value(value, facts);
+            }
+            Stmt::Change(id, value) | Stmt::Add(id, value) | Stmt::Remove(id, value) => {
                 facts.changes.insert(*id);
-                self.expr(value, facts);
+                self.value(value, facts);
             }
             Stmt::Fill(id, items) => {
                 facts.changes.insert(*id);
-                items.iter().for_each(|item| self.expr(item, facts));
+                items.iter().for_each(|item| self.value(item, facts));
             }
             Stmt::Insert(id, index, value)
             | Stmt::Replace(id, index, value)
             | Stmt::Update(id, index, _, value) => {
                 facts.changes.insert(*id);
-                self.expr(index, facts);
-                self.expr(value, facts);
+                self.value(index, facts);
+                self.value(value, facts);
             }
             Stmt::Call(call) => self.call(call.function.0, &call.args, facts),
             Stmt::Hook(hook) => self.hook(hook, facts),
             Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
-            Stmt::Return(Some(value)) => self.expr(value, facts),
+            Stmt::Return(Some(value)) => self.value(value, facts),
             Stmt::If(condition, body, otherwise) => {
-                self.expr(condition, facts);
+                self.value(condition, facts);
                 self.statements(body, facts);
                 self.statements(otherwise, facts);
             }
             Stmt::While(condition, body) => self.repeat(condition, body, None, facts),
             Stmt::WaitUntil(condition) => {
-                self.expr(condition, facts);
+                self.value(condition, facts);
                 facts.waits = true;
                 facts.does_more = true;
             }
@@ -211,7 +214,7 @@ impl Finder {
 
     fn repeat(&self, condition: &Expr, body: &[Stmt], step: Option<&Stmt>, facts: &mut Facts) {
         let mut round = Facts::default();
-        self.expr(condition, &mut round);
+        self.value(condition, &mut round);
         self.statements(body, &mut round);
         if let Some(step) = step {
             self.statement(step, &mut round);
@@ -222,13 +225,13 @@ impl Finder {
         // Something has to bring the end closer. Otherwise, the loop waits for another script or never ends. One that
         // does nothing is there to take time.
         let mut read = BTreeSet::new();
-        own_reads(condition, &mut read);
+        own_reads(condition.into(), &mut read);
         round.does_more |= body.is_empty() || read.is_disjoint(&round.changes);
         facts.add(&round);
     }
 
-    fn call(&self, function: usize, args: &[Expr], facts: &mut Facts) {
-        args.iter().for_each(|arg| self.expr(arg, facts));
+    fn call(&self, function: usize, args: &[Operand], facts: &mut Facts) {
+        args.iter().for_each(|arg| self.value(arg, facts));
         // Missing for the function itself, which adds nothing new.
         if let Some(called) = self.functions.get(function) {
             facts.add(called);
@@ -241,58 +244,38 @@ impl Finder {
         facts.waits |= blocks::pauses(&hook.opcode);
         // Everything else has an effect, or depends on something that could change.
         facts.does_more |= !hook.opcode.starts_with("operator_");
-        hook.slots.iter().for_each(|slot| self.expr(&slot.value, facts));
+        hook.slots.iter().for_each(|slot| self.value(&slot.value, facts));
     }
 
-    fn expr(&self, expr: &Expr, facts: &mut Facts) {
-        match expr {
-            Expr::Call(call) => self.call(call.function.0, &call.args, facts),
-            Expr::Hook(hook) => self.hook(hook, facts),
-            _ => {
-                facts.reads.extend(variable(expr));
-                parts(expr).into_iter().for_each(|part| self.expr(part, facts));
+    fn value<'a>(&self, value: impl Into<Piece<'a>>, facts: &mut Facts) {
+        match value.into() {
+            Piece::One(Expr::Call(call)) => self.call(call.function.0, &call.args, facts),
+            Piece::One(Expr::Hook(hook)) => self.hook(hook, facts),
+            other => {
+                facts.reads.extend(variables(other));
+                other.inside().into_iter().for_each(|part| self.value(part, facts));
             }
         }
     }
 }
 
-/// The values that an expression is made of.
-fn parts(expr: &Expr) -> Vec<&Expr> {
-    match expr {
-        Expr::Number(_)
-        | Expr::Text(_)
-        | Expr::Bool(_)
-        | Expr::Variable(_)
-        | Expr::Param(_)
-        | Expr::Length(_) => Vec::new(),
-        Expr::Call(call) => call.args.iter().collect(),
-        Expr::Hook(hook) => hook.slots.iter().map(|slot| &slot.value).collect(),
-        Expr::Negate(value)
-        | Expr::Not(value)
-        | Expr::Item(_, value)
-        | Expr::Contains(_, value, _)
-        | Expr::IndexOf(_, value, _)
-        | Expr::IsNum(value) => vec![value],
-        Expr::Binary(_, left, right) | Expr::Join(left, right) | Expr::Mismatch(left, right) => {
-            vec![left, right]
-        }
+/// The variables or lists that the outermost part of a value reads.
+fn variables(value: Piece) -> Vec<VarId> {
+    match value {
+        Piece::One(
+            Expr::Variable(id)
+            | Expr::Length(id)
+            | Expr::Item(id, _)
+            | Expr::Contains(id, ..)
+            | Expr::IndexOf(id, ..),
+        ) => vec![*id],
+        Piece::Struct(StructValue::Variables(ids)) => ids.clone(),
+        _ => Vec::new(),
     }
 }
 
-/// The variable or list that the outermost part of an expression reads.
-fn variable(expr: &Expr) -> Option<VarId> {
-    match expr {
-        Expr::Variable(id)
-        | Expr::Length(id)
-        | Expr::Item(id, _)
-        | Expr::Contains(id, ..)
-        | Expr::IndexOf(id, ..) => Some(*id),
-        _ => None,
-    }
-}
-
-/// Adds what an expression reads without the functions that it calls.
-fn own_reads(expr: &Expr, read: &mut BTreeSet<VarId>) {
-    read.extend(variable(expr));
-    parts(expr).into_iter().for_each(|part| own_reads(part, read));
+/// Adds what a value reads without the functions that it calls.
+fn own_reads(value: Piece, read: &mut BTreeSet<VarId>) {
+    read.extend(variables(value));
+    value.inside().into_iter().for_each(|part| own_reads(part, read));
 }

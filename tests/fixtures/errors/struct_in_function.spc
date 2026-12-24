@@ -1,0 +1,1 @@
+fn f() { struct A { num x; } }

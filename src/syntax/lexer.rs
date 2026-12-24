@@ -238,7 +238,9 @@ mod tests {
         );
         assert!(message("1.2.3").contains("more than one"));
         assert!(message(&"9".repeat(400)).contains("too large"));
-        assert!(message("a . b").contains("unknown character `.`"));
+        assert!(message("a ? b").contains("unknown character `?`"));
+        let name = || TokenKind::Identifier("a".into());
+        assert_eq!(kinds("a.a"), [name(), TokenKind::Symbol("."), name(), TokenKind::EndOfFile]);
         assert_eq!(kinds(&decode(b"1 // caf\xe9\n")), [TokenKind::Number(1.0), TokenKind::EndOfFile]);
         for bad in [&b"caf\xe9"[..], b"\"caf\xe9\""] {
             assert!(message(&decode(bad)).contains("UTF-8"));

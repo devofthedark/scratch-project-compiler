@@ -1,0 +1,19 @@
+define "draw %s %s %s %s %s" (line.from.x, line.from.y, line.to.x, line.to.y, color)
+  procedures_call "log %s %s" arg_0=@line.from.x arg_1=@line.from.y
+  procedures_call "log %s %s" arg_0=@line.to.x arg_1=@line.to.y
+  looks_say MESSAGE=@color
+  looks_say MESSAGE=(operator_subtract NUM1=@line.to.x NUM2=@line.from.x)
+define "log %s %s" (p.x, p.y)
+  looks_say MESSAGE=@p.x
+  looks_say MESSAGE=@p.y
+define "log(num, num) %s %s" (x, y)
+  looks_say MESSAGE=@x
+  looks_think MESSAGE=@y
+event_whenflagclicked
+  data_setvariableto VALUE=1 VARIABLE=line.from.x
+  data_setvariableto VALUE=2 VARIABLE=line.from.y
+  data_setvariableto VALUE=3 VARIABLE=line.to.x
+  data_setvariableto VALUE=4 VARIABLE=line.to.y
+  procedures_call "draw %s %s %s %s %s" arg_0=$line.from.x arg_1=$line.from.y arg_2=$line.to.x arg_3=$line.to.y arg_4="red"
+  procedures_call "log(num, num) %s %s" arg_0=5 arg_1=6
+  procedures_call "draw %s %s %s %s %s" arg_0=$line.to.x arg_1=$line.to.y arg_2=(operator_random FROM=1 TO=9) arg_3=(operator_subtract NUM1=$line.to.x NUM2=$line.from.x) arg_4="blue"

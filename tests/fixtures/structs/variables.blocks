@@ -1,0 +1,25 @@
+event_whenflagclicked
+  data_setvariableto VALUE=1 VARIABLE=player.pos.x
+  data_setvariableto VALUE=-2 VARIABLE=player.pos.y
+  data_setvariableto VALUE="Ann" VARIABLE=player.name
+  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=player.alive
+  data_setvariableto VALUE=3 VARIABLE=start.x
+  data_setvariableto VALUE=4 VARIABLE=start.y
+  data_setvariableto VALUE=$start.x VARIABLE=temp 1
+  data_setvariableto VALUE=$start.y VARIABLE=start.x
+  data_setvariableto VALUE=$temp 1 VARIABLE=start.y
+  data_setvariableto VALUE=$start.x VARIABLE=player.pos.x
+  data_setvariableto VALUE=$start.y VARIABLE=player.pos.y
+  data_changevariableby VALUE=1 VARIABLE=player.pos.x
+  data_changevariableby VALUE=-1 VARIABLE=player.pos.y
+  data_setvariableto VALUE=(operator_multiply NUM1=$player.pos.y NUM2=2) VARIABLE=player.pos.y
+  data_setvariableto VALUE=(operator_join STRING1=$player.name STRING2="!") VARIABLE=player.name
+  data_setvariableto VALUE=(operator_not OPERAND=(operator_equals OPERAND1=$player.alive OPERAND2="true")) VARIABLE=player.alive
+  data_setvariableto VALUE=$player.pos.x VARIABLE=other.pos.x
+  data_setvariableto VALUE=$player.pos.y VARIABLE=other.pos.y
+  data_setvariableto VALUE=$player.name VARIABLE=other.name
+  data_setvariableto VALUE=$player.alive VARIABLE=other.alive
+  data_setvariableto VALUE=$other.pos.y VARIABLE=other.pos.x
+  control_if CONDITION=(operator_equals OPERAND1=$other.alive OPERAND2="true")
+    looks_say MESSAGE=$other.name
+  data_setvariableto VALUE=5 VARIABLE=a

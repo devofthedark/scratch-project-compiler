@@ -1,0 +1,1 @@
+2:8: there is a function `Point`, but `Point(...)` also has to create the struct
