@@ -22,13 +22,13 @@ impl fmt::Display for Type {
 }
 
 /// A type as it is written.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum TypeName {
     Plain(Type),
     Struct(Name),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Item {
     Struct(Struct),
     Function(Function),
@@ -38,14 +38,14 @@ pub enum Item {
 }
 
 /// `struct name { fields }`
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Struct {
     pub name: Name,
     pub fields: Vec<Field>,
 }
 
 /// `num x;`, or `num x = 1;` for a field that can be left out.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Field {
     pub name: Name,
     pub ty: TypeName,
@@ -53,14 +53,14 @@ pub struct Field {
 }
 
 /// `on name(args) { body }`
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Event {
     pub name: Name,
     pub args: Vec<Expr>,
     pub body: Vec<Stmt>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Function {
     pub name: Name,
     pub params: Vec<Param>,
@@ -78,27 +78,27 @@ pub struct Name {
 }
 
 /// A parameter of a function.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Param {
     pub name: Name,
     pub ty: TypeName,
 }
 
 /// What an assignment changes: `name`, `name[index]`, or a field of either, as in `name[index].a.b`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Place {
     pub name: Name,
     pub index: Option<Expr>,
     pub fields: Vec<Name>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Stmt {
     pub kind: StmtKind,
     pub span: Span,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum StmtKind {
     /// `ty` is missing after `let`, which takes the type of the value. For a list, it is the type of the items.
     Declare {
@@ -141,7 +141,7 @@ pub enum StmtKind {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Call {
     pub name: Name,
     pub args: Vec<Expr>,
@@ -149,7 +149,7 @@ pub struct Call {
     pub labels: Vec<Option<Name>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Expr {
     pub kind: ExprKind,
     pub span: Span,
@@ -157,7 +157,7 @@ pub struct Expr {
     pub depth: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ExprKind {
     Number(f64),
     Text(String),

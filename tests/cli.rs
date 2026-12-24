@@ -538,6 +538,124 @@ fn unused_functions_are_reported() {
     assert_eq!(blocks.filter(|block| block["opcode"] == "procedures_definition").count(), 1);
 }
 
+/// Compiles a project with these scripts for the stage and two sprites, and returns the first line of each problem.
+fn problems(stage: &str, cat: &str, dog: &str) -> Vec<String> {
+    let dir = project();
+    let path = dir.path();
+    fs::write(path.join("script.spc"), stage).unwrap();
+    for (name, script) in [("cat", cat), ("dog", dog)] {
+        ok(path, &["sprite", "new", name]);
+        fs::write(path.join(name).join("script.spc"), script).unwrap();
+    }
+    let out = spc(path, &[]);
+    let output = String::from_utf8_lossy(&out.stderr);
+    let problems = output
+        .lines()
+        .filter(|line| ["error: ", "warning: ", "hint: "].iter().any(|kind| line.starts_with(kind)));
+    problems.map(str::to_owned).collect()
+}
+
+/// The functions of the stage are compiled for each sprite too, but their problems are in the stage's script.
+#[test]
+fn problems_in_functions_of_the_stage_are_reported_there() {
+    let far = "/".repeat(400);
+    // Used by a sprite, by nothing, and by both.
+    let stage = "fn a() { b(); } fn c() { }\n";
+    let stage = format!("fn b() {{ }} {stage}");
+    assert_eq!(
+        problems(&stage, "on started { a(); }", ""),
+        ["warning: script.spc:1:31: no `on` block uses `c`, so it is left out of the project"]
+    );
+    // One that hides the stage's does not use it.
+    assert_eq!(
+        problems("fn a() { }", "fn a() { }\non started { a(); }", ""),
+        ["warning: script.spc:1:4: no `on` block uses `a`, so it is left out of the project"]
+    );
+    // Nothing is reported in the sprite, whose script is shorter than the stage's.
+    let stage = format!(
+        "// {far}\nstruct Point {{ num x; num y; }}\nPoint[] all = [];\n\
+         fn moved(Point p) -> Point {{ return Point(p.x + 1, p.y); }}\n\
+         fn hurt() {{ let p = all[0]; p.x = 1; moved(p); send(\"hurt\"); }}\n"
+    );
+    let found = problems(&stage, "on started { hurt(); moved(all[0]); }", "on started { hurt(); }");
+    let places: Vec<&str> = found.iter().map(|line| line.split(": ").nth(1).unwrap()).collect();
+    assert_eq!(places, ["script.spc:5:38", "cat/script.spc:1:22", "script.spc:5:53"], "{found:?}");
+    // Once, even if several sprites use it.
+    let stage = format!("// {far}\n{SUM}");
+    let found = problems(
+        &stage,
+        &format!("{MOVING} on clicked {{ say(sum(300)); }}"),
+        "on clicked { say(sum(300)); }",
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("hint: script.spc:2:4: `sum` only calculates"), "{found:?}");
+    // Each sprite needs the sound, but not the stage.
+    let stage = format!("// {far}\nfn beep() {{ play_sound(\"pop\"); }}\n");
+    assert_eq!(
+        problems(&stage, "on started { beep(); }", ""),
+        ["warning: script.spc:2:24: there is no sound \"pop\"; cat/sounds has no WAV or MP3 files"]
+    );
+    assert_eq!(problems(&stage, "", "").len(), 2);
+}
+
+#[test]
+fn functions_of_the_stage_fit_with_those_of_a_sprite() {
+    let error = |stage: &str, sprite: &str| problems(stage, sprite, "").remove(0);
+    let shared = "the stage's script declares it, and shares it with every sprite";
+    assert_eq!(
+        error("fn Point(num x) { }", "struct Point { num x; }"),
+        format!("error: cat/script.spc:1:8: there is a function `Point`: {shared}")
+    );
+    assert_eq!(
+        error("fn show(num x) { }", "on started { show(\"a\"); }"),
+        "error: cat/script.spc:1:14: function `show(str)` does not exist; there is `show(num)`; use `num(...)` to turn \
+         text into a number"
+    );
+    // Too large only shows once something uses it, which can be a sprite.
+    let mut stage = format!(
+        "// {}\nfn f0(num n) -> num [stdcall] {{ return __scratch_stdcall_hook_return(\"operator_add\", \"NUM1\", n, \"NUM2\", n); }}\n",
+        "/".repeat(400)
+    );
+    for n in 1..20 {
+        stage += &format!(
+            "fn f{n}(num n) -> num [stdcall] {{ return __scratch_stdcall_hook_return(\"operator_add\", \"NUM1\", f{0}(n), \"NUM2\", f{0}(n)); }}\n",
+            n - 1
+        );
+    }
+    stage += "fn all() { let x = f19(1); }\nfn more() { all(); }";
+    assert_eq!(
+        error(&stage, "on started { more(); }"),
+        "error: cat/script.spc:1:14: the [stdcall] functions used here expand to too many blocks"
+    );
+}
+
+/// The blocks of a function of the stage are only in the sprites that use it.
+#[test]
+fn functions_of_the_stage_are_only_added_where_they_are_used() {
+    let dir = project();
+    let path = dir.path();
+    ok(path, &["sprite", "new", "cat"]);
+    ok(path, &["sprite", "new", "dog"]);
+    let stage = "fn ask() { for (let i = 0; i < 3; i++) { sleep(1); } }\nfn other() { ask(); }\non started { other(); }";
+    fs::write(path.join("script.spc"), stage).unwrap();
+    fs::write(
+        path.join("cat/script.spc"),
+        "fn ask() { for (let i = 0; i < 2; i++) { sleep(1); } } on started { ask(); other(); }",
+    )
+    .unwrap();
+    fs::write(path.join("dog/script.spc"), "on started { say(1); }").unwrap();
+    let out = spc(path, &[]);
+    assert!(out.status.success() && out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+    let json = read_sb3(path).0;
+    let blocks = |target: usize| {
+        let blocks = json["targets"][target]["blocks"].as_object().unwrap().values();
+        let blocks = blocks.filter_map(|block| block["mutation"]["proccode"].as_str().map(str::to_owned));
+        blocks.collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
+    };
+    assert_eq!(blocks(1), ["ask", "ask()", "other"]);
+    assert_eq!(blocks(2), [""; 0]);
+}
+
 /// Structs are copied, so calling a function that returns the changed one is not enough.
 #[test]
 fn structs_that_are_not_used_are_reported() {

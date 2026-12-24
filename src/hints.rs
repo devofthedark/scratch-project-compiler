@@ -28,6 +28,8 @@ pub struct Timing {
 pub struct Calculation {
     pub name: String,
     pub span: Span,
+    /// Whether it is a function of the stage, though this is for the script of a sprite.
+    pub from_stage: bool,
     /// The `on` blocks that use it.
     pub events: BTreeSet<usize>,
 }
@@ -42,8 +44,9 @@ pub fn discarded(script: &Script) -> Vec<(String, Span)> {
         script.functions[function].returns_struct() && !facts.has_effects && facts.changes.iter().all(is_own)
     };
     let bodies = script.functions.iter().filter_map(|function| match &function.body {
-        FunctionBody::Block { statements, .. } => Some(statements),
-        FunctionBody::Binding(_) => None,
+        // The ones of the stage are looked at with its own script.
+        FunctionBody::Block { statements, .. } if !function.from_stage => Some(statements),
+        _ => None,
     });
     let mut found = Vec::new();
     let mut waiting: Vec<&Stmt> =
@@ -122,6 +125,7 @@ pub fn timing(script: &Script, is_stage: bool) -> Timing {
             timing.calculations.push(Calculation {
                 name: function.name.clone(),
                 span: function.span,
+                from_stage: function.from_stage,
                 events,
             });
         }

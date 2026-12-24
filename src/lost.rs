@@ -33,8 +33,9 @@ type Live = BTreeSet<VarId>;
 pub fn changes(script: &Script) -> Vec<LostChange> {
     let mut found = Vec::new();
     let functions = script.functions.iter().filter_map(|function| match &function.body {
-        FunctionBody::Block { statements, .. } => Some((statements, Some(function))),
-        FunctionBody::Binding(_) => None,
+        // The ones of the stage are looked at with its own script.
+        FunctionBody::Block { statements, .. } if !function.from_stage => Some((statements, Some(function))),
+        _ => None,
     });
     for (statements, function) in functions.chain(script.events.iter().map(|event| (&event.body, None))) {
         let mut unused = Some(BTreeSet::new());

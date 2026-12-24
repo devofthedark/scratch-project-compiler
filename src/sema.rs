@@ -133,6 +133,10 @@ pub struct NameUse {
     pub kind: NameKind,
     pub name: String,
     pub span: Span,
+    /// The name of the function that this is in, if any.
+    pub function: Option<Span>,
+    /// Whether it is in a function of the stage, though this is the script of a sprite.
+    pub from_stage: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,8 +180,16 @@ pub enum Initial {
 #[derive(Debug, Default)]
 pub struct Shared {
     structs: Vec<Struct>,
-    /// The name and type of each top-level variable, and whether it is a list.
-    variables: Vec<(String, Ty, bool)>,
+    /// The rest, in the order in which it is declared.
+    items: Vec<SharedItem>,
+}
+
+#[derive(Debug)]
+enum SharedItem {
+    /// The name and type of a top-level variable, and whether it is a list.
+    Variable(String, Ty, bool),
+    /// Checked again for every sprite. The blocks of a function have to be in the sprite that uses it.
+    Function(ast::Function),
 }
 
 /// An `on` block.
@@ -216,6 +228,10 @@ pub struct Function {
     pub body: FunctionBody,
     /// Comes with the compiler, instead of from the script.
     pub in_library: bool,
+    /// Comes from the stage's script, though this is the script of a sprite.
+    pub from_stage: bool,
+    /// Where the script first calls it, if it comes from the stage.
+    pub first_call: Option<Span>,
     /// Whether an `on` block calls it, directly or through other functions.
     pub used: bool,
     /// Where its name is.
@@ -237,6 +253,11 @@ impl Function {
     /// Whether this is the `contains` of the library, and not one of the script.
     pub fn is_text_search(&self) -> bool {
         self.in_library && self.name == "contains"
+    }
+
+    /// Whether it is written in this script.
+    pub fn is_own(&self) -> bool {
+        !self.in_library && !self.from_stage
     }
 
     pub fn returns_struct(&self) -> bool {
@@ -486,6 +507,7 @@ pub fn check(items: &[ast::Item], library: &[ast::Item], stage: Option<&Shared>)
         declared_variables: declared_variables.collect(),
         declared_structs: declared_structs.collect(),
         in_library: true,
+        from_stage: false,
         is_stage: stage.is_none(),
         calls: BTreeSet::new(),
         pauses: false,
@@ -505,25 +527,43 @@ pub fn check(items: &[ast::Item], library: &[ast::Item], stage: Option<&Shared>)
     if let Some(stage) = stage {
         checker.structs = stage.structs.clone();
         checker.shared_structs = stage.structs.len();
-        for (name, ty, is_list) in &stage.variables {
-            checker.declare(name, *ty, *is_list, Scope::Stage);
+        checker.from_stage = true;
+        for item in &stage.items {
+            match item {
+                SharedItem::Variable(name, ty, is_list) => {
+                    checker.declare(name, *ty, *is_list, Scope::Stage);
+                }
+                SharedItem::Function(function) => {
+                    checker.function(function).expect("it is valid in the stage's script");
+                }
+            }
         }
+        checker.from_stage = false;
+        // The stage's own script has these too.
+        checker.sent.clear();
     }
     let mut initial = Vec::new();
     let mut events = Vec::new();
+    let mut shared = Vec::new();
     for item in items {
         match item {
             ast::Item::Struct(structure) => checker.structure(structure)?,
-            ast::Item::Function(function) => checker.function(function)?,
+            ast::Item::Function(function) => {
+                checker.function(function)?;
+                shared.push(SharedItem::Function(function.clone()));
+            }
             ast::Item::Event(event) => events.push(checker.event(event, events.len())?),
-            ast::Item::Statement(statement) => initial.extend(checker.top_level(statement)?),
+            ast::Item::Statement(statement) => {
+                initial.extend(checker.top_level(statement)?);
+                let Binding { name, ty, is_list, .. } =
+                    checker.bindings.last().expect("it was just declared");
+                shared.push(SharedItem::Variable(name.clone(), *ty, *is_list));
+            }
         }
     }
     checker.mark_used(&events);
-    let Checker { structs, bindings, variables, functions, sent, received, names, .. } = checker;
-    let shared = bindings.into_iter().filter(|binding| binding.scope == Scope::TopLevel);
-    let shared = shared.map(|binding| (binding.name, binding.ty, binding.is_list)).collect();
-    let shared = Shared { structs, variables: shared };
+    let Checker { structs, variables, functions, sent, received, names, .. } = checker;
+    let shared = Shared { structs, items: shared };
     Ok(Script { variables, functions, initial, events, sent, received, names, shared })
 }
 
@@ -548,6 +588,8 @@ struct Checker<'a> {
     declared_structs: BTreeMap<&'a str, &'a ast::Struct>,
     /// Whether the functions being checked are the ones of the library.
     in_library: bool,
+    /// Whether they are functions of the stage, in the script of a sprite.
+    from_stage: bool,
     is_stage: bool,
     /// The functions called so far by the current function or `on` block.
     calls: BTreeSet<usize>,
@@ -609,6 +651,9 @@ impl Checker<'_> {
                 message += SHARED_BY_STAGE;
             }
             return fail(name.span, message);
+        }
+        if self.functions.iter().any(|function| function.from_stage && function.name == name.text) {
+            return fail(name.span, format!("there is a function `{}`{SHARED_BY_STAGE}", name.text));
         }
         if self.declared.contains(name.text.as_str()) {
             let message =
@@ -841,9 +886,11 @@ impl Checker<'_> {
         let id = FunctionId(self.functions.len());
         let types: Vec<Ty> = params.iter().map(|param| param.ty).collect();
         let signature = self.signature(&name.text, &types);
-        // A script can hide functions of the library, so that it keeps working when the library gets new ones.
-        let other = self.find_function(&name.text, &types);
-        if other.is_some_and(|other| self.functions[other.0].in_library == self.in_library) {
+        // A script can hide functions of the library, so that it keeps working when the library gets new ones. That of a
+        // sprite can also hide the ones of the stage.
+        let other = self.find_function(&name.text, &types).map(|other| &self.functions[other.0]);
+        let origin = (self.in_library, self.from_stage);
+        if other.is_some_and(|other| (other.in_library, other.from_stage) == origin) {
             return fail(name.span, format!("function `{signature}` already exists"));
         }
 
@@ -861,6 +908,7 @@ impl Checker<'_> {
         self.calls.clear();
         self.pauses = false;
         self.needs_refresh = None;
+        let names = self.names.len();
         let mut registered = Function {
             name: name.text.clone(),
             signature,
@@ -870,6 +918,8 @@ impl Checker<'_> {
             results: returns.map_or(0, |ty| self.parts("", ty).len()),
             body: FunctionBody::Block { statements: Vec::new(), calls_itself: false },
             in_library: self.in_library,
+            from_stage: self.from_stage,
+            first_call: None,
             used: false,
             span: name.span,
             sprite_only: false,
@@ -910,6 +960,9 @@ impl Checker<'_> {
             }
             FunctionBody::Block { statements, calls_itself }
         };
+        for name in &mut self.names[names..] {
+            (name.function, name.from_stage) = (Some(function.name.span), self.from_stage);
+        }
         let sprite_only = self.current.take().is_some_and(|current| current.sprite_only);
         let calls = std::mem::take(&mut self.calls);
         let needs_refresh = self.needs_refresh.take();
@@ -1024,7 +1077,13 @@ impl Checker<'_> {
             }
             _ => {
                 let kind = NameKind::BackdropEvent;
-                self.names.push(NameUse { kind, name: text.clone(), span: arg.span });
+                self.names.push(NameUse {
+                    kind,
+                    name: text.clone(),
+                    span: arg.span,
+                    function: None,
+                    from_stage: false,
+                });
                 Event::Backdrop(text.clone())
             }
         })
@@ -1977,6 +2036,9 @@ impl Checker<'_> {
             return Ok((Callee::Hook(hook), Vec::new()));
         }
         self.calls.insert(id.0);
+        if self.functions[id.0].from_stage && !self.from_stage {
+            self.functions[id.0].first_call.get_or_insert(name.span);
+        }
         self.pauses |= self.functions[id.0].pauses;
         if self.functions[id.0].sprite_only {
             self.need_sprite(&name.text, name.span)?;
@@ -2287,7 +2349,7 @@ fn note_name(
             if let Some((kind, others)) = NameKind::of_menu(menu)
                 && !others.contains(&name.as_str())
             {
-                names.push(NameUse { kind, name: name.clone(), span });
+                names.push(NameUse { kind, name: name.clone(), span, function: None, from_stage: false });
             }
         }
         _ => {}

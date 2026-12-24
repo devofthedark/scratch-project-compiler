@@ -24,8 +24,8 @@ use crate::letters::{self, is_caseless};
 use crate::lost::{self, LostChange};
 use crate::optimize;
 use crate::sema::{
-    self, Case, Event, Expr, FunctionBody, FunctionId, Hook, Initial, NameUse, Operand, Piece, Scope, Script,
-    Search, Shared, SlotKind, Stmt, StructValue, Type, VarId,
+    self, Case, Event, Expr, FunctionBody, FunctionId, Hook, Initial, NameKind, NameUse, Operand, Piece,
+    Scope, Script, Search, Shared, SlotKind, Stmt, StructValue, Type, VarId,
 };
 use crate::syntax::ast::{BinaryOp, number_text};
 use crate::syntax::parser::MAX_EXPR_DEPTH;
@@ -69,6 +69,8 @@ pub struct Program {
     pub received: Vec<(String, Span)>,
     /// The written-out names of other things in the project.
     pub names: Vec<NameUse>,
+    /// The functions of the stage that this sprite uses, by where their name is in the stage's script.
+    pub from_stage: Vec<Span>,
     /// The functions of the script that are left out because nothing needs them, and where they are.
     pub unused: Vec<(String, Span)>,
     /// The calls that only work out a struct that nothing uses, by function, and where they are.
@@ -321,8 +323,23 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
         }
         scripts.push(EventScript { event: event.event.clone(), body: keep_going_after_caps(body) });
     }
-    if let Some(error) = lowerer.too_large {
-        return Err(error);
+    if let Some((error, function)) = lowerer.too_large {
+        // A function of the stage is in another file, so the error has to be at a call in this one.
+        let reaches = |start: usize, end: usize| {
+            let mut waiting = vec![start];
+            let mut seen = BTreeSet::new();
+            while let Some(index) = waiting.pop() {
+                if seen.insert(index) {
+                    waiting.extend(&script.functions[index].calls);
+                }
+            }
+            seen.contains(&end)
+        };
+        let first_call = function.filter(|id| script.functions[id.0].from_stage).and_then(|id| {
+            let functions = script.functions.iter().enumerate();
+            functions.filter(|(index, _)| reaches(*index, id.0)).find_map(|(_, function)| function.first_call)
+        });
+        return Err(Diagnostic { span: first_call.unwrap_or(error.span), ..error });
     }
     procedures.extend(std::mem::take(&mut lowerer.searches).into_values());
     procedures.extend(std::mem::take(&mut lowerer.comparisons).into_values());
@@ -359,8 +376,16 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
     let (lists, variables) = created.into_iter().partition(|variable| variable.is_list);
     // The library is meant to have more than a script needs, and `[stdcall]` functions are never blocks of their own.
     let unused = script.functions.iter().filter(|function| {
-        !function.used && !function.in_library && matches!(function.body, FunctionBody::Block { .. })
+        !function.used && function.is_own() && matches!(function.body, FunctionBody::Block { .. })
     });
+    let from_stage = script.functions.iter().filter(|function| function.used && function.from_stage);
+    let from_stage: Vec<Span> = from_stage.map(|function| function.span).collect();
+    // The other names in a function of the stage mean the same everywhere.
+    let depends_on_target = |name: &NameUse| {
+        matches!(name.kind, NameKind::Costume | NameKind::Sound)
+            && name.function.is_some_and(|function| from_stage.contains(&function))
+    };
+    let names = script.names.iter().filter(|name| !name.from_stage || depends_on_target(name));
     Ok(Program {
         is_stage: target == ".",
         unused: unused.map(|function| (function.name.clone(), function.span)).collect(),
@@ -381,7 +406,8 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
         reset,
         sent: script.sent.clone(),
         received: script.received.clone(),
-        names: script.names.clone(),
+        names: names.cloned().collect(),
+        from_stage,
     })
 }
 
@@ -494,9 +520,9 @@ fn create_variables(script: &Script, copies: &Copies, names: &mut Names) -> BTre
         }
         for event in &copies.events[index] {
             let owner = format!("{}{}", function.name, copies.suffix(index, *event));
-            // The script did not choose the names in the library, so it should not lose them either.
+            // The script did not choose the names in the library or the stage, so it should not lose them either.
             let qualified = format!("{owner}.{}", variable.name);
-            let name = if function.in_library { &qualified } else { &variable.name };
+            let name = if function.is_own() { &variable.name } else { &qualified };
             let reference = names.create(name, &owner, variable.ty, variable.is_list);
             created.insert((id, *event), reference);
         }
@@ -584,10 +610,11 @@ fn proccodes(script: &Script, copies: &Copies) -> BTreeMap<(usize, usize), Strin
         }
         for event in &copies.events[index] {
             let rest = format!("{}{}", copies.suffix(index, *event), " %s".repeat(function.params.len()));
-            let mut proccode = format!("{}{rest}", function.name);
-            if taken.contains(&proccode) {
-                proccode = format!("{}{rest}", function.signature);
-            }
+            // The library, the stage and the script can each have one with this signature.
+            let numbered = (2..).map(|number| format!("{} {number}", function.signature));
+            let names = [function.name.clone(), function.signature.clone()].into_iter().chain(numbered);
+            let mut proccodes = names.map(|name| format!("{name}{rest}"));
+            let proccode = proccodes.find(|proccode| !taken.contains(proccode)).expect("the numbers go on");
             taken.insert(proccode.clone());
             result.insert((index, *event), proccode);
         }
@@ -652,8 +679,8 @@ struct Lowerer<'a> {
     sizes: Vec<Option<(usize, usize)>>,
     /// Whether the calls in the values of the current statement are replaced by what the functions return.
     inlines: bool,
-    /// Set when bindings expand to too many blocks. The result is then thrown away.
-    too_large: Option<Diagnostic>,
+    /// Set when bindings expand to too many blocks, with the function that does it. The result is then thrown away.
+    too_large: Option<(Diagnostic, Option<FunctionId>)>,
 }
 
 impl Lowerer<'_> {
@@ -1526,7 +1553,7 @@ impl Lowerer<'_> {
         }
         // Each enclosing binding replaces this, which leaves the call that is not inside a binding.
         let message = "the [stdcall] functions used here expand to too many blocks".into();
-        self.too_large = Some(Diagnostic { span: call, message });
+        self.too_large = Some((Diagnostic { span: call, message }, self.function));
         nothing
     }
 
@@ -1713,7 +1740,7 @@ impl Lowerer<'_> {
         let function = &self.script.functions[id.0];
         let overloaded = self.script.functions[..id.0].iter().any(|other| {
             let is_block = matches!(other.body, FunctionBody::Block { .. });
-            other.name == function.name && (!other.in_library || other.used && is_block)
+            other.name == function.name && (other.is_own() || other.used && is_block)
         });
         let name = if overloaded { function.signature.clone() } else { function.name.clone() };
         name + &self.copies.suffix(id.0, self.copies.copy(id.0, self.event))

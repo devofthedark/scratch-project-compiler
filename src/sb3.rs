@@ -104,7 +104,7 @@ pub fn build(dir: &Path) -> Result<(), String> {
     suggest_no_refresh(&scripts);
     for (index, script) in scripts.iter().enumerate() {
         // Without the sprite for comparing letters.
-        warn_about_names(script, &targets[..scripts.len()], index);
+        warn_about_names(&scripts, script, &targets[..scripts.len()], index);
     }
     Ok(())
 }
@@ -129,10 +129,18 @@ fn messages(programs: &[&Program]) -> BTreeMap<String, String> {
 fn warn_about_functions(scripts: &[Compiled]) {
     for Compiled { program, shown_path, source } in scripts {
         for (name, span) in &program.unused {
+            if program.is_stage && is_used_by_sprite(scripts, *span) {
+                continue;
+            }
             let message = format!("no `on` block uses `{name}`, so it is left out of the project");
             eprintln!("warning: {}", Diagnostic { span: *span, message }.render(shown_path, source));
         }
     }
+}
+
+/// Whether a sprite uses the function of the stage whose name is here.
+fn is_used_by_sprite(scripts: &[Compiled], function: Span) -> bool {
+    scripts.iter().any(|script| script.program.from_stage.contains(&function))
 }
 
 /// Changing a struct in a function only changes the copy that it returns.
@@ -167,7 +175,8 @@ fn warn_about_lost_changes(scripts: &[Compiled]) {
 /// Calculations wait for the screen, but only while another script moves something.
 fn suggest_no_refresh(scripts: &[Compiled]) {
     let timings = || scripts.iter().map(|script| &script.program.timing).enumerate();
-    for (own, Compiled { program, shown_path, source }) in scripts.iter().enumerate() {
+    let mut suggested = BTreeSet::new();
+    for (own, Compiled { program, .. }) in scripts.iter().enumerate() {
         for calculation in &program.timing.calculations {
             let is_slowed = |event: &usize| {
                 timings().any(|(target, timing)| {
@@ -178,6 +187,12 @@ fn suggest_no_refresh(scripts: &[Compiled]) {
             if !calculation.events.iter().any(is_slowed) {
                 continue;
             }
+            // Several sprites can use the same function of the stage, which comes first here.
+            let file = if calculation.from_stage { 0 } else { own };
+            if !suggested.insert((file, calculation.span.start)) {
+                continue;
+            }
+            let Compiled { shown_path, source, .. } = &scripts[file];
             let message = format!(
                 "`{}` only calculates, but waits for the screen in every round while something moves; write \
                  `[no_refresh]` before its `{{` to make it faster",
@@ -216,14 +231,22 @@ fn warn_about_messages(scripts: &[Compiled]) {
 
 /// Scratch does nothing if a sprite, costume, backdrop or sound does not exist. `own` is the position of the script's
 /// target.
-fn warn_about_names(script: &Compiled, targets: &[Json], own: usize) {
+fn warn_about_names(scripts: &[Compiled], script: &Compiled, targets: &[Json], own: usize) {
     let names = |list: &[Json]| -> Vec<String> {
         list.iter().filter_map(|entry| entry["name"].as_str()).map(str::to_owned).collect()
     };
     let assets =
         |target: usize, kind: &str| names(targets[target][kind].as_array().map_or(&[], Vec::as_slice));
     let folder = |name: &str| Path::new(&script.shown_path).with_file_name(name).display().to_string();
-    for NameUse { kind, name, span } in &script.program.names {
+    for NameUse { kind, name, span, function, from_stage } in &script.program.names {
+        let is_left_out = |span: &Span| script.program.unused.iter().any(|(_, other)| other == span);
+        // Only the sprites that use this function need the sound.
+        if own == 0
+            && *kind == NameKind::Sound
+            && function.is_some_and(|span| is_left_out(&span) && is_used_by_sprite(scripts, span))
+        {
+            continue;
+        }
         let (what, place, known) = match kind {
             NameKind::Sprite => ("sprite", "the project".into(), names(&targets[1..])),
             NameKind::Costume => ("costume", folder(COSTUMES_DIR), assets(own, "costumes")),
@@ -250,7 +273,8 @@ fn warn_about_names(script: &Compiled, targets: &[Json], own: usize) {
         };
         let message = format!("there is no {what} \"{name}\"; {place} has {known}");
         let warning = Diagnostic { span: *span, message };
-        eprintln!("warning: {}", warning.render(&script.shown_path, &script.source));
+        let file = if *from_stage { &scripts[0] } else { script };
+        eprintln!("warning: {}", warning.render(&file.shown_path, &file.source));
     }
 }
 
