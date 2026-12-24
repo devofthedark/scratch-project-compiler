@@ -1041,15 +1041,55 @@ impl Lowerer<'_> {
 
     /// Like `expr`, for the last value a statement needs before its own block.
     fn last_expr(&mut self, expr: &Expr, params: &Params, out: &mut Vec<Block>) -> Value {
-        let value = self.expr(expr, params, out);
+        let value = self.expr_before_block(expr, params, out);
         self.release_all(out);
         value
+    }
+
+    /// Like `expr`, if no call can run between this and the block that reads the value.
+    fn expr_before_block(&mut self, expr: &Expr, params: &Params, out: &mut Vec<Block>) -> Value {
+        match expr {
+            Expr::SameStruct(left, right, types) => self.same_struct(left, right, types, true, params, out),
+            Expr::Not(operand) => not(self.expr_before_block(operand, params, out)),
+            _ => self.expr(expr, params, out),
+        }
+    }
+
+    /// Whether two structs have the same values. `is_last` is as in `struct_values`.
+    fn same_struct(
+        &mut self,
+        left: &StructValue,
+        right: &StructValue,
+        types: &[Type],
+        is_last: bool,
+        params: &Params,
+        out: &mut Vec<Block>,
+    ) -> Value {
+        // Each side is only worked out once, and gives a value for each part.
+        let left = self.struct_values(left, false, params, out);
+        let right = self.struct_values(right, false, params, out);
+        let before = out.len();
+        let parts = left.into_iter().zip(right).zip(types);
+        let parts = parts.map(|((left, right), ty)| match ty {
+            Type::Str => self.same_text(left, right, out),
+            _ => same_value(left, right, *ty),
+        });
+        let same = all(parts.collect());
+        if is_last || out.len() == before {
+            return same;
+        }
+        // The texts are compared by now. A later call could change the other parts before they are, and the result would
+        // be about a struct that never existed.
+        self.release_for(std::slice::from_ref(&same), out);
+        let temporary = self.temporary();
+        out.push(Block::Set(temporary.clone(), same));
+        Value::Variable(temporary)
     }
 
     /// The same for something that can be a struct. Returns its single values.
     fn last_operand(&mut self, operand: &Operand, params: &Params, out: &mut Vec<Block>) -> Vec<Value> {
         let values = match operand {
-            Operand::One(_) => self.operand(operand, params, out),
+            Operand::One(expr) => vec![self.expr_before_block(expr, params, out)],
             Operand::Struct(value) => self.struct_values(value, true, params, out),
         };
         self.release_all(out);
@@ -1258,17 +1298,7 @@ impl Lowerer<'_> {
                 let right = self.expr(right, params, out);
                 self.same_text(left, right, out)
             }
-            Expr::SameStruct(left, right, types) => {
-                // Each side is only worked out once, and gives a value for each part.
-                let left = self.struct_values(left, false, params, out);
-                let right = self.struct_values(right, false, params, out);
-                let parts = left.into_iter().zip(right).zip(types);
-                let parts = parts.map(|((left, right), ty)| match ty {
-                    Type::Str => self.same_text(left, right, out),
-                    _ => same_value(left, right, *ty),
-                });
-                all(parts.collect())
-            }
+            Expr::SameStruct(left, right, types) => self.same_struct(left, right, types, false, params, out),
             Expr::PlaceInAlphabet(letter) => {
                 let letter = self.expr(letter, params, out);
                 Value::Position(letters::lists().letters, Box::new(letter))
@@ -1342,7 +1372,7 @@ impl Lowerer<'_> {
         params: &Params,
         out: &mut Vec<Block>,
     ) -> Value {
-        let left = self.expr(left, params, out);
+        let left = self.expr_before_block(left, params, out);
         self.release_for(std::slice::from_ref(&left), out);
         let result = self.temporary();
         out.push(Block::Set(result.clone(), left));
