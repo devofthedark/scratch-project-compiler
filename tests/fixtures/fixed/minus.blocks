@@ -1,7 +1,7 @@
 event_whenflagclicked
   data_setvariableto VALUE=-1 VARIABLE=a
   data_setvariableto VALUE=(operator_subtract NUM1=$a NUM2=3) VARIABLE=b
-  data_setvariableto VALUE=(operator_multiply NUM1=2 NUM2=-1) VARIABLE=c
+  data_setvariableto VALUE=(operator_multiply NUM1=$a NUM2=-1) VARIABLE=c
   data_setvariableto VALUE=(operator_subtract NUM1=0 NUM2=$a) VARIABLE=d
   data_setvariableto VALUE=(operator_subtract NUM1=$a NUM2=1) VARIABLE=e
   data_setvariableto VALUE=(operator_multiply NUM1=(operator_subtract NUM1=0 NUM2=(operator_add NUM1=$a NUM2=$b)) NUM2=2) VARIABLE=f

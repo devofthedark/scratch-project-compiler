@@ -1,2 +1,2 @@
 event_whenflagclicked
-  data_setvariableto VALUE=(operator_add NUM1=100 NUM2=(operator_add NUM1=10 NUM2=7)) VARIABLE=c
+  data_setvariableto VALUE=#117 VARIABLE=c

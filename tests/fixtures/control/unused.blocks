@@ -7,7 +7,7 @@ define "middle" ()
       procedures_call "deepest"
 event_whenflagclicked
   data_deletealloflist LIST=words
-  data_setvariableto VALUE=(operator_add NUM1=2 NUM2=1) VARIABLE=i
+  data_setvariableto VALUE=#3 VARIABLE=i
   control_repeat_until CONDITION=(operator_not OPERAND=(operator_gt OPERAND1=$i OPERAND2=0))
     data_changevariableby VALUE=-1 VARIABLE=i
     procedures_call "middle"

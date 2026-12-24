@@ -178,6 +178,8 @@ impl<'a> Graph<'a> {
             10 => value[1].to_string(),
             9 => format!("color {}", text(&value[1])),
             11 => format!("message {}", value[1]),
+            // Scratch keeps numbers and texts apart, and only the compiler's own results are numbers.
+            _ if value[1].is_number() => format!("#{}", value[1]),
             _ => text(&value[1]),
         }
     }

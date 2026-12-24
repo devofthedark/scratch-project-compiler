@@ -2,5 +2,5 @@
 fn abs(num n) -> num { return n; }
 on started {
     let result = pow(2, 3);
-    let a = abs(result) + floor(1.5);
+    let a = abs(result) + floor(result);
 }

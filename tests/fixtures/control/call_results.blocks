@@ -8,7 +8,7 @@ define "same %s" (n)
   procedures_call "next %s" arg_0=@n
 define "sign %s" (n)
   control_if_else CONDITION=(operator_lt OPERAND1=@n OPERAND2=0)
-    data_setvariableto VALUE=(operator_subtract NUM1=0 NUM2=1) VARIABLE=below
+    data_setvariableto VALUE=#-1 VARIABLE=below
     data_setvariableto VALUE=$below VARIABLE=__scratch_compiler_function_return_value_.
   else
     data_setvariableto VALUE=1 VARIABLE=__scratch_compiler_function_return_value_.

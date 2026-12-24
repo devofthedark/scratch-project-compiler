@@ -44,5 +44,5 @@ event_whenflagclicked
   data_setvariableto VALUE=(sensing_dayssince2000) VARIABLE=r42
   data_setvariableto VALUE=(sensing_username) VARIABLE=r43
   data_setvariableto VALUE=(operator_random FROM=46 TO=47) VARIABLE=r44
-  data_setvariableto VALUE=(operator_round NUM=47) VARIABLE=r45
-  data_setvariableto VALUE=(operator_mathop NUM=49 OPERATOR="abs") VARIABLE=r46
+  data_setvariableto VALUE=(operator_round NUM=$r44) VARIABLE=r45
+  data_setvariableto VALUE=(operator_mathop NUM=$r45 OPERATOR="abs") VARIABLE=r46

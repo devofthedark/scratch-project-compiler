@@ -13,17 +13,17 @@ event_whenflagclicked
   data_addtolist ITEM=1 LIST=items
   data_addtolist ITEM=2 LIST=items
   data_addtolist ITEM=3 LIST=items
-  data_setvariableto VALUE=(operator_add NUM1=(operator_divide NUM1=3 NUM2=2) NUM2=(operator_divide NUM1=4 NUM2=2)) VARIABLE=a
+  data_setvariableto VALUE=#3.5 VARIABLE=a
   data_setvariableto VALUE=(operator_multiply NUM1=$a NUM2=$a) VARIABLE=a
   data_setvariableto VALUE=(operator_random FROM=1 TO=6) VARIABLE=__scratch_compiler_tmp_var_0_.
   data_setvariableto VALUE=(operator_multiply NUM1=$__scratch_compiler_tmp_var_0_. NUM2=$__scratch_compiler_tmp_var_0_.) VARIABLE=__scratch_compiler_tmp_var_1_.
   data_setvariableto VALUE=(operator_multiply NUM1=$__scratch_compiler_tmp_var_1_. NUM2=$__scratch_compiler_tmp_var_1_.) VARIABLE=a
   data_setvariableto VALUE=(operator_add NUM1=$speed NUM2=1) VARIABLE=a
-  data_changevariableby VALUE=(data_itemoflist INDEX=(operator_divide NUM1=4 NUM2=2) LIST=items) VARIABLE=a
-  data_replaceitemoflist INDEX=(operator_add NUM1=(operator_divide NUM1=2 NUM2=2) NUM2=1) ITEM=(data_itemoflist INDEX=1 LIST=items) LIST=items
+  data_changevariableby VALUE=(data_itemoflist INDEX=#2 LIST=items) VARIABLE=a
+  data_replaceitemoflist INDEX=#2 ITEM=(data_itemoflist INDEX=1 LIST=items) LIST=items
   data_setvariableto VALUE=(operator_and OPERAND1=(operator_gt OPERAND1=$a OPERAND2=9) OPERAND2=(operator_not OPERAND=(operator_equals OPERAND1=$a OPERAND2=3))) VARIABLE=b
   control_if CONDITION=(operator_and OPERAND1=(operator_gt OPERAND1=$a OPERAND2=0) OPERAND2=(operator_gt OPERAND1=(operator_multiply NUM1=$a NUM2=$a) OPERAND2=9))
-    data_setvariableto VALUE=(operator_and OPERAND1=(operator_equals OPERAND1=$b OPERAND2="true") OPERAND2=(operator_not OPERAND=(operator_equals OPERAND1=1 OPERAND2=1))) VARIABLE=b
+    data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=b
   control_repeat_until CONDITION=(operator_not OPERAND=(operator_gt OPERAND1=(operator_divide NUM1=$a NUM2=2) OPERAND2=1))
     data_changevariableby VALUE=-1 VARIABLE=a
   data_setvariableto VALUE=(operator_add NUM1=$a NUM2=1) VARIABLE=__scratch_compiler_tmp_var_0_.

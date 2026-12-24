@@ -1,5 +1,5 @@
 event_whenflagclicked
   data_setvariableto VALUE=1 VARIABLE=a
-  data_setvariableto VALUE=(operator_subtract NUM1=(operator_add NUM1=$a NUM2=(operator_multiply NUM1=2 NUM2=3)) NUM2=(operator_mod NUM1=(operator_divide NUM1=8 NUM2=4) NUM2=3)) VARIABLE=b
+  data_setvariableto VALUE=(operator_subtract NUM1=(operator_add NUM1=$a NUM2=(operator_multiply NUM1=2 NUM2=$a)) NUM2=(operator_mod NUM1=(operator_divide NUM1=8 NUM2=$a) NUM2=3)) VARIABLE=b
   control_if CONDITION=(operator_or OPERAND1=(operator_and OPERAND1=(operator_lt OPERAND1=(operator_add NUM1=$a NUM2=1) OPERAND2=(operator_multiply NUM1=$b NUM2=2)) OPERAND2=(operator_gt OPERAND1=$b OPERAND2=1)) OPERAND2=(operator_equals OPERAND1=$a OPERAND2=(operator_subtract NUM1=$b NUM2=1)))
     data_setvariableto VALUE=(operator_multiply NUM1=(operator_add NUM1=$a NUM2=$b) NUM2=(operator_subtract NUM1=$a NUM2=1)) VARIABLE=b

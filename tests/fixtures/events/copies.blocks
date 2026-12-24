@@ -20,7 +20,7 @@ define "double %s" (n)
   data_setvariableto VALUE=(operator_multiply NUM1=@n NUM2=2) VARIABLE=t
   data_setvariableto VALUE=$t VARIABLE=__scratch_compiler_function_return_value_.
 define "once" ()
-  control_repeat_until CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=1 OPERAND2=0))
+  control_repeat_until CONDITION=(operator_not OPERAND=(sensing_mousedown))
 event_whenbroadcastreceived BROADCAST_OPTION="50 done"
   procedures_call "count (50 done 2) %s" arg_0=5
 event_whenbroadcastreceived BROADCAST_OPTION="50% done!"

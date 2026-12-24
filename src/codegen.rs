@@ -329,8 +329,12 @@ impl Generator<'_> {
                 }
                 HookInput::Menu(opcode, shown, value) => {
                     let menu = self.ids.next();
-                    let is_literal = matches!(value, Value::Text(_) | Value::Number(_));
-                    let choice = if is_literal { literal_text(value) } else { shown.clone() };
+                    let is_literal = matches!(value, Value::Text(_) | Value::Number(_) | Value::Computed(_));
+                    let choice = match value {
+                        Value::Computed(number) => json_number(*number),
+                        _ if is_literal => literal_text(value).into(),
+                        _ => shown.clone().into(),
+                    };
                     // In extensions, the menu has a name of its own, as in `pen_menu_colorParam`.
                     let name = opcode.split_once("_menu_").map_or(key.as_str(), |(_, name)| name);
                     let field = Contents::new(opcode).field(name, json!([choice, null]));
@@ -359,6 +363,7 @@ impl Generator<'_> {
         }
         let reporter = match value {
             Value::Number(number) => return json!([1, [NUMBER, number_text(*number)]]),
+            Value::Computed(number) => return json!([1, [NUMBER, json_number(*number)]]),
             Value::Text(text) => return json!([1, [TEXT, text]]),
             Value::Variable(variable) => json!([VARIABLE, variable.name, variable.id]),
             Value::Param(name) => self.reporter(parent, |_, _| param_reporter(name)),
@@ -401,7 +406,7 @@ impl Generator<'_> {
     fn position(&mut self, value: &Value, parent: &str) -> Json {
         let mut input = self.input(value, parent, Type::Num);
         match value {
-            Value::Number(_) => input[1][0] = json!(INTEGER),
+            Value::Number(_) | Value::Computed(_) => input[1][0] = json!(INTEGER),
             _ => input[2] = json!([INTEGER, "1"]),
         }
         input
@@ -485,9 +490,15 @@ fn param_reporter(name: &str) -> Contents {
 fn literal_text(value: &Value) -> String {
     match value {
         Value::Text(text) => text.clone(),
-        Value::Number(number) => number_text(*number),
+        Value::Number(number) | Value::Computed(number) => number_text(*number),
         other => unreachable!("menu option is not a literal: {other:?}"),
     }
+}
+
+/// A number instead of a text. Scratch treats the two differently in some blocks.
+fn json_number(number: f64) -> Json {
+    const LARGEST: f64 = 9_007_199_254_740_991.0;
+    if number.fract() == 0.0 && number.abs() <= LARGEST { json!(number as i64) } else { json!(number) }
 }
 
 /// The opcode, the prefix of its two inputs, and what they hold.

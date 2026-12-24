@@ -1,3 +1,4 @@
 on started {
-    num a = 2*(3+4);
+    num n = 3;
+    num a = 2*(n+4);
 }

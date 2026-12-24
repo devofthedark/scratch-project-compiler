@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::blocks;
 use crate::diagnostics::{Diagnostic, Result, Span};
+use crate::fold::{self, literal_bool, not, operator};
 use crate::hints::{self, Timing};
 use crate::optimize;
 use crate::sema::{
@@ -142,7 +143,10 @@ pub enum Jump {
 
 #[derive(Debug, Clone)]
 pub enum Value {
+    /// A number that is written out in the script. Scratch keeps those as text.
     Number(f64),
+    /// The result of a calculation. Unlike text, `say` rounds it, and it is never the name of a costume.
+    Computed(f64),
     Text(String),
     Variable(VarRef),
     Param(String),
@@ -692,9 +696,19 @@ impl Lowerer<'_> {
             }
             Stmt::If(condition, body, otherwise) => {
                 let condition = self.last_expr(condition, params, out);
-                let body = self.statements(body, params);
-                let otherwise = self.statements(otherwise, params);
-                out.push(Block::If(condition, body, otherwise));
+                let known = fold::known_bool(&condition);
+                let mut lower = |branch, runs: bool| match runs {
+                    true => self.statements(branch, params),
+                    false => Vec::new(),
+                };
+                let mut body = lower(body, known != Some(false));
+                let mut otherwise = lower(otherwise, known != Some(true));
+                match known {
+                    // Nothing fits below a block that ends the script, so that one stays in its `if`.
+                    Some(true) if !never_finishes(&body) => out.append(&mut body),
+                    Some(false) if !never_finishes(&otherwise) => out.append(&mut otherwise),
+                    _ => out.push(Block::If(condition, body, otherwise)),
+                }
             }
             Stmt::While(condition, body) => self.repeat(condition, body, None, None, params, out),
             Stmt::WaitUntil(condition) => {
@@ -758,6 +772,11 @@ impl Lowerer<'_> {
         self.inlines = false;
         self.inlines = self.can_inline_all(&[condition]);
         let mut until = not(self.last_expr(condition, params, &mut calls));
+        if fold::known_bool(&until) == Some(true) {
+            // There is no first round.
+            out.append(&mut calls);
+            return;
+        }
         self.loops += 1;
         let mut body = self.statements(body, params);
         self.loops -= 1;
@@ -917,7 +936,7 @@ impl Lowerer<'_> {
             Expr::Call(call) => {
                 let args = self.exprs(&call.args, params, out);
                 match &self.script.functions[call.function.0].body {
-                    FunctionBody::Binding(hook) => Value::Hook(self.binding(hook, args, call.span, out)),
+                    FunctionBody::Binding(hook) => fold::hook(self.binding(hook, args, call.span, out)),
                     FunctionBody::Block { statements, .. } if self.inlines => {
                         let [Stmt::Return(Some(value))] = &statements[..] else {
                             unreachable!("only functions like this have a size")
@@ -940,7 +959,7 @@ impl Lowerer<'_> {
                     }
                 }
             }
-            Expr::Hook(hook) => Value::Hook(self.hook(hook, params, out)),
+            Expr::Hook(hook) => fold::hook(self.hook(hook, params, out)),
             Expr::Negate(operand) => {
                 let operand = self.expr(operand, params, out);
                 operator(Operator::Subtract, Value::Number(0.0), operand)
@@ -1277,6 +1296,17 @@ fn written_number(expr: &Expr) -> Option<f64> {
     match expr {
         Expr::Number(number) => Some(*number),
         Expr::Negate(operand) => written_number(operand).map(|number| -number),
+        Expr::Binary(op, left, right) => {
+            let op = match op {
+                BinaryOp::Add => Operator::Add,
+                BinaryOp::Subtract => Operator::Subtract,
+                BinaryOp::Multiply => Operator::Multiply,
+                BinaryOp::Divide => Operator::Divide,
+                BinaryOp::Modulo => Operator::Modulo,
+                _ => return None,
+            };
+            fold::arithmetic(op, written_number(left)?, written_number(right)?)
+        }
         _ => None,
     }
 }
@@ -1322,7 +1352,10 @@ fn changes(blocks: &[Block], variable: &VarRef) -> bool {
 
 /// Whether a value takes no blocks to work out.
 fn is_simple(value: &Value) -> bool {
-    matches!(value, Value::Number(_) | Value::Text(_) | Value::Variable(_) | Value::Param(_))
+    matches!(
+        value,
+        Value::Number(_) | Value::Computed(_) | Value::Text(_) | Value::Variable(_) | Value::Param(_)
+    )
 }
 
 fn slot_values(hook: &Hook) -> impl Iterator<Item = &Expr> {
@@ -1336,7 +1369,7 @@ fn checks_again(hook: &Hook) -> bool {
 
 /// Where Scratch finds the item with this index. Its lists start at 1.
 fn position(index: Value) -> Value {
-    let is_one = |value: &Value| matches!(value, Value::Number(number) if *number == 1.0);
+    let is_one = |value: &Value| fold::number(value) == Some(1.0);
     match index {
         Value::Number(number) => Value::Number(number + 1.0),
         // The value before it is a number already, unless a raw block says otherwise.
@@ -1346,22 +1379,6 @@ fn position(index: Value) -> Value {
             *left
         }
         other => operator(Operator::Add, other, Value::Number(1.0)),
-    }
-}
-
-fn operator(op: Operator, left: Value, right: Value) -> Value {
-    Value::Operator(op, Box::new(left), Box::new(right))
-}
-
-/// Scratch has no block for `true` or `false`, and a variable set to the word would hold text instead.
-fn literal_bool(value: bool) -> Value {
-    operator(Operator::Equal, Value::Number(1.0), Value::Number(if value { 1.0 } else { 0.0 }))
-}
-
-fn not(value: Value) -> Value {
-    match value {
-        Value::Not(inner) => *inner,
-        other => Value::Not(Box::new(other)),
     }
 }
 
@@ -1408,7 +1425,12 @@ fn uses(expr: &Expr, param: usize) -> usize {
 /// The height of the tree of blocks, and how many there are.
 pub fn size(value: &Value) -> (usize, usize) {
     let (depth, blocks) = match value {
-        Value::Number(_) | Value::Text(_) | Value::Variable(_) | Value::Param(_) | Value::Length(_) => (0, 0),
+        Value::Number(_)
+        | Value::Computed(_)
+        | Value::Text(_)
+        | Value::Variable(_)
+        | Value::Param(_)
+        | Value::Length(_) => (0, 0),
         Value::Not(value) | Value::Item(_, value) | Value::Contains(_, value) | Value::Position(_, value) => {
             size(value)
         }
@@ -1434,7 +1456,12 @@ pub fn hook_size(hook: &HookBlock) -> (usize, usize) {
 fn contains_hook(value: &Value) -> bool {
     match value {
         Value::Hook(_) => true,
-        Value::Number(_) | Value::Text(_) | Value::Variable(_) | Value::Param(_) | Value::Length(_) => false,
+        Value::Number(_)
+        | Value::Computed(_)
+        | Value::Text(_)
+        | Value::Variable(_)
+        | Value::Param(_)
+        | Value::Length(_) => false,
         Value::Not(value) | Value::Item(_, value) | Value::Contains(_, value) | Value::Position(_, value) => {
             contains_hook(value)
         }
@@ -1445,7 +1472,7 @@ fn contains_hook(value: &Value) -> bool {
 /// Adds every variable a value reads to `reads`.
 pub fn collect_reads(value: &Value, reads: &mut BTreeSet<VarRef>) {
     match value {
-        Value::Number(_) | Value::Text(_) | Value::Param(_) => {}
+        Value::Number(_) | Value::Computed(_) | Value::Text(_) | Value::Param(_) => {}
         Value::Variable(variable) | Value::Length(variable) => {
             reads.insert(variable.clone());
         }

@@ -4,6 +4,7 @@ pub mod blocks;
 pub mod cli;
 pub mod codegen;
 pub mod diagnostics;
+mod fold;
 pub mod hints;
 pub mod lower;
 mod optimize;

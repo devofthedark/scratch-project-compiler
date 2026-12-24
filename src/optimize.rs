@@ -144,7 +144,12 @@ fn each_input(hook: &mut HookBlock, visit: &mut impl FnMut(&mut Value)) {
 fn each_part(value: &mut Value, visit: &mut impl FnMut(&mut Value)) {
     visit(value);
     match value {
-        Value::Number(_) | Value::Text(_) | Value::Variable(_) | Value::Param(_) | Value::Length(_) => {}
+        Value::Number(_)
+        | Value::Computed(_)
+        | Value::Text(_)
+        | Value::Variable(_)
+        | Value::Param(_)
+        | Value::Length(_) => {}
         Value::Not(value) | Value::Item(_, value) | Value::Contains(_, value) | Value::Position(_, value) => {
             each_part(value, visit);
         }

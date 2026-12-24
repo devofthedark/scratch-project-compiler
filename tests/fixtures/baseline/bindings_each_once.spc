@@ -186,6 +186,6 @@ on started {
     num r42 = time();
     num r43 = get_username();
     num r44 = random(46, 47);
-    num r45 = round(47);
-    num r46 = apply_mathop("abs", 49);
+    num r45 = round(r44);
+    num r46 = apply_mathop("abs", r45);
 }

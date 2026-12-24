@@ -15,4 +15,4 @@
 - `errors/`: programs that must be rejected. Each `.error` file holds `line:column: message`.
 
 A `.blocks` file is the project's block graph written as text, so block IDs do not matter but connections do.
-`$name` is a variable or list, `@name` is a function argument, and brackets are nested reporter blocks.
+`#5` is a number that the compiler worked out, `$name` is a variable or list, `@name` is a function argument, and brackets are nested reporter blocks.
