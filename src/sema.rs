@@ -334,11 +334,10 @@ impl<'a> Piece<'a> {
                 Expr::Negate(value)
                 | Expr::Not(value)
                 | Expr::Item(_, value)
-                | Expr::Contains(_, value, _)
-                | Expr::IndexOf(_, value, _)
                 | Expr::IsNum(value)
                 | Expr::PlaceInAlphabet(value)
                 | Expr::Letter(_, value) => vec![Piece::One(value)],
+                Expr::Contains(_, value, _) | Expr::IndexOf(_, value, _) => vec![Piece::from(&**value)],
                 Expr::Binary(_, left, right) | Expr::Join(left, right) | Expr::SameText(left, right) => {
                     vec![Piece::One(left), Piece::One(right)]
                 }
@@ -407,9 +406,10 @@ pub enum Expr {
     /// The first item of a list is number 0.
     Item(VarId, Box<Expr>),
     Length(VarId),
-    Contains(VarId, Box<Expr>, Search),
+    /// If the items are structs, there is a Scratch list for each part of them.
+    Contains(Vec<VarId>, Box<Operand>, Search),
     /// The index of the first equal item, or -1.
-    IndexOf(VarId, Box<Expr>, Search),
+    IndexOf(Vec<VarId>, Box<Operand>, Search),
     /// Whether a text can be read as a number.
     IsNum(Box<Expr>),
     /// Where the lists in `letters` have a letter, or 0. Upper and lower case have the same place.
@@ -435,7 +435,8 @@ pub enum Case {
 pub enum Search {
     /// Scratch's own way gives the right answer.
     Scratch,
-    /// Scratch would take different texts for the same, such as "A" and "a", or "07" and "7".
+    /// Scratch would take different texts for the same, such as "A" and "a", or "07" and "7". It also has no way to look
+    /// into several lists at once, for a struct with several values.
     Exact,
 }
 
@@ -1383,19 +1384,16 @@ impl Checker<'_> {
     /// A call that finds something out about a list.
     fn list_value(&mut self, call: &ast::Call) -> Result<(Expr, Type)> {
         let (_, lists, ty, args) = self.list_call(call)?;
-        let id = lists[0];
         Ok(match (call.name.text.as_str(), args) {
-            ("length", []) => (Expr::Length(id), Type::Num),
+            ("length", []) => (Expr::Length(lists[0]), Type::Num),
             (name @ ("contains" | "index_of"), [value]) => {
-                let Ty::One(ty) = ty else {
-                    let message = format!(
-                        "`{name}` cannot look for a struct; use a loop that compares the items with `==`"
-                    );
-                    return fail(call.name.span, message);
+                let value = self.expect_any(value, ty)?;
+                let is_exact = match (&value, &self.parts("", ty)[..]) {
+                    (Operand::One(value), [(_, Type::Str)]) => may_be_number(value) || !has_no_case(value),
+                    (_, [(_, ty)]) => *ty == Type::Str,
+                    _ => true,
                 };
-                let value = self.expect(value, ty)?;
-                let is_exact = |value| may_be_number(value) || !has_no_case(value);
-                let search = if ty == Type::Str && is_exact(&value) {
+                let search = if is_exact {
                     // This takes a loop.
                     self.pauses = true;
                     Search::Exact
@@ -1403,8 +1401,8 @@ impl Checker<'_> {
                     Search::Scratch
                 };
                 match name {
-                    "contains" => (Expr::Contains(id, Box::new(value), search), Type::Bool),
-                    _ => (Expr::IndexOf(id, Box::new(value), search), Type::Num),
+                    "contains" => (Expr::Contains(lists, Box::new(value), search), Type::Bool),
+                    _ => (Expr::IndexOf(lists, Box::new(value), search), Type::Num),
                 }
             }
             _ => return fail(call.name.span, format!("`{}` does not return a value", call.name.text)),

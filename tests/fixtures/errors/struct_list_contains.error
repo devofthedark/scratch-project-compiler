@@ -1,1 +1,1 @@
-2:34: `contains` cannot look for a struct; use a loop that compares the items with `==`
+2:46: expected Point, found num; create one, as in `Point(x, y)`

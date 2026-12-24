@@ -1,0 +1,50 @@
+define "%s is the same text as %s" (text, other) at once
+  data_setvariableto VALUE=0 VARIABLE=letter number
+  control_if CONDITION=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=@text) OPERAND2=(operator_join STRING1="x" STRING2=@other))
+    data_setvariableto VALUE=1 VARIABLE=letter number
+    data_setvariableto VALUE=(data_itemnumoflist ITEM=(operator_letter_of LETTER=$letter number STRING=@text) LIST=all letters) VARIABLE=place in alphabet
+    control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$letter number OPERAND2=(operator_length STRING=@text)) OPERAND2=(operator_not OPERAND=(operator_and OPERAND1=(operator_equals OPERAND1=(operator_letter_of LETTER=$letter number STRING=@text) OPERAND2=(operator_letter_of LETTER=$letter number STRING=@other)) OPERAND2=(operator_equals OPERAND1=(sensing_of OBJECT=(operator_join STRING1=(data_itemoflist INDEX=$place in alphabet LIST=letters before) STRING2=(operator_join STRING1=(operator_letter_of LETTER=$letter number STRING=@text) STRING2=(data_itemoflist INDEX=$place in alphabet LIST=letters after))) PROPERTY="costume #") OPERAND2=(sensing_of OBJECT=(operator_join STRING1=(data_itemoflist INDEX=$place in alphabet LIST=letters before) STRING2=(operator_join STRING1=(operator_letter_of LETTER=$letter number STRING=@other) STRING2=(data_itemoflist INDEX=$place in alphabet LIST=letters after))) PROPERTY="costume #")))))
+      data_changevariableby VALUE=1 VARIABLE=letter number
+      data_setvariableto VALUE=(data_itemnumoflist ITEM=(operator_letter_of LETTER=$letter number STRING=@text) LIST=all letters) VARIABLE=place in alphabet
+  data_setvariableto VALUE=(operator_gt OPERAND1=$letter number OPERAND2=(operator_length STRING=@text)) VARIABLE=return value
+define "position of %s %s %s in pets" (name, at.x, at.y) at once
+  data_setvariableto VALUE=1 VARIABLE=found position
+  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=return value
+  control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$found position OPERAND2=(data_lengthoflist LIST=pets.name)) OPERAND2=(operator_equals OPERAND1=$return value OPERAND2="true"))
+    data_setvariableto VALUE=(operator_and OPERAND1=(operator_and OPERAND1=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=@name) OPERAND2=(operator_join STRING1="x" STRING2=(data_itemoflist INDEX=$found position LIST=pets.name))) OPERAND2=(operator_equals OPERAND1=@at.x OPERAND2=(data_itemoflist INDEX=$found position LIST=pets.at.x))) OPERAND2=(operator_equals OPERAND1=@at.y OPERAND2=(data_itemoflist INDEX=$found position LIST=pets.at.y))) VARIABLE=return value
+    control_if CONDITION=(operator_equals OPERAND1=$return value OPERAND2="true")
+      procedures_call "%s is the same text as %s" arg_0=@name arg_1=(data_itemoflist INDEX=$found position LIST=pets.name)
+    control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$return value OPERAND2="true"))
+      data_changevariableby VALUE=1 VARIABLE=found position
+  control_if CONDITION=(operator_gt OPERAND1=$found position OPERAND2=(data_lengthoflist LIST=pets.name))
+    data_setvariableto VALUE=0 VARIABLE=found position
+  data_setvariableto VALUE=$found position VARIABLE=return value
+define "position of %s %s in path" (x, y) at once
+  data_setvariableto VALUE=1 VARIABLE=found position
+  control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$found position OPERAND2=(data_lengthoflist LIST=path.x)) OPERAND2=(operator_and OPERAND1=(operator_equals OPERAND1=@x OPERAND2=(data_itemoflist INDEX=$found position LIST=path.x)) OPERAND2=(operator_equals OPERAND1=@y OPERAND2=(data_itemoflist INDEX=$found position LIST=path.y))))
+    data_changevariableby VALUE=1 VARIABLE=found position
+  control_if CONDITION=(operator_gt OPERAND1=$found position OPERAND2=(data_lengthoflist LIST=path.x))
+    data_setvariableto VALUE=0 VARIABLE=found position
+  data_setvariableto VALUE=$found position VARIABLE=return value
+event_whenflagclicked
+  data_deletealloflist LIST=path.x
+  data_addtolist ITEM=1 LIST=path.x
+  data_deletealloflist LIST=path.y
+  data_addtolist ITEM=2 LIST=path.y
+  data_deletealloflist LIST=pets.name
+  data_deletealloflist LIST=pets.at.x
+  data_deletealloflist LIST=pets.at.y
+  data_deletealloflist LIST=ones.value
+  data_addtolist ITEM=1 LIST=ones.value
+  data_setvariableto VALUE=3 VARIABLE=p.x
+  data_setvariableto VALUE=4 VARIABLE=p.y
+  procedures_call "position of %s %s in path" arg_0=$p.x arg_1=$p.y
+  control_if CONDITION=(operator_gt OPERAND1=$return value OPERAND2=0)
+    looks_say MESSAGE="a"
+  procedures_call "position of %s %s in path" arg_0=$p.y arg_1=$p.x
+  looks_say MESSAGE=(operator_subtract NUM1=$return value NUM2=1)
+  procedures_call "position of %s %s %s in pets" arg_0="Bo" arg_1=$p.x arg_2=$p.y
+  control_if CONDITION=(operator_not OPERAND=(operator_gt OPERAND1=$return value OPERAND2=0))
+    looks_say MESSAGE="b"
+  control_if CONDITION=(data_listcontainsitem ITEM=$p.x LIST=ones.value)
+    looks_say MESSAGE="c"

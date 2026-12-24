@@ -614,8 +614,8 @@ struct Lowerer<'a> {
     /// Where functions leave what they return. Only structs need more than the first one.
     results: Vec<VarRef>,
     names: Names<'a>,
-    /// Custom blocks that look for a text in a list, by list and script.
-    searches: BTreeMap<(VarRef, usize), Procedure>,
+    /// Custom blocks that look for a text or struct in a list, by list and script. Structs have several lists.
+    searches: BTreeMap<(Vec<VarRef>, usize), Procedure>,
     /// Custom blocks that find out whether two texts are the same, by script.
     comparisons: BTreeMap<usize, Procedure>,
     /// The script that the current code is for, by position.
@@ -995,6 +995,14 @@ impl Lowerer<'_> {
         (proccode, is_past_end)
     }
 
+    /// The position of the first item with these values, one for each list, or 0.
+    fn search_exactly(&mut self, lists: &[VarId], mut values: Vec<Value>, out: &mut Vec<Block>) -> Value {
+        match lists {
+            [list] => self.search(self.variable(*list), values.swap_remove(0), out),
+            _ => self.search_struct(lists, values, out),
+        }
+    }
+
     /// The position of the first item that is the same text as `value`, or 0. Scratch's own block for this takes some
     /// different texts for the same, so it only gives the place to start looking.
     fn search(&mut self, list: VarRef, value: Value, out: &mut Vec<Block>) -> Value {
@@ -1002,12 +1010,9 @@ impl Lowerer<'_> {
         let owner = Owner::Event(self.event);
         let at = self.names.compiler("found position", owner, self.copies.owner(self.event), false);
         let result = self.results[0].clone();
-        let is_first = !self.searches.keys().any(|(other, _)| *other == list);
-        let key = (list.clone(), self.event);
+        let key = (vec![list.clone()], self.event);
         if !self.searches.contains_key(&key) {
-            // Long lists can take so long that Scratch lets other scripts run, so scripts cannot share this.
-            let suffix =
-                if is_first { String::new() } else { format!(" ({})", self.copies.labels[self.event]) };
+            let suffix = self.search_suffix(&key.0);
             let (proccode, is_found) = self.comparison();
             let param = || Value::Param("text".into());
             let here = || Value::Variable(at.clone());
@@ -1032,10 +1037,85 @@ impl Lowerer<'_> {
             let procedure = Procedure { proccode, params: vec!["text".into()], body, warp: true };
             self.searches.insert(key.clone(), procedure);
         }
-        let proccode = self.searches[&key].proccode.clone();
-        out.push(Block::Call { proccode, args: vec![value] });
+        self.call_search(&key, vec![value], out)
+    }
+
+    /// The same for a struct, whose values are in a list each. An item is only the right one if all of them are equal.
+    fn search_struct(&mut self, ids: &[VarId], values: Vec<Value>, out: &mut Vec<Block>) -> Value {
+        self.release_for(&values, out);
+        let owner = Owner::Event(self.event);
+        let at = self.names.compiler("found position", owner, self.copies.owner(self.event), false);
+        let result = self.results[0].clone();
+        let lists = self.variables(ids);
+        let key = (lists.clone(), self.event);
+        if !self.searches.contains_key(&key) {
+            let script = self.script;
+            // Called `enemies.pos.x` in the script, for the part `pos.x` of the list `enemies`.
+            let names = ids.iter().map(|id| script.variables[id.0].name.split_once('.'));
+            let (name, params): (Vec<&str>, Vec<String>) = names
+                .map(|name| name.expect("this is a part"))
+                .map(|(list, part)| (list, part.into()))
+                .unzip();
+            let types: Vec<Type> = ids.iter().map(|id| script.variables[id.0].ty).collect();
+            let here = || Value::Variable(at.clone());
+            let part = |index: usize| {
+                let item = Value::Item(lists[index].clone(), Box::new(here()));
+                (Value::Param(params[index].clone()), item)
+            };
+            // Ignores upper and lower case, but is much faster than comparing the letters.
+            let may_be_same = all((0..lists.len())
+                .map(|index| {
+                    let (param, item) = part(index);
+                    same_value(param, item, types[index])
+                })
+                .collect());
+            let is_past_end = || operator(Operator::Greater, here(), Value::Length(lists[0].clone()));
+            let next = Block::Change(at.clone(), Value::Number(1.0));
+            let texts: Vec<usize> = (0..lists.len()).filter(|index| types[*index] == Type::Str).collect();
+            let mut body = vec![Block::Set(at.clone(), Value::Number(1.0))];
+            if texts.is_empty() {
+                let is_over = operator(Operator::Or, is_past_end(), may_be_same);
+                body.push(Block::RepeatUntil(is_over, vec![next]));
+            } else {
+                let (proccode, _) = self.comparison();
+                let is_same = || Value::Variable(result.clone());
+                let mut round = vec![Block::Set(result.clone(), may_be_same)];
+                for index in texts {
+                    let (param, item) = part(index);
+                    let compare = Block::Call { proccode: proccode.clone(), args: vec![param, item] };
+                    round.push(Block::If(is_same(), vec![compare], Vec::new()));
+                }
+                round.push(Block::If(not(is_same()), vec![next], Vec::new()));
+                body.push(Block::Set(result.clone(), literal_bool(false)));
+                body.push(Block::RepeatUntil(operator(Operator::Or, is_past_end(), is_same()), round));
+            }
+            body.push(Block::If(is_past_end(), vec![Block::Set(at.clone(), Value::Number(0.0))], Vec::new()));
+            body.push(Block::Set(result.clone(), here()));
+            let slots = vec!["%s"; params.len()].join(" ");
+            let label = format!("position of {slots} in {}{}", name[0], self.search_suffix(&lists));
+            // Functions can have lists with the same name.
+            let numbered = (2..).map(|number| format!("{label} {number}"));
+            let is_free = |label: &String| !self.searches.values().any(|other| other.proccode == *label);
+            let proccode = std::iter::once(label.clone()).chain(numbered).find(is_free);
+            let proccode = proccode.expect("there are enough numbers");
+            self.searches.insert(key.clone(), Procedure { proccode, params, body, warp: true });
+        }
+        self.call_search(&key, values, out)
+    }
+
+    /// Goes behind the name of a custom block that looks into these lists. Long lists can take so long that Scratch lets
+    /// other scripts run, so scripts cannot share one.
+    fn search_suffix(&self, lists: &[VarRef]) -> String {
+        let is_first = !self.searches.keys().any(|(other, _)| other == lists);
+        if is_first { String::new() } else { format!(" ({})", self.copies.labels[self.event]) }
+    }
+
+    /// Runs one of these custom blocks. Returns the position that it finds, or 0.
+    fn call_search(&mut self, key: &(Vec<VarRef>, usize), args: Vec<Value>, out: &mut Vec<Block>) -> Value {
+        let proccode = self.searches[key].proccode.clone();
+        out.push(Block::Call { proccode, args });
         let temporary = self.temporary();
-        out.push(Block::Set(temporary.clone(), Value::Variable(result)));
+        out.push(Block::Set(temporary.clone(), Value::Variable(self.results[0].clone())));
         Value::Variable(temporary)
     }
 
@@ -1275,21 +1355,25 @@ impl Lowerer<'_> {
                 Value::Item(self.variable(*list), Box::new(position(index)))
             }
             Expr::Length(list) => Value::Length(self.variable(*list)),
-            Expr::Contains(list, value, search) => {
-                let (list, value) = (self.variable(*list), self.expr(value, params, out));
+            Expr::Contains(lists, value, search) => {
+                let mut values = self.operand(value, params, out);
                 match search {
-                    Search::Scratch => Value::Contains(list, Box::new(value)),
+                    Search::Scratch => {
+                        Value::Contains(self.variable(lists[0]), Box::new(values.swap_remove(0)))
+                    }
                     Search::Exact => {
-                        let position = self.search(list, value, out);
+                        let position = self.search_exactly(lists, values, out);
                         operator(Operator::Greater, position, Value::Number(0.0))
                     }
                 }
             }
-            Expr::IndexOf(list, value, search) => {
-                let (list, value) = (self.variable(*list), self.expr(value, params, out));
+            Expr::IndexOf(lists, value, search) => {
+                let mut values = self.operand(value, params, out);
                 let position = match search {
-                    Search::Scratch => Value::Position(list, Box::new(value)),
-                    Search::Exact => self.search(list, value, out),
+                    Search::Scratch => {
+                        Value::Position(self.variable(lists[0]), Box::new(values.swap_remove(0)))
+                    }
+                    Search::Exact => self.search_exactly(lists, values, out),
                 };
                 operator(Operator::Subtract, position, Value::Number(1.0))
             }

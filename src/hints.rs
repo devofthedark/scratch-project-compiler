@@ -315,13 +315,8 @@ impl Finder {
 /// The variables or lists that the outermost part of a value reads.
 fn variables(value: Piece) -> Vec<VarId> {
     match value {
-        Piece::One(
-            Expr::Variable(id)
-            | Expr::Length(id)
-            | Expr::Item(id, _)
-            | Expr::Contains(id, ..)
-            | Expr::IndexOf(id, ..),
-        ) => vec![*id],
+        Piece::One(Expr::Variable(id) | Expr::Length(id) | Expr::Item(id, _)) => vec![*id],
+        Piece::One(Expr::Contains(ids, ..) | Expr::IndexOf(ids, ..)) => ids.clone(),
         Piece::Struct(StructValue::Variables(ids) | StructValue::Item(ids, _)) => ids.clone(),
         _ => Vec::new(),
     }

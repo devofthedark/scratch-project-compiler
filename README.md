@@ -293,9 +293,10 @@ every number is one higher. The letters of a text also start at 1, as in `letter
 - A list cannot be copied, compared, or given to or returned by a function. Declare it above the functions that use it.
 - A function that calls itself cannot create a list, but can use one from outside.
 - A list holds at most 200,000 items. Adding more does nothing.
-- A list of structs works the same way, and `enemies[0].hp -= 1` changes one field of an item. `contains` and `index_of`
-  cannot look for a struct, so use a loop with `enemies[i] == enemy`. The editor shows a list for each value, such
-  as `enemies.hp`.
+- A list of structs works the same way, and `enemies[0].hp -= 1` changes one field of an item. The editor shows a
+  list for each value, such as `enemies.hp`.
+- `contains` and `index_of` also look for structs, and compare them as `==` does. If the struct has more than one value,
+  they become a custom block that goes through the items one by one.
 
 ## Scratch blocks
 
