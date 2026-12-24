@@ -53,9 +53,9 @@ on started {
     one = yes(One(3) == One(3)) + " " + yes(One(3) == One(4));
     // A call after the comparison changes the struct, which never was the first of these.
     start_again(); together = first(changing == Name("x", 2), change());
-    start_again(); together += " " + first(changing == Name("x", 1), change());
+    start_again(); together += " " + first(changing == Name("y", 2), change());
     start_again(); together += " " + first(codes[0] == Name("x", 2), change());
-    start_again(); together += " " + first(codes[0] == Name("x", 1), change());
+    start_again(); together += " " + first(codes[0] == Name("y", 2), change());
     start_again(); together += " " + yes((changing == Name("x", 2)) == change());
     start_again(); together += " " + yes((changing != Name("x", 2)) == change());
     start_again(); together += " " + first(!(changing == Name("x", 2)), change());

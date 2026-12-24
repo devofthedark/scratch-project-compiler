@@ -1,5 +1,5 @@
 // `contains` and `index_of` find the same items as a loop with `==`.
-// expect: numbers = 1 -1 -1 true false, first = 0, texts = 1 2 -1 -1, nested = 1 -1 true, single = 1 -1 0 -1, empty = -1 false -1 false, bools = 1 0 -1, calls = 2, before = 1, local = 1 0, recursive = 3, all = true, clicks = 2 -1, grown = 300, order = 1 0
+// expect: numbers = 1 -1 -1 true false, first = 0, texts = 1 2 -1 -1, nested = 1 -1 true, single = 1 -1 0 -1, empty = -1 false -1 false, bools = 1 0 -1, calls = 2, before = 1, local = 1 0, recursive = 3, all = true, clicks = 2 -1, grown = 300, order = 0 0
 // actions: flag, wait, click Stage
 struct Point { num x; num y; }
 struct Name { str text; num id; str other; }
@@ -55,7 +55,7 @@ on started {
     for (let i = 0; i < 300; i++) { add(many, Point(i, 300 - i)); }
     add(many, Point(0, 0));
     grown = index_of(many, Point(0, 0));
-    // The search runs before the call that changes the list.
+    // The search reads the list after the call that changes it.
     order = str(index_of(points, Point(2, 1))) + " " + str(add_first(Point(2, 1)));
 }
 // Another script gets a custom block of its own.

@@ -3,6 +3,7 @@
 //! Scratch custom blocks cannot be used as values, so every call to one is moved in front of the statement that
 //! needs it, and its result is kept in a temporary variable, unless the next block can read it right away. A
 //! consequence is that calls run before the rest of their statement, left to right. Everything else is read after them.
+//! That includes what `==`, `contains` and `index_of` read, though these can take a custom block too.
 //!
 //! Functions that only return a small calculation do not need a call. The calculation goes where the call was, if no
 //! other call in the statement could change what it reads.
@@ -253,18 +254,19 @@ pub fn lower(script: &Script, target: &str, stage: &Stage) -> Result<Program> {
         temporaries: BTreeSet::new(),
         delayed: Vec::new(),
         binding_nesting: 0,
-        has_calls: Vec::new(),
+        calls: Vec::new(),
         sizes: Vec::new(),
         inlines: false,
         too_large: None,
     };
     for function in &script.functions {
         // Bindings can only use functions that come before them.
-        let has_calls = match &function.body {
-            FunctionBody::Block { .. } => true,
-            FunctionBody::Binding(hook) => slot_values(hook).any(|value| lowerer.contains_call(value)),
+        let calls = match &function.body {
+            FunctionBody::Block { .. } if function.is_text_search() => Calls::Pure,
+            FunctionBody::Block { .. } => Calls::Functions,
+            FunctionBody::Binding(hook) => lowerer.calls_in(slot_values(hook)),
         };
-        lowerer.has_calls.push(has_calls);
+        lowerer.calls.push(calls);
         let size = lowerer.function_size(function);
         lowerer.sizes.push(size);
     }
@@ -593,6 +595,16 @@ fn proccodes(script: &Script, copies: &Copies) -> BTreeMap<(usize, usize), Strin
     result
 }
 
+/// The custom blocks that a value needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Calls {
+    None,
+    /// Only ones that compare or search. These change nothing, so they can wait for the others.
+    Pure,
+    /// Functions, which run in the order in which they are written.
+    Functions,
+}
+
 /// What parameters stand for.
 enum Params<'a> {
     /// The arguments of the custom block being defined.
@@ -630,11 +642,12 @@ struct Lowerer<'a> {
     loops: usize,
     /// The ones that the current function uses.
     temporaries: BTreeSet<VarRef>,
-    /// Copies of binding arguments, held back so that they are read after the calls of the statement.
-    delayed: Vec<(VarRef, Value)>,
+    /// Blocks that set a temporary variable, held back until something needs it. They copy the arguments of bindings, and
+    /// compare or search, which has to read variables after the calls of the statement.
+    delayed: Vec<(VarRef, Vec<Block>)>,
     binding_nesting: usize,
-    /// Whether a call to each function runs a custom block.
-    has_calls: Vec<bool>,
+    /// The custom blocks that a call to each function runs, without the ones for its arguments.
+    calls: Vec<Calls>,
     /// The height and number of blocks that a call to each function turns into, if it needs no custom block.
     sizes: Vec<Option<(usize, usize)>>,
     /// Whether the calls in the values of the current statement are replaced by what the functions return.
@@ -910,7 +923,7 @@ impl Lowerer<'_> {
 
     /// Whether two values are the same text. Scratch's own block for this ignores upper and lower case, and takes "07"
     /// and "7" for the same number.
-    fn same_text(&mut self, left: Value, right: Value, out: &mut Vec<Block>) -> Value {
+    fn same_text(&mut self, left: Value, right: Value) -> Value {
         if let (Value::Text(left), Value::Text(right)) = (&left, &right) {
             return literal_bool(left == right);
         }
@@ -922,12 +935,15 @@ impl Lowerer<'_> {
         if has_no_case(&left) || has_no_case(&right) {
             return same_value(left, right, Type::Str);
         }
-        let args = vec![left, right];
-        self.release_for(&args, out);
         let (proccode, _) = self.comparison();
-        out.push(Block::Call { proccode, args });
+        self.hold_back(Block::Call { proccode, args: vec![left, right] })
+    }
+
+    /// Returns the result of a custom block that changes nothing, and so does not have to run yet.
+    fn hold_back(&mut self, call: Block) -> Value {
         let temporary = self.temporary();
-        out.push(Block::Set(temporary.clone(), Value::Variable(self.results[0].clone())));
+        let keep = Block::Set(temporary.clone(), Value::Variable(self.results[0].clone()));
+        self.delayed.push((temporary.clone(), vec![call, keep]));
         Value::Variable(temporary)
     }
 
@@ -1000,17 +1016,16 @@ impl Lowerer<'_> {
     }
 
     /// The position of the first item with these values, one for each list, or 0.
-    fn search_exactly(&mut self, lists: &[VarId], mut values: Vec<Value>, out: &mut Vec<Block>) -> Value {
+    fn search_exactly(&mut self, lists: &[VarId], mut values: Vec<Value>) -> Value {
         match lists {
-            [list] => self.search(self.variable(*list), values.swap_remove(0), out),
-            _ => self.search_struct(lists, values, out),
+            [list] => self.search(self.variable(*list), values.swap_remove(0)),
+            _ => self.search_struct(lists, values),
         }
     }
 
     /// The position of the first item that is the same text as `value`, or 0. Scratch's own block for this takes some
     /// different texts for the same, so it only gives the place to start looking.
-    fn search(&mut self, list: VarRef, value: Value, out: &mut Vec<Block>) -> Value {
-        self.release_for(std::slice::from_ref(&value), out);
+    fn search(&mut self, list: VarRef, value: Value) -> Value {
         let owner = Owner::Event(self.event);
         let at = self.names.compiler("found position", owner, self.copies.owner(self.event), false);
         let result = self.results[0].clone();
@@ -1041,12 +1056,11 @@ impl Lowerer<'_> {
             let procedure = Procedure { proccode, params: vec!["text".into()], body, warp: true };
             self.searches.insert(key.clone(), procedure);
         }
-        self.call_search(&key, vec![value], out)
+        self.call_search(&key, vec![value])
     }
 
     /// The same for a struct, whose values are in a list each. An item is only the right one if all of them are equal.
-    fn search_struct(&mut self, ids: &[VarId], values: Vec<Value>, out: &mut Vec<Block>) -> Value {
-        self.release_for(&values, out);
+    fn search_struct(&mut self, ids: &[VarId], values: Vec<Value>) -> Value {
         let owner = Owner::Event(self.event);
         let at = self.names.compiler("found position", owner, self.copies.owner(self.event), false);
         let result = self.results[0].clone();
@@ -1104,7 +1118,7 @@ impl Lowerer<'_> {
             let proccode = proccode.expect("there are enough numbers");
             self.searches.insert(key.clone(), Procedure { proccode, params, body, warp: true });
         }
-        self.call_search(&key, values, out)
+        self.call_search(&key, values)
     }
 
     /// Goes behind the name of a custom block that looks into these lists. Long lists can take so long that Scratch lets
@@ -1115,65 +1129,22 @@ impl Lowerer<'_> {
     }
 
     /// Runs one of these custom blocks. Returns the position that it finds, or 0.
-    fn call_search(&mut self, key: &(Vec<VarRef>, usize), args: Vec<Value>, out: &mut Vec<Block>) -> Value {
+    fn call_search(&mut self, key: &(Vec<VarRef>, usize), args: Vec<Value>) -> Value {
         let proccode = self.searches[key].proccode.clone();
-        out.push(Block::Call { proccode, args });
-        let temporary = self.temporary();
-        out.push(Block::Set(temporary.clone(), Value::Variable(self.results[0].clone())));
-        Value::Variable(temporary)
+        self.hold_back(Block::Call { proccode, args })
     }
 
     /// Like `expr`, for the last value a statement needs before its own block.
     fn last_expr(&mut self, expr: &Expr, params: &Params, out: &mut Vec<Block>) -> Value {
-        let value = self.expr_before_block(expr, params, out);
+        let value = self.expr(expr, params, out);
         self.release_all(out);
         value
-    }
-
-    /// Like `expr`, if no call can run between this and the block that reads the value.
-    fn expr_before_block(&mut self, expr: &Expr, params: &Params, out: &mut Vec<Block>) -> Value {
-        match expr {
-            Expr::SameStruct(left, right, types) => self.same_struct(left, right, types, true, params, out),
-            Expr::Not(operand) => not(self.expr_before_block(operand, params, out)),
-            _ => self.expr(expr, params, out),
-        }
-    }
-
-    /// Whether two structs have the same values. `is_last` is as in `struct_values`.
-    fn same_struct(
-        &mut self,
-        left: &StructValue,
-        right: &StructValue,
-        types: &[Type],
-        is_last: bool,
-        params: &Params,
-        out: &mut Vec<Block>,
-    ) -> Value {
-        // Each side is only worked out once, and gives a value for each part.
-        let left = self.struct_values(left, false, params, out);
-        let right = self.struct_values(right, false, params, out);
-        let before = out.len();
-        let parts = left.into_iter().zip(right).zip(types);
-        let parts = parts.map(|((left, right), ty)| match ty {
-            Type::Str => self.same_text(left, right, out),
-            _ => same_value(left, right, *ty),
-        });
-        let same = all(parts.collect());
-        if is_last || out.len() == before {
-            return same;
-        }
-        // The texts are compared by now. A later call could change the other parts before they are, and the result would
-        // be about a struct that never existed.
-        self.release_for(std::slice::from_ref(&same), out);
-        let temporary = self.temporary();
-        out.push(Block::Set(temporary.clone(), same));
-        Value::Variable(temporary)
     }
 
     /// The same for something that can be a struct. Returns its single values.
     fn last_operand(&mut self, operand: &Operand, params: &Params, out: &mut Vec<Block>) -> Vec<Value> {
         let values = match operand {
-            Operand::One(expr) => vec![self.expr_before_block(expr, params, out)],
+            Operand::One(_) => self.operand(operand, params, out),
             Operand::Struct(value) => self.struct_values(value, true, params, out),
         };
         self.release_all(out);
@@ -1220,29 +1191,29 @@ impl Lowerer<'_> {
     }
 
     fn release_all(&mut self, out: &mut Vec<Block>) {
-        out.extend(self.delayed.drain(..).map(|(variable, value)| Block::Set(variable, value)));
+        out.extend(self.delayed.drain(..).flat_map(|(_, blocks)| blocks));
     }
 
-    /// Adds the held back copies that a call with these arguments needs.
+    /// Adds the held back blocks that a call with these arguments needs.
     fn release_for(&mut self, args: &[Value], out: &mut Vec<Block>) {
         let mut reads = BTreeSet::new();
         args.iter().for_each(|arg| collect_reads(arg, &mut reads));
         self.release_read(reads, out);
     }
 
-    /// Adds the held back copies that are among `reads`, and the ones those need.
+    /// Adds the held back blocks that set what is among `reads`, and the ones those need.
     fn release_read(&mut self, mut reads: BTreeSet<VarRef>, out: &mut Vec<Block>) {
-        // A copy can only use the ones before it.
-        for (variable, value) in self.delayed.iter().rev() {
+        // They can only use the ones before them.
+        for (variable, blocks) in self.delayed.iter().rev() {
             if reads.contains(variable) {
-                collect_reads(value, &mut reads);
+                collect_used(blocks, &mut reads);
             }
         }
-        for (variable, value) in std::mem::take(&mut self.delayed) {
+        for (variable, blocks) in std::mem::take(&mut self.delayed) {
             if reads.contains(&variable) {
-                out.push(Block::Set(variable, value));
+                out.extend(blocks);
             } else {
-                self.delayed.push((variable, value));
+                self.delayed.push((variable, blocks));
             }
         }
     }
@@ -1324,6 +1295,10 @@ impl Lowerer<'_> {
                     FunctionBody::Block { .. } if self.inlines => {
                         self.inlined(function, args, out).swap_remove(0)
                     }
+                    FunctionBody::Block { .. } if function.is_text_search() => {
+                        let search = self.call(call.function, args);
+                        self.hold_back(search)
+                    }
                     FunctionBody::Block { .. } => {
                         self.release_for(&args, out);
                         out.push(self.call(call.function, args));
@@ -1340,7 +1315,7 @@ impl Lowerer<'_> {
             }
             Expr::Not(operand) => not(self.expr(operand, params, out)),
             Expr::Binary(op @ (BinaryOp::And | BinaryOp::Or), left, right)
-                if self.contains_call(&**right) =>
+                if self.calls(&**right) != Calls::None =>
             {
                 self.short_circuit(*op == BinaryOp::And, left, right, params, out)
             }
@@ -1366,7 +1341,7 @@ impl Lowerer<'_> {
                         Value::Contains(self.variable(lists[0]), Box::new(values.swap_remove(0)))
                     }
                     Search::Exact => {
-                        let position = self.search_exactly(lists, values, out);
+                        let position = self.search_exactly(lists, values);
                         operator(Operator::Greater, position, Value::Number(0.0))
                     }
                 }
@@ -1377,16 +1352,26 @@ impl Lowerer<'_> {
                     Search::Scratch => {
                         Value::Position(self.variable(lists[0]), Box::new(values.swap_remove(0)))
                     }
-                    Search::Exact => self.search_exactly(lists, values, out),
+                    Search::Exact => self.search_exactly(lists, values),
                 };
                 operator(Operator::Subtract, position, Value::Number(1.0))
             }
             Expr::SameText(left, right) => {
                 let left = self.expr(left, params, out);
                 let right = self.expr(right, params, out);
-                self.same_text(left, right, out)
+                self.same_text(left, right)
             }
-            Expr::SameStruct(left, right, types) => self.same_struct(left, right, types, false, params, out),
+            Expr::SameStruct(left, right, types) => {
+                // Each side is only worked out once, and gives a value for each part.
+                let left = self.struct_values(left, false, params, out);
+                let right = self.struct_values(right, false, params, out);
+                let parts = left.into_iter().zip(right).zip(types);
+                let parts = parts.map(|((left, right), ty)| match ty {
+                    Type::Str => self.same_text(left, right),
+                    _ => same_value(left, right, *ty),
+                });
+                all(parts.collect())
+            }
             Expr::PlaceInAlphabet(letter) => {
                 let letter = self.expr(letter, params, out);
                 Value::Position(letters::lists().letters, Box::new(letter))
@@ -1447,7 +1432,7 @@ impl Lowerer<'_> {
             return value;
         }
         let temporary = self.temporary();
-        self.delayed.push((temporary.clone(), value));
+        self.delayed.push((temporary.clone(), vec![Block::Set(temporary.clone(), value)]));
         Value::Variable(temporary)
     }
 
@@ -1460,10 +1445,17 @@ impl Lowerer<'_> {
         params: &Params,
         out: &mut Vec<Block>,
     ) -> Value {
-        let left = self.expr_before_block(left, params, out);
-        self.release_for(std::slice::from_ref(&left), out);
+        // Like a comparison or search on its own, one on the right reads variables after the calls of the statement.
+        let is_delayed = self.calls(right) == Calls::Pure;
+        let left = self.expr(left, params, out);
+        if !is_delayed {
+            self.release_for(std::slice::from_ref(&left), out);
+        }
         let result = self.temporary();
-        out.push(Block::Set(result.clone(), left));
+        let mut blocks = vec![Block::Set(result.clone(), left)];
+        if !is_delayed {
+            out.append(&mut blocks);
+        }
 
         // Copies made on the right stay inside the `if`. Ones from before it may also be needed after it, so they
         // cannot be made there.
@@ -1472,14 +1464,18 @@ impl Lowerer<'_> {
         let right = self.last_expr(right, params, &mut body);
         body.push(Block::Set(result.clone(), right));
         self.delayed = earlier;
-        let mut reads = BTreeSet::new();
-        collect_used(&body, &mut reads);
-        self.release_read(reads, out);
-
-        let result = Value::Variable(result);
-        let undecided = if is_and { result.clone() } else { not(result.clone()) };
-        out.push(Block::If(undecided, body, Vec::new()));
-        result
+        let value = Value::Variable(result.clone());
+        let undecided = if is_and { value.clone() } else { not(value.clone()) };
+        if is_delayed {
+            blocks.push(Block::If(undecided, body, Vec::new()));
+            self.delayed.push((result, blocks));
+        } else {
+            let mut reads = BTreeSet::new();
+            collect_used(&body, &mut reads);
+            self.release_read(reads, out);
+            out.push(Block::If(undecided, body, Vec::new()));
+        }
+        value
     }
 
     /// The block for a call to a `[stdcall]` function.
@@ -1488,7 +1484,7 @@ impl Lowerer<'_> {
         if self.too_large.is_some() {
             return nothing;
         }
-        let has_calls = slot_values(hook).any(|value| self.contains_call(value));
+        let has_calls = self.calls_in(slot_values(hook)) != Calls::None;
         for (index, arg) in args.iter_mut().enumerate() {
             if slot_values(hook).map(|value| uses(value, index)).sum::<usize>() < 2 {
                 continue;
@@ -1501,7 +1497,8 @@ impl Lowerer<'_> {
             let is_inlined = self.inlines && !is_simple(arg);
             if is_inlined || contains_hook(arg, &|_| true) || (has_calls && !reads.is_empty()) {
                 let temporary = self.temporary();
-                self.delayed.push((temporary.clone(), std::mem::replace(arg, Value::Variable(temporary))));
+                let value = std::mem::replace(arg, Value::Variable(temporary.clone()));
+                self.delayed.push((temporary.clone(), vec![Block::Set(temporary, value)]));
             }
         }
         if self.binding_nesting < MAX_BINDING_NESTING {
@@ -1552,7 +1549,7 @@ impl Lowerer<'_> {
     }
 
     fn can_inline_all(&self, values: &[Piece]) -> bool {
-        values.iter().any(|value| self.contains_call(*value))
+        self.calls_in(values.iter().copied()) != Calls::None
             && self.inlined_size(values.iter().copied()).is_some()
     }
 
@@ -1628,22 +1625,28 @@ impl Lowerer<'_> {
         Some((depth + 1, blocks + 1))
     }
 
-    /// Whether working out a value runs a custom block.
-    fn contains_call<'e>(&self, value: impl Into<Piece<'e>>) -> bool {
+    /// Which custom blocks working out a value runs.
+    fn calls<'e>(&self, value: impl Into<Piece<'e>>) -> Calls {
         let value = value.into();
         if self.inlines {
-            return false;
+            return Calls::None;
         }
-        let runs_one = match value {
-            Piece::One(Expr::Contains(_, _, Search::Exact) | Expr::IndexOf(_, _, Search::Exact)) => true,
-            Piece::One(Expr::SameText(left, right)) => sema::needs_letters(left, right),
-            Piece::One(Expr::SameStruct(_, _, types)) => types.contains(&Type::Str),
-            Piece::One(Expr::Call(call)) | Piece::Struct(StructValue::Call(call)) => {
-                self.has_calls[call.function.0]
+        let own = match value {
+            Piece::One(Expr::Contains(_, _, Search::Exact) | Expr::IndexOf(_, _, Search::Exact)) => {
+                Calls::Pure
             }
-            _ => false,
+            Piece::One(Expr::SameText(left, right)) if sema::needs_letters(left, right) => Calls::Pure,
+            Piece::One(Expr::SameStruct(_, _, types)) if types.contains(&Type::Str) => Calls::Pure,
+            Piece::One(Expr::Call(call)) | Piece::Struct(StructValue::Call(call)) => {
+                self.calls[call.function.0]
+            }
+            _ => Calls::None,
         };
-        runs_one || value.inside().into_iter().any(|value| self.contains_call(value))
+        own.max(self.calls_in(value.inside()))
+    }
+
+    fn calls_in<'e>(&self, values: impl IntoIterator<Item = Piece<'e>>) -> Calls {
+        values.into_iter().map(|value| self.calls(value)).max().unwrap_or(Calls::None)
     }
 
     fn hook(&mut self, hook: &Hook, params: &Params, out: &mut Vec<Block>) -> HookBlock {

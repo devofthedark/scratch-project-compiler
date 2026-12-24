@@ -226,6 +226,11 @@ pub struct Function {
 }
 
 impl Function {
+    /// Whether this is the `contains` of the library, and not one of the script.
+    pub fn is_text_search(&self) -> bool {
+        self.in_library && self.name == "contains"
+    }
+
     pub fn returns_struct(&self) -> bool {
         matches!(self.returns, Some(Ty::Struct(_)))
     }
@@ -1173,7 +1178,7 @@ impl Checker<'_> {
                 (Callee::Function(id), args) => {
                     let function = &self.functions[id.0];
                     let only_gives_value =
-                        matches!(function.body, FunctionBody::Binding(_)) || self.is_text_search(id);
+                        matches!(function.body, FunctionBody::Binding(_)) || function.is_text_search();
                     if function.returns.is_some() && only_gives_value {
                         return fail(
                             call.name.span,
@@ -1824,7 +1829,7 @@ impl Checker<'_> {
             }
             return fail(name.span, message);
         };
-        if self.is_text_search(id)
+        if self.functions[id.0].is_text_search()
             && let [Operand::One(text), Operand::One(part)] = &args[..]
             && (has_no_case(text) || has_no_case(part))
         {
@@ -1863,12 +1868,6 @@ impl Checker<'_> {
             }
         }
         Ok((Callee::Function(id), args))
-    }
-
-    /// Whether this is the `contains` of the library, and not one of the script.
-    fn is_text_search(&self, id: FunctionId) -> bool {
-        let function = &self.functions[id.0];
-        function.in_library && function.name == "contains"
     }
 
     /// How to fix the first wrong argument, if there is only one function the call can mean.
