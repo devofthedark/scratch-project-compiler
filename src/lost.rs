@@ -191,7 +191,7 @@ impl Finder<'_> {
                 .function
                 .and_then(|function| function.params[range.start].0.strip_suffix(path))
                 .map(|name| Original::Param(name.into())),
-            StructValue::New(_) | StructValue::Call(_) | StructValue::Part(..) => None,
+            StructValue::New(..) | StructValue::Call(_) | StructValue::Part(..) => None,
         };
         self.count += 1;
         for id in ids {

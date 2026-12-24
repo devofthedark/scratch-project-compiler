@@ -237,7 +237,12 @@ on started {
 }
 ```
 
-- `Point(100, 50)` creates a struct. It takes a value for each field, in the order in which they are declared.
+- `Point(100, 50)` creates a struct. It takes a value for each field, in the order in which they are declared. You can
+  also write the name of the field in front, as in `Point(y: 50, x: 100)`, and then the order does not matter. Values
+  without a name come first.
+- A field can have a value to start from, as in `struct Enemy { str name; num hp = 10; }`. Then you can leave it out:
+  `Enemy("bat")` has 10 `hp`, and `Enemy("rat", hp: 5)` has 5. The value has to be written out, such as `0`, `"hi"` or
+  `Point(0, 0)`.
 - Declare structs outside every `{ }`, and above the code that uses them. If the stage declares one, every sprite can use
   it too. A struct can have others in it, but not itself and no lists.
 - A struct cannot have the name of a built-in function, such as `size`.

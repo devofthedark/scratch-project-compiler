@@ -68,6 +68,8 @@ enum Ty {
 struct Struct {
     name: String,
     fields: Vec<(String, Ty)>,
+    /// What each field is if it is left out, for the ones that can be. Always written out.
+    defaults: Vec<Option<Operand>>,
     /// The single values in it, which includes the ones of the structs in it, and how to get to them, as in `.a.b`.
     parts: Vec<(String, Type)>,
 }
@@ -250,13 +252,13 @@ pub enum FunctionBody {
     Binding(Hook),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Hook {
     pub opcode: String,
     pub slots: Vec<Slot>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Slot {
     pub key: String,
     pub kind: SlotKind,
@@ -265,7 +267,7 @@ pub struct Slot {
     pub value: Expr,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum SlotKind {
     Input(Type),
     /// A color, such as `#ff0000`.
@@ -278,7 +280,7 @@ pub enum SlotKind {
     Message,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Call {
     pub function: FunctionId,
     pub args: Vec<Operand>,
@@ -287,21 +289,21 @@ pub struct Call {
 }
 
 /// What a statement or call takes.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Operand {
     One(Expr),
     Struct(StructValue),
 }
 
 /// A value for each part of a struct, in order.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum StructValue {
     Variables(Vec<VarId>),
     Params(Range<usize>),
     /// The item with the same index in each of these lists.
     Item(Vec<VarId>, Box<Expr>),
-    /// The value of each field.
-    New(Vec<Operand>),
+    /// The value of each field, and the positions of the fields in the order in which they are worked out.
+    New(Vec<Operand>, Vec<usize>),
     Call(Call),
     /// Some of the values of another struct.
     Part(Box<StructValue>, Range<usize>),
@@ -358,7 +360,7 @@ impl<'a> Piece<'a> {
             Piece::Struct(value) => match value {
                 StructValue::Variables(_) | StructValue::Params(_) => Vec::new(),
                 StructValue::Item(_, index) => vec![Piece::One(index)],
-                StructValue::New(fields) => fields.iter().map(Piece::from).collect(),
+                StructValue::New(fields, _) => fields.iter().map(Piece::from).collect(),
                 StructValue::Call(call) => call.args.iter().map(Piece::from).collect(),
                 StructValue::Part(value, _) => vec![Piece::Struct(value)],
             },
@@ -402,7 +404,7 @@ pub enum Stmt {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Expr {
     Number(f64),
     Text(String),
@@ -614,6 +616,7 @@ impl Checker<'_> {
             return fail(name.span, message);
         }
         let mut fields: Vec<(String, Ty)> = Vec::new();
+        let mut defaults = Vec::new();
         let mut parts = Vec::new();
         for field in &structure.fields {
             check_reserved(&field.name, &["__"])?;
@@ -644,9 +647,21 @@ impl Checker<'_> {
                 );
                 return fail(field.name.span, message);
             }
+            defaults.push(match &field.default {
+                None => None,
+                Some(value) => match self.declared_value(&field.name, ty, value)? {
+                    checked if is_written_out(&checked) => Some(checked),
+                    _ => {
+                        return fail(
+                            value.span,
+                            "a field has to start from a written-out value, such as 0 or \"\"",
+                        );
+                    }
+                },
+            });
             fields.push((field.name.text.clone(), ty));
         }
-        self.structs.push(Struct { name: name.text.clone(), fields, parts });
+        self.structs.push(Struct { name: name.text.clone(), fields, defaults, parts });
         Ok(())
     }
 
@@ -1107,6 +1122,11 @@ impl Checker<'_> {
 
     fn statement(&mut self, statement: &ast::Stmt) -> Result<Stmt> {
         use ast::StmtKind;
+        if let StmtKind::Call(call) = &statement.kind
+            && self.find_struct(&call.name.text).is_none()
+        {
+            self.check_labels(call)?;
+        }
         Ok(match &statement.kind {
             StmtKind::Declare { name, ty, is_list, value } => {
                 check_reserved(name, &["__", "id_"])?;
@@ -1590,10 +1610,14 @@ impl Checker<'_> {
                 };
                 return Ok((value, ty));
             }
-            ExprKind::Call(call) if self.is_list_call(call) => self.list_value(call)?,
             ExprKind::Call(call) => {
                 if let Some(index) = self.find_struct(&call.name.text) {
                     return Ok((self.new_struct(call, index)?, Ty::Struct(index)));
+                }
+                self.check_labels(call)?;
+                if self.is_list_call(call) {
+                    let (value, ty) = self.list_value(call)?;
+                    return Ok((Operand::One(value), Ty::One(ty)));
                 }
                 if let Some((value, ty)) = self.built_in(call)? {
                     return Ok((Operand::One(value), Ty::One(ty)));
@@ -1667,16 +1691,59 @@ impl Checker<'_> {
         Ok((value, binding.ty))
     }
 
-    /// `Name(...)`, with a value for each field.
+    /// `Name(...)`, with a value for each field that needs one. Values with the name of a field in front come last.
     fn new_struct(&mut self, call: &ast::Call, index: usize) -> Result<Operand> {
-        let types: Vec<Ty> = self.structs[index].fields.iter().map(|(_, ty)| *ty).collect();
-        if types.len() != call.args.len() {
+        let Struct { name, fields, mut defaults, .. } = self.structs[index].clone();
+        let is_plain = call.labels.iter().all(Option::is_none) && defaults.iter().all(Option::is_none);
+        if call.args.len() > fields.len() || is_plain && call.args.len() < fields.len() {
             let example = self.example(index);
-            let message = format!("`{}` needs a value for each field, as in `{example}`", call.name.text);
-            return fail(call.name.span, message);
+            return fail(call.name.span, format!("`{name}` needs a value for each field, as in `{example}`"));
         }
-        let values = call.args.iter().zip(types).map(|(value, ty)| self.expect_any(value, ty));
-        Ok(Operand::Struct(StructValue::New(values.collect::<Result<_>>()?)))
+        let mut values: Vec<Option<Operand>> = fields.iter().map(|_| None).collect();
+        let mut order = Vec::new();
+        for (position, (value, label)) in call.args.iter().zip(&call.labels).enumerate() {
+            let field = match label {
+                None if call.labels[..position].iter().any(Option::is_some) => {
+                    let message =
+                        "this value needs the name of its field too, because one before it has a name";
+                    return fail(value.span, message);
+                }
+                None => position,
+                Some(label) => {
+                    // For the error if there is none.
+                    self.field(Ty::Struct(index), label)?;
+                    fields.iter().position(|(name, _)| *name == label.text).expect("it was just found")
+                }
+            };
+            if let (Some(label), Some(_)) = (label, &values[field]) {
+                return fail(label.span, format!("`{}` already has a value", label.text));
+            }
+            values[field] = Some(self.expect_any(value, fields[field].1)?);
+            order.push(field);
+        }
+        for (field, value) in values.iter_mut().enumerate().filter(|(_, value)| value.is_none()) {
+            *value = defaults[field].take();
+            order.push(field);
+            if value.is_none() {
+                let field = &fields[field].0;
+                let message =
+                    format!("`{name}` also needs a value for `{field}`, as in `{name}({field}: ...)`");
+                return fail(call.name.span, message);
+            }
+        }
+        let values = values.into_iter().map(|value| value.expect("the missing ones are filled in"));
+        Ok(Operand::Struct(StructValue::New(values.collect(), order)))
+    }
+
+    /// Fails if a call to a function has the names of fields in it.
+    fn check_labels(&self, call: &ast::Call) -> Result<()> {
+        match call.labels.iter().flatten().next() {
+            Some(label) if !self.declared_structs.contains_key(call.name.text.as_str()) => {
+                let message = "only structs take names in front of their values, as in `Point(x: 1, y: 2)`";
+                fail(label.span, message)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// `==` or `!=`. Two texts are only equal if they are exactly the same, though Scratch would say that "07" is "7"
@@ -2169,7 +2236,7 @@ fn part(value: StructValue, range: Range<usize>, ty: Ty) -> Operand {
         StructValue::Part(value, all) => {
             StructValue::Part(value, all.start + range.start..all.start + range.end)
         }
-        StructValue::New(_) | StructValue::Call(_) => StructValue::Part(Box::new(value), range),
+        StructValue::New(..) | StructValue::Call(_) => StructValue::Part(Box::new(value), range),
     };
     if matches!(ty, Ty::Struct(_)) {
         return Operand::Struct(value);
@@ -2179,7 +2246,7 @@ fn part(value: StructValue, range: Range<usize>, ty: Ty) -> Operand {
         StructValue::Params(range) => Expr::Param(range.start),
         StructValue::Item(lists, index) => Expr::Item(lists[0], index),
         StructValue::Part(value, range) => Expr::Part(value, range.start),
-        StructValue::New(_) | StructValue::Call(_) => unreachable!("these were wrapped above"),
+        StructValue::New(..) | StructValue::Call(_) => unreachable!("these were wrapped above"),
     })
 }
 
@@ -2187,7 +2254,7 @@ fn part(value: StructValue, range: Range<usize>, ty: Ty) -> Operand {
 fn is_written_out(value: &Operand) -> bool {
     match value {
         Operand::One(value) => matches!(value, Expr::Number(_) | Expr::Text(_) | Expr::Bool(_)),
-        Operand::Struct(StructValue::New(fields)) => fields.iter().all(is_written_out),
+        Operand::Struct(StructValue::New(fields, _)) => fields.iter().all(is_written_out),
         Operand::Struct(_) => false,
     }
 }
@@ -2196,7 +2263,7 @@ fn is_written_out(value: &Operand) -> bool {
 fn single_values(value: Operand) -> Vec<Expr> {
     match value {
         Operand::One(value) => vec![value],
-        Operand::Struct(StructValue::New(fields)) => fields.into_iter().flat_map(single_values).collect(),
+        Operand::Struct(StructValue::New(fields, _)) => fields.into_iter().flat_map(single_values).collect(),
         Operand::Struct(value) => unreachable!("not written out: {value:?}"),
     }
 }

@@ -41,7 +41,15 @@ pub enum Item {
 #[derive(Debug)]
 pub struct Struct {
     pub name: Name,
-    pub fields: Vec<Param>,
+    pub fields: Vec<Field>,
+}
+
+/// `num x;`, or `num x = 1;` for a field that can be left out.
+#[derive(Debug)]
+pub struct Field {
+    pub name: Name,
+    pub ty: TypeName,
+    pub default: Option<Expr>,
 }
 
 /// `on name(args) { body }`
@@ -69,7 +77,7 @@ pub struct Name {
     pub span: Span,
 }
 
-/// A parameter of a function, or a field of a struct.
+/// A parameter of a function.
 #[derive(Debug)]
 pub struct Param {
     pub name: Name,
@@ -137,6 +145,8 @@ pub enum StmtKind {
 pub struct Call {
     pub name: Name,
     pub args: Vec<Expr>,
+    /// For each argument, the field in front of it, as in `Point(x: 1)`. Only structs can have those.
+    pub labels: Vec<Option<Name>>,
 }
 
 #[derive(Debug)]

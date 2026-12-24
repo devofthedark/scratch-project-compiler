@@ -1,8 +1,8 @@
 //! Recursive descent, with precedence climbing for operators.
 
 use super::ast::{
-    BinaryOp, Call, Event, Expr, ExprKind, Function, Item, Name, Param, Place, Stmt, StmtKind, Struct, Type,
-    TypeName,
+    BinaryOp, Call, Event, Expr, ExprKind, Field, Function, Item, Name, Param, Place, Stmt, StmtKind, Struct,
+    Type, TypeName,
 };
 use super::lexer::tokenize;
 use super::token::{Token, TokenKind};
@@ -109,13 +109,9 @@ impl Parser {
             if self.at("[") {
                 return fail(self.peek().span, "a struct cannot hold a list");
             }
-            fields.push(Param { name: self.expect_name("the name of the field")?, ty });
-            if self.at("=") {
-                return fail(
-                    self.peek().span,
-                    format!("fields get their values when a struct is created, as in `{}(...)`", name.text),
-                );
-            }
+            let name = self.expect_name("the name of the field")?;
+            let default = self.accept("=").map(|_| self.expression()).transpose()?;
+            fields.push(Field { name, ty, default });
             self.end_of_statement()?;
         }
         if fields.is_empty() {
@@ -181,8 +177,11 @@ impl Parser {
     fn event(&mut self) -> Result<Event> {
         self.expect("on")?;
         let name = self.expect_name("an event, such as `started`")?;
-        let Call { name, args } =
-            if self.at("(") { self.call(name)? } else { Call { name, args: Vec::new() } };
+        let Call { name, args, labels } =
+            if self.at("(") { self.call(name)? } else { Call { name, args: Vec::new(), labels: Vec::new() } };
+        if let Some(label) = labels.iter().flatten().next() {
+            return fail(label.span, "an event does not take names in front of its values");
+        }
         Ok(Event { name, args, body: self.block()? })
     }
 
@@ -469,9 +468,14 @@ impl Parser {
 
     fn call(&mut self, name: Name) -> Result<Call> {
         self.expect("(")?;
-        let mut args = Vec::new();
+        let (mut args, mut labels) = (Vec::new(), Vec::new());
         if self.accept(")").is_none() {
             loop {
+                let is_label =
+                    self.tokens.get(self.pos + 1).is_some_and(|next| next.kind == TokenKind::Symbol(":"));
+                let label = if is_label { Some(self.expect_name("the name of a field")?) } else { None };
+                self.accept(":");
+                labels.push(label);
                 args.push(self.expression()?);
                 if self.accept(")").is_some() {
                     break;
@@ -479,7 +483,7 @@ impl Parser {
                 self.accept(",").ok_or_else(|| self.expected("`,` or `)`"))?;
             }
         }
-        Ok(Call { name, args })
+        Ok(Call { name, args, labels })
     }
 
     fn expression(&mut self) -> Result<Expr> {
@@ -732,7 +736,13 @@ mod tests {
         assert!(error("struct A { num x;").contains("never closed"));
         assert!(error("struct A { num x; };").contains("no `;` after"));
         assert!(error("struct A { num x, num y; }").starts_with("expected `;`, found `,`"));
-        assert!(error("struct A { num x = 1; }").contains("when a struct is created"));
+        assert!(parse("struct A { num x = 1; } struct B { A a = A(2); str s = \"\"; }").is_ok());
+        assert!(error("struct A { num x =; }").starts_with("expected a value"));
+        assert!(parse("a = A(1, y: 2, z: A(x: 3)); f(x: 1);").is_ok());
+        assert!(error("a = A(1: 2);").starts_with("expected the name of a field, found `1`"));
+        assert!(error("a = A(x: );").starts_with("expected a value"));
+        assert!(error("a = A(x: y: 1);").starts_with("expected `,` or `)`, found `:`"));
+        assert!(error("on received(x: \"a\") { }").contains("does not take names"));
         assert!(error("struct A { num[] x; }").contains("cannot hold a list"));
         assert!(error("struct A { x; }").starts_with("expected the name of the field, found `;`"));
         assert!(error("on started { struct A { num x; } }").contains("at the top level"));

@@ -1248,7 +1248,13 @@ impl Lowerer<'_> {
                 lists.into_iter().map(|list| Value::Item(list, Box::new(position.clone()))).collect()
             }
             StructValue::Params(range) => range.clone().map(|index| params.value(index)).collect(),
-            StructValue::New(fields) => self.operands(fields, params, out),
+            StructValue::New(fields, order) => {
+                let mut values = vec![Vec::new(); fields.len()];
+                for field in order {
+                    values[*field] = self.operand(&fields[*field], params, out);
+                }
+                values.concat()
+            }
             StructValue::Part(value, range) => {
                 self.struct_values(value, is_last, params, out)[range.clone()].to_vec()
             }
@@ -1585,7 +1591,7 @@ impl Lowerer<'_> {
                 Piece::Struct(StructValue::Params(range)) => (1, range.len()),
                 // The position can be worked out again for each part if it is small.
                 Piece::Struct(StructValue::Item(lists, _)) => (2, 4 * lists.len()),
-                Piece::Struct(StructValue::New(_) | StructValue::Part(..)) => (0, 0),
+                Piece::Struct(StructValue::New(..) | StructValue::Part(..)) => (0, 0),
                 Piece::Struct(StructValue::Call(call)) => (*self.sizes.get(call.function.0)?)?,
                 Piece::One(expr) => self.own_size(expr)?,
             };
