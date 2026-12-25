@@ -663,6 +663,31 @@ fn position_of(str text, str part) -> num {
     return 0;
 }
 
+fn starts_with(str text, str part) -> bool {
+    let same = 0;
+    while (same < length(part) && letter_of(same + 1, text) == letter_of(same + 1, part)) {
+        same++;
+    }
+    return same == length(part);
+}
+
+fn ends_with(str text, str part) -> bool {
+    let start = length(text) - length(part);
+    let same = 0;
+    while (same < length(part) && letter_of(start + same + 1, text) == letter_of(same + 1, part)) {
+        same++;
+    }
+    return same == length(part);
+}
+
+fn repeat_text(str text, num count) -> str {
+    let result = "";
+    repeat (count) {
+        result += text;
+    }
+    return result;
+}
+
 fn replace(str text, str old, str new) -> str {
     let result = "";
     let i = 1;
@@ -749,6 +774,21 @@ fn to_uppercase(str text) -> str {
     return result;
 }
 
+// Scratch has no block for these. The text has the letters with the codes 32 to 126, in that order.
+fn letter_from_code(num code) -> str [stdcall] {
+    return __scratch_stdcall_hook_return("operator_letter_of", "LETTER", code - 31, "STRING", " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~");
+}
+
+fn code_of(str letter) -> num {
+    let first = letter_of(1, letter);
+    for (let code = 32; code < 127; code++) {
+        if (letter_from_code(code) == first) {
+            return code;
+        }
+    }
+    return 0;
+}
+
 fn min(num a, num b) -> num {
     if (a < b) {
         return a;
@@ -761,6 +801,26 @@ fn max(num a, num b) -> num {
         return a;
     }
     return b;
+}
+
+fn clamp(num n, num lowest, num highest) -> num {
+    if (n < lowest) {
+        return lowest;
+    }
+    if (n > highest) {
+        return highest;
+    }
+    return n;
+}
+
+fn sign(num n) -> num {
+    if (n > 0) {
+        return 1;
+    }
+    if (n < 0) {
+        return -1;
+    }
+    return 0;
 }
 
 fn pi() -> num {
@@ -850,6 +910,42 @@ fn pow(num base, num power) -> num {
         return 1 / result;
     }
     return result;
+}
+
+// Dividing by 10, 100 and so on is more exact than multiplying with 0.1 or 0.01.
+fn round(num n, num places) -> num {
+    let scale = tenpow(abs(places));
+    if (places < 0) {
+        return round(n / scale) * scale;
+    }
+    return round(n * scale) / scale;
+}
+
+// The angle of the way from (0, 0) to a point. Unlike `atan(y / x)`, it knows on which side the point is.
+fn atan2(num y, num x) -> num {
+    if (x == 0) {
+        return sign(y) * 90;
+    }
+    if (x > 0) {
+        return atan(y / x);
+    }
+    if (y < 0) {
+        return atan(y / x) - 180;
+    }
+    return atan(y / x) + 180;
+}
+
+// Color
+
+// A color as the blocks for it take it, such as "#ff0000".
+fn rgb(num red, num green, num blue) -> str {
+    let left = round(clamp(red, 0, 255)) * 65536 + round(clamp(green, 0, 255)) * 256 + round(clamp(blue, 0, 255));
+    let digits = "";
+    repeat (6) {
+        digits = letter_of(left % 16 + 1, "0123456789abcdef") + digits;
+        left = floor(left / 16);
+    }
+    return "#" + digits;
 }
 
 // Lists. The ones that work for every type are in `lists.spc`.

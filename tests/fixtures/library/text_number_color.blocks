@@ -1,0 +1,62 @@
+define "%s is the same text as %s" (text, other) at once
+  data_setvariableto VALUE=0 VARIABLE=letter number
+  control_if CONDITION=(operator_equals OPERAND1=(operator_join STRING1="x" STRING2=@text) OPERAND2=(operator_join STRING1="x" STRING2=@other))
+    data_setvariableto VALUE=1 VARIABLE=letter number
+    data_setvariableto VALUE=(data_itemnumoflist ITEM=(operator_letter_of LETTER=$letter number STRING=@text) LIST=all letters) VARIABLE=place in alphabet
+    control_repeat_until CONDITION=(operator_or OPERAND1=(operator_gt OPERAND1=$letter number OPERAND2=(operator_length STRING=@text)) OPERAND2=(operator_not OPERAND=(operator_and OPERAND1=(operator_equals OPERAND1=(operator_letter_of LETTER=$letter number STRING=@text) OPERAND2=(operator_letter_of LETTER=$letter number STRING=@other)) OPERAND2=(operator_equals OPERAND1=(sensing_of OBJECT=(operator_join STRING1=(data_itemoflist INDEX=$place in alphabet LIST=letters before) STRING2=(operator_join STRING1=(operator_letter_of LETTER=$letter number STRING=@text) STRING2=(data_itemoflist INDEX=$place in alphabet LIST=letters after))) PROPERTY="costume #") OPERAND2=(sensing_of OBJECT=(operator_join STRING1=(data_itemoflist INDEX=$place in alphabet LIST=letters before) STRING2=(operator_join STRING1=(operator_letter_of LETTER=$letter number STRING=@other) STRING2=(data_itemoflist INDEX=$place in alphabet LIST=letters after))) PROPERTY="costume #")))))
+      data_changevariableby VALUE=1 VARIABLE=letter number
+      data_setvariableto VALUE=(data_itemnumoflist ITEM=(operator_letter_of LETTER=$letter number STRING=@text) LIST=all letters) VARIABLE=place in alphabet
+  data_setvariableto VALUE=(operator_gt OPERAND1=$letter number OPERAND2=(operator_length STRING=@text)) VARIABLE=return value
+define "clamp %s %s %s" (n, lowest, highest) at once
+  control_if CONDITION=(operator_lt OPERAND1=@n OPERAND2=@lowest)
+    data_setvariableto VALUE=@lowest VARIABLE=return value
+    control_stop STOP_OPTION="this script"
+  control_if CONDITION=(operator_gt OPERAND1=@n OPERAND2=@highest)
+    data_setvariableto VALUE=@highest VARIABLE=return value
+    control_stop STOP_OPTION="this script"
+  data_setvariableto VALUE=@n VARIABLE=return value
+define "rgb %s %s %s" (red, green, blue) at once
+  procedures_call "clamp %s %s %s" arg_0=@red arg_1=0 arg_2=255
+  data_setvariableto VALUE=$return value VARIABLE=rgb.temp 1
+  procedures_call "clamp %s %s %s" arg_0=@green arg_1=0 arg_2=255
+  data_setvariableto VALUE=$return value VARIABLE=rgb.temp 2
+  procedures_call "clamp %s %s %s" arg_0=@blue arg_1=0 arg_2=255
+  data_setvariableto VALUE=(operator_add NUM1=(operator_add NUM1=(operator_multiply NUM1=(operator_round NUM=$rgb.temp 1) NUM2=65536) NUM2=(operator_multiply NUM1=(operator_round NUM=$rgb.temp 2) NUM2=256)) NUM2=(operator_round NUM=$return value)) VARIABLE=rgb.left
+  data_setvariableto VALUE="" VARIABLE=rgb.digits
+  control_repeat TIMES=6
+    data_setvariableto VALUE=(operator_join STRING1=(operator_letter_of LETTER=(operator_add NUM1=(operator_mod NUM1=$rgb.left NUM2=16) NUM2=1) STRING="0123456789abcdef") STRING2=$rgb.digits) VARIABLE=rgb.digits
+    data_setvariableto VALUE=(operator_mathop NUM=(operator_divide NUM1=$rgb.left NUM2=16) OPERATOR="floor") VARIABLE=rgb.left
+  data_setvariableto VALUE=(operator_join STRING1="#" STRING2=$rgb.digits) VARIABLE=return value
+define "round %s %s" (n, places) at once
+  data_setvariableto VALUE=(operator_mathop NUM=(operator_mathop NUM=@places OPERATOR="abs") OPERATOR="10 ^") VARIABLE=round.scale
+  control_if CONDITION=(operator_lt OPERAND1=@places OPERAND2=0)
+    data_setvariableto VALUE=(operator_multiply NUM1=(operator_round NUM=(operator_divide NUM1=@n NUM2=$round.scale)) NUM2=$round.scale) VARIABLE=return value
+    control_stop STOP_OPTION="this script"
+  data_setvariableto VALUE=(operator_divide NUM1=(operator_round NUM=(operator_multiply NUM1=@n NUM2=$round.scale)) NUM2=$round.scale) VARIABLE=return value
+define "starts_with %s %s" (text, part) at once
+  data_setvariableto VALUE=0 VARIABLE=starts_with.same
+  data_setvariableto VALUE=(operator_lt OPERAND1=$starts_with.same OPERAND2=(operator_length STRING=@part)) VARIABLE=starts_with.temp 1
+  control_if CONDITION=(operator_equals OPERAND1=$starts_with.temp 1 OPERAND2="true")
+    procedures_call "%s is the same text as %s" arg_0=(operator_letter_of LETTER=(operator_add NUM1=$starts_with.same NUM2=1) STRING=@text) arg_1=(operator_letter_of LETTER=(operator_add NUM1=$starts_with.same NUM2=1) STRING=@part)
+    data_setvariableto VALUE=$return value VARIABLE=starts_with.temp 1
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$starts_with.temp 1 OPERAND2="true"))
+    data_changevariableby VALUE=1 VARIABLE=starts_with.same
+    data_setvariableto VALUE=(operator_lt OPERAND1=$starts_with.same OPERAND2=(operator_length STRING=@part)) VARIABLE=starts_with.temp 1
+    control_if CONDITION=(operator_equals OPERAND1=$starts_with.temp 1 OPERAND2="true")
+      procedures_call "%s is the same text as %s" arg_0=(operator_letter_of LETTER=(operator_add NUM1=$starts_with.same NUM2=1) STRING=@text) arg_1=(operator_letter_of LETTER=(operator_add NUM1=$starts_with.same NUM2=1) STRING=@part)
+      data_setvariableto VALUE=$return value VARIABLE=starts_with.temp 1
+  data_setvariableto VALUE=(operator_equals OPERAND1=$starts_with.same OPERAND2=(operator_length STRING=@part)) VARIABLE=return value
+event_whenflagclicked
+  procedures_call "rgb %s %s %s" arg_0=255 arg_1=0 arg_2=(motion_xposition)
+  pen_setPenColorToColor COLOR=$return value
+  procedures_call "rgb %s %s %s" arg_0=0 arg_1=0 arg_2=0
+  data_setvariableto VALUE=(sensing_touchingcolor COLOR=$return value) VARIABLE=temp 2
+  control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$temp 2 OPERAND2="true"))
+    procedures_call "starts_with %s %s" arg_0=(sensing_answer) arg_1="a"
+    data_setvariableto VALUE=$return value VARIABLE=temp 2
+  control_if CONDITION=(operator_equals OPERAND1=$temp 2 OPERAND2="true")
+    looks_say MESSAGE=(operator_letter_of LETTER=#34 STRING=" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~")
+  procedures_call "round %s %s" arg_0=(motion_xposition) arg_1=1
+  motion_setx X=$return value
+  procedures_call "clamp %s %s %s" arg_0=(motion_yposition) arg_1=-100 arg_2=100
+  motion_sety Y=$return value

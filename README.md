@@ -726,7 +726,7 @@ again, so most scripts that draw begin with `erase_all();` and `pen_up();`.
 | `pen_down()`, `pen_up()` | * Start or stop drawing |
 | `stamp()` | * Draw a picture of the sprite where it is |
 | `erase_all()` | Remove everything that was drawn, by any sprite |
-| `set_pen_color(str)` | * Choose a color, written like `"#ff0000"` |
+| `set_pen_color(str)` | * Choose a color, written like `"#ff0000"`, or [worked out with `rgb`](#colors) |
 | `set_pen_effect_to(str, num)`, `change_pen_effect_by(str, num)` | * `"color"`, `"saturation"`, `"brightness"` or `"transparency"`, from 0 to 100 |
 | `set_pen_size(num)`, `change_pen_size_by(num)` | * Set or change how thick the line is |
 
@@ -911,8 +911,12 @@ on clicked { score++; }
 | `min(num[]) -> num`, `max(num[]) -> num`, `sum(num[]) -> num` | The smallest or largest number in a [list](#lists), or all of them added up |
 | `pi() -> num` | 3.14159... |
 | `round(num) -> num`, `floor(num) -> num`, `ceil(num) -> num`, `abs(num) -> num` | Round to the nearest, down or up, or remove the sign |
+| `round(num, num) -> num` | Round to a number of places after the point, so `round(3.14159, 2)` is 3.14. With `-2`, it rounds to hundreds |
+| `clamp(num, num, num) -> num` | The first number, but not less than the second or more than the third, as in `clamp(x, 0, 100)` |
+| `sign(num) -> num` | 1 for a number above 0, -1 for one below, or 0 |
 | `pow(num, num) -> num`, `sqrt(num) -> num` | Powers and square roots |
 | `sin(num) -> num`, `cos(num) -> num`, `tan(num) -> num`, `asin(num) -> num`, `acos(num) -> num`, `atan(num) -> num` | In degrees |
+| `atan2(num, num) -> num` | The angle of a point, from its `y` and `x`, in degrees from -180 to 180. Directions in Scratch start at the top, so to face something that is `dx` to the right and `dy` up, write `set_direction(atan2(dx, dy))` |
 | `ln(num) -> num`, `log(num) -> num`, `epow(num) -> num`, `tenpow(num) -> num` | Logarithms, and powers of e and 10 |
 | `apply_mathop(str, num) -> num` | The Scratch block behind most of these, such as `apply_mathop("sqrt", 9)` |
 | `length(str) -> num`, `letter_of(num, str) -> str`, `contains(str, str) -> bool` | Work with text. The first letter is number 1, and `contains` is exact, as with `==` |
@@ -920,12 +924,27 @@ on clicked { score++; }
 | `to_lowercase(str) -> str`, `to_uppercase(str) -> str` | Change all letters, as in `to_uppercase("Hi 5!")`, which is `"HI 5!"` |
 | `substring(str, num, num) -> str` | The letters from one number to another, so `substring("hello", 2, 4)` is `"ell"` |
 | `position_of(str, str) -> num` | The number of the letter where the second text starts in the first, or 0 if it is not there |
+| `starts_with(str, str) -> bool`, `ends_with(str, str) -> bool` | Whether the second text is at the start or end of the first |
+| `repeat_text(str, num) -> str` | A text several times, so `repeat_text("ab", 3)` is `"ababab"` |
 | `replace(str, str, str) -> str` | Replace a text wherever it is, as in `replace("a-b-c", "-", " ")`, which is `"a b c"` |
 | `trim(str) -> str` | Remove spaces and line breaks from the start and end |
 | `split(str, str) -> str[]` | Cut a text into a list, as in `split("Ann,Bo", ",")`. With `""`, every letter is an item |
 | `comes_before(str, str) -> bool` | Whether the first text is earlier in alphabetical order. `"A"` and `"a"` count as the same, and letters such as `"é"` come after `"z"` |
+| `code_of(str) -> num`, `letter_from_code(num) -> str` | The character code of the first letter, and back, so `code_of("A")` is 65 and `letter_from_code(65)` is `"A"` |
 
-`position_of`, `replace` and `split` are exact, as with `==`.
+`position_of`, `starts_with`, `ends_with`, `replace` and `split` are exact, as with `==`.
+
+The character codes are the ones from 32 to 126: the letters from A to Z, digits, space and the usual punctuation. For any
+other letter, such as `"é"`, `code_of` gives 0, and `letter_from_code` gives an empty text for any other number.
+
+### Colors
+
+| Function | What it does |
+|---|---|
+| `rgb(num, num, num) -> str` | A color made of red, green and blue, from 0 to 255 each, so `rgb(255, 128, 0)` is `"#ff8000"` |
+
+It works wherever a function takes a color, as in `set_pen_color(rgb(heat, 0, 255 - heat))` or `touching_color(rgb(r, g, b))`.
+Numbers outside 0 to 255 count as the closest one.
 
 ### Other blocks
 
