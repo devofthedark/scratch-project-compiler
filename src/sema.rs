@@ -5418,6 +5418,19 @@ impl Checker<'_> {
         Ok(if version.is_some() { Ok(version) } else { found })
     }
 
+    /// Whether there is no function with this name at all, whatever it takes.
+    fn is_unknown_function(&self, name: &str) -> bool {
+        let mut built_in = LIST_FUNCTIONS.iter().chain(&GENERIC_FUNCTIONS);
+        !built_in.any(|(other, _)| *other == name)
+            && !self.is_generic(name)
+            && !self.functions.iter().any(|function| function.name == name && self.can_see(function))
+    }
+
+    /// Whether this is a list, or a field of all items of one, as in `enemies.hp`.
+    fn leads_to_list(&self, expr: &ast::Expr) -> bool {
+        self.looks_like_list(expr) || expr.path().is_some_and(|path| self.list_at(&path).is_some())
+    }
+
     /// Resolves a call that is a statement of its own.
     fn whole_call(&mut self, call: &ast::Call) -> Result<Callee> {
         self.statement_call = Some(call.name.span.start);
@@ -5445,7 +5458,19 @@ impl Checker<'_> {
         let mut types = Vec::new();
         let mut places = Vec::new();
         let mut rows = Vec::new();
+        let is_unknown = self.is_unknown_function(&name.text);
+        // Whether `types` has all of them.
+        let mut has_types = true;
         for (index, arg) in call.args.iter().enumerate() {
+            // The function is the mistake, and not that this is a list.
+            if is_unknown && self.leads_to_list(arg) {
+                match self.guess(arg) {
+                    Some((ty, true)) => types.push(Taken { ty, kind: TakenKind::List }),
+                    Some((ty, false)) => types.push(Taken { ty, kind: TakenKind::Value }),
+                    None => has_types = false,
+                }
+                continue;
+            }
             let is_named = |function: &&Function| function.name == name.text && self.can_see(function);
             let functions = self.functions.iter().filter(is_named);
             let taken = functions.filter_map(|function| function.types.get(index));
@@ -5521,7 +5546,8 @@ impl Checker<'_> {
             }
         };
         let Some(id) = found else {
-            let mut message = format!("function `{}` does not exist", self.signature(&name.text, &types));
+            let called = if has_types { self.signature(&name.text, &types) } else { name.text.clone() };
+            let mut message = format!("function `{called}` does not exist");
             let similar: Vec<String> = self
                 .functions
                 .iter()
@@ -6527,11 +6553,36 @@ fn conversion_hint(expected: Type, found: Type) -> &'static str {
     }
 }
 
-/// A `while` body may be skipped, and so may one half of an `if`, so an `if` only counts if both halves return.
+/// Whether the end of these statements is never reached without a `return`. The body of most loops may be skipped, and so
+/// may one half of an `if`, so an `if` only counts if both halves return.
 fn always_returns(statements: &[Stmt]) -> bool {
+    let is_true = |condition: &Expr| matches!(known(condition), Some(Expr::Bool(true)));
     statements.iter().any(|statement| match statement {
         Stmt::Return(_) => true,
         Stmt::If(_, body, otherwise) => always_returns(body) && always_returns(otherwise),
+        // Only a `return` leaves an endless loop without a `break`.
+        Stmt::While(condition, body) => is_true(condition) && !can_leave(body, false),
+        Stmt::For { condition, body, .. } if is_true(condition) => !can_leave(body, false),
+        // A `do` loop, whose first round always runs.
+        Stmt::For { start, condition: Expr::Variable(again), step, body, is_own: true } => {
+            let sets_true = |statement: &Stmt| {
+                matches!(statement, Stmt::Set(ids, Operand::One(value), _) if ids[..] == [*again] && is_true(value))
+            };
+            sets_true(start)
+                && (sets_true(step) && !can_leave(body, false)
+                    || always_returns(body) && !can_leave(body, true))
+        }
+        _ => false,
+    })
+}
+
+/// Whether a `break` in the body of a loop can leave that loop. With `or_round`, a `continue` counts too.
+fn can_leave(body: &[Stmt], or_round: bool) -> bool {
+    body.iter().any(|statement| match statement {
+        Stmt::Break => true,
+        Stmt::Continue => or_round,
+        Stmt::If(_, body, otherwise) => can_leave(body, or_round) || can_leave(otherwise, or_round),
+        // The ones in another loop are about that one.
         _ => false,
     })
 }
