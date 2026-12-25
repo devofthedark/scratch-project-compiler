@@ -126,6 +126,10 @@ project is stopped, for example in the editor before the green flag is clicked.
 - A call to a function that only returns a small calculation, such as `add` at the top, costs nothing: the calculation
   goes where the call was, and that is also what you see in the editor. This does not happen if the statement calls
   another function that has to run first, or for blocks that wait, such as `sleep`, or if it compares texts.
+- `// text` is a comment up to the end of the line, and `/* text */` can go over several lines. Large and small numbers
+  can be written as `1.5e6` and `2e-3`.
+- Names can have letters of every language in them, as in `größe` or `点数`, and also digits and `_`. Upper and lower case
+  matter.
 - Calculations with only written-out values, such as `60 * 60 * 24`, are done by `spc`, so the editor shows `86400`. Code
   that can never run, as in `if (1 > 2) { }`, is left out.
 - A function that no `on` block uses, directly or through other functions, is left out of the project, and `spc` warns

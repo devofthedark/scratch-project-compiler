@@ -1,3 +1,5 @@
+use unicode_ident::{is_xid_continue, is_xid_start};
+
 use super::token::{KEYWORDS, SYMBOLS, Token, TokenKind};
 use crate::diagnostics::{Result, Span, fail};
 
@@ -8,7 +10,7 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>> {
     lexer.accept("\u{feff}");
     loop {
         let previous_end = lexer.pos;
-        lexer.skip_blank();
+        lexer.skip_blank()?;
         let start = lexer.pos;
         let on_new_line = source[previous_end..start].contains('\n');
         let kind = lexer.next_kind()?;
@@ -49,13 +51,21 @@ impl<'a> Lexer<'a> {
         taken
     }
 
-    fn skip_blank(&mut self) {
+    /// Skips spaces and comments.
+    fn skip_blank(&mut self) -> Result<()> {
         loop {
             self.take_while(|c| c.is_ascii_whitespace() || c == '\u{b}');
-            if !self.rest().starts_with("//") {
-                return;
+            let start = self.pos;
+            if self.accept("/*") {
+                let Some(length) = self.rest().find("*/") else {
+                    return fail(self.span_from(start), "this comment is missing its closing `*/`");
+                };
+                self.pos += length + 2;
+            } else if self.accept("//") {
+                self.take_while(|c| !matches!(c, '\n' | '\r'));
+            } else {
+                return Ok(());
             }
-            self.take_while(|c| !matches!(c, '\n' | '\r'));
         }
     }
 
@@ -70,8 +80,15 @@ impl<'a> Lexer<'a> {
         if first == '"' {
             return self.text();
         }
-        if first.is_ascii_alphabetic() || first == '_' {
-            let word = self.take_while(|c| c.is_ascii_alphanumeric() || c == '_');
+        if is_xid_start(first) || first == '_' {
+            let word = self.take_while(|c| is_xid_continue(c) && !is_accent(c));
+            let start = self.pos;
+            if let Some(accent) = self.rest().chars().next().filter(|c| is_accent(*c)) {
+                self.pos += accent.len_utf8();
+                let message = "the accent on this letter is a character of its own, so the name would look like \
+                               another one without being the same; type the letter again";
+                return fail(self.span_from(start), message);
+            }
             let keyword = KEYWORDS.iter().find(|keyword| **keyword == word);
             return Ok(keyword.map_or_else(|| TokenKind::Identifier(word.into()), |k| TokenKind::Symbol(k)));
         }
@@ -99,11 +116,18 @@ impl<'a> Lexer<'a> {
 
     fn number(&mut self) -> Result<TokenKind> {
         let start = self.pos;
-        let text = self.take_while(|c| c.is_ascii_digit() || c == '.');
-        if text.matches('.').count() > 1 {
+        let digits = self.take_while(|c| c.is_ascii_digit() || c == '.');
+        if digits.matches('.').count() > 1 {
             return fail(self.span_from(start), "a number cannot have more than one `.`");
         }
-        let value: f64 = text.parse().expect("digits with at most one dot are a number");
+        if let Some(exponent) = self.rest().strip_prefix(['e', 'E'])
+            && exponent.strip_prefix(['+', '-']).unwrap_or(exponent).starts_with(|c: char| c.is_ascii_digit())
+        {
+            self.pos += 2;
+            self.take_while(|c| c.is_ascii_digit());
+        }
+        let text = &self.source[start..self.pos];
+        let value: f64 = text.parse().expect("digits with at most one dot and an exponent are a number");
         if value.is_infinite() {
             return fail(self.span_from(start), "this number is too large");
         }
@@ -183,6 +207,12 @@ impl<'a> Lexer<'a> {
     }
 }
 
+/// Whether this goes on top of the letter before it. Most letters with an accent are also a single character, which looks
+/// the same and is what keyboards type.
+fn is_accent(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{36f}')
+}
+
 const CONTROL_CHARACTER_MESSAGE: &str = "text cannot contain this control character";
 const NOT_UTF8_MESSAGE: &str = "this character cannot be read; save the file as UTF-8";
 
@@ -228,6 +258,19 @@ mod tests {
             [a(), Symbol("<="), Symbol("-"), Number(1.0), a(), Symbol("="), Symbol("!"), a(), EndOfFile]
         );
         assert_eq!(kinds("a//b\n//c"), [a(), EndOfFile]);
+        assert_eq!(kinds("a/* b // */a/***//*\n/* */"), [a(), a(), EndOfFile]);
+        assert!(message("a /* b").contains("missing its closing `*/`"));
+        assert!(message("/*/").contains("missing its closing `*/`"));
+    }
+
+    #[test]
+    fn names() {
+        for name in ["größe", "Ärger", "счёт", "点数", "संख्या", "_é1"] {
+            assert_eq!(kinds(name), [TokenKind::Identifier(name.into()), TokenKind::EndOfFile]);
+        }
+        assert!(message("gro\u{308}ße").contains("type the letter again"));
+        assert!(message("\u{308}").contains("unknown character"));
+        assert!(message("a🐱").contains("unknown character `🐱`"));
     }
 
     #[test]
@@ -236,6 +279,18 @@ mod tests {
             kinds("1. .5 007"),
             [TokenKind::Number(1.0), TokenKind::Number(0.5), TokenKind::Number(7.0), TokenKind::EndOfFile]
         );
+        assert_eq!(
+            kinds("1e5 2.5E-3 .5e+1"),
+            [1e5, 0.0025, 5.0]
+                .map(TokenKind::Number)
+                .into_iter()
+                .chain([TokenKind::EndOfFile])
+                .collect::<Vec<_>>()
+        );
+        let letter = || TokenKind::Identifier("e".into());
+        assert_eq!(kinds("1e")[1], letter());
+        assert_eq!(kinds("1e+")[1], letter());
+        assert!(message("1e999").contains("too large"));
         assert!(message("1.2.3").contains("more than one"));
         assert!(message(&"9".repeat(400)).contains("too large"));
         assert!(message("a ? b").contains("unknown character `?`"));

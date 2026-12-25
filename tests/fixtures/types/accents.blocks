@@ -1,0 +1,8 @@
+define "zähle %s" (schritt)
+  data_changevariableby VALUE=@schritt VARIABLE=größe
+  data_setvariableto VALUE=(operator_multiply NUM1=$größe NUM2=2) VARIABLE=größe
+  looks_say MESSAGE=$名前
+event_whenflagclicked
+  data_setvariableto VALUE=1500 VARIABLE=größe
+  data_setvariableto VALUE="é" VARIABLE=名前
+  procedures_call "zähle %s" arg_0=0.01
