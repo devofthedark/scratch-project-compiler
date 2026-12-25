@@ -1786,13 +1786,20 @@ impl Checker<'_> {
         Ok(checked)
     }
 
-    /// Whether this is one of the functions for lists. They only count as that if they are given one, so scripts can
-    /// have their own functions with these names.
-    fn is_wait(&self, call: &ast::Call) -> bool {
-        // As with the library, a function of the script itself is used instead.
-        call.name.text == WAIT_UNTIL && !self.declared.contains(WAIT_UNTIL)
+    /// Whether the script or the stage has a function with this name, which is then used instead of a built-in one that
+    /// is not in the library.
+    fn is_replaced(&self, name: &str) -> bool {
+        // The functions of the stage do not know the ones that a sprite declares.
+        self.functions.iter().any(|function| function.name == name)
+            || !self.from_stage && self.declared.contains(name)
     }
 
+    fn is_wait(&self, call: &ast::Call) -> bool {
+        call.name.text == WAIT_UNTIL && !self.is_replaced(WAIT_UNTIL)
+    }
+
+    /// Whether this is one of the functions for lists. They only count as that if they are given one, so scripts can
+    /// have their own functions with these names.
     fn is_list_call(&self, call: &ast::Call) -> bool {
         let is_list = |arg: &ast::Expr| arg.path().is_some_and(|path| self.list_at(&path).is_some());
         LIST_FUNCTIONS.iter().any(|(name, _)| *name == call.name.text)
