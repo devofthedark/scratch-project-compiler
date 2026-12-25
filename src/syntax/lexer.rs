@@ -122,9 +122,25 @@ impl<'a> Lexer<'a> {
 
     fn number(&mut self) -> Result<TokenKind> {
         let start = self.pos;
-        let digits = self.take_while(|c| c.is_ascii_digit() || c == '.');
-        if digits.matches('.').count() > 1 {
-            return fail(self.span_from(start), "a number cannot have more than one `.`");
+        if self.accept("0x") || self.accept("0X") {
+            let digits = self.digits(16)?;
+            if digits.is_empty() {
+                let message =
+                    "`0x` needs digits after it, which go from 0 to 9 and from a to f, as in `0xff`";
+                return fail(self.span_from(start), message);
+            }
+            let value = digits.chars().filter_map(|c| c.to_digit(16));
+            let value = value.fold(0.0, |value, digit| value * 16.0 + f64::from(digit));
+            return self.finite(start, value);
+        }
+        self.digits(10)?;
+        // `0..10` are two numbers.
+        if !self.rest().starts_with("..") && self.accept(".") {
+            self.digits(10)?;
+            if self.rest().starts_with('.') && !self.rest().starts_with("..") {
+                self.take_while(|c| c.is_ascii_digit() || c == '.');
+                return fail(self.span_from(start), "a number cannot have more than one `.`");
+            }
         }
         if let Some(exponent) = self.rest().strip_prefix(['e', 'E'])
             && exponent.strip_prefix(['+', '-']).unwrap_or(exponent).starts_with(|c: char| c.is_ascii_digit())
@@ -132,12 +148,28 @@ impl<'a> Lexer<'a> {
             self.pos += 2;
             self.take_while(|c| c.is_ascii_digit());
         }
-        let text = &self.source[start..self.pos];
-        let value: f64 = text.parse().expect("digits with at most one dot and an exponent are a number");
+        let text = self.source[start..self.pos].replace('_', "");
+        self.finite(start, text.parse().expect("digits with at most one dot and an exponent are a number"))
+    }
+
+    fn finite(&self, start: usize, value: f64) -> Result<TokenKind> {
         if value.is_infinite() {
             return fail(self.span_from(start), "this number is too large");
         }
         Ok(TokenKind::Number(value))
+    }
+
+    /// The digits that come next, which can have a `_` between two of them.
+    fn digits(&mut self, base: u32) -> Result<&'a str> {
+        let start = self.pos;
+        let digits = self.take_while(|c| c.is_digit(base) || c == '_');
+        if digits.starts_with('_') || digits.ends_with('_') || digits.contains("__") {
+            return fail(
+                self.span_from(start),
+                "a `_` in a number goes between two of its digits, as in `1_000`",
+            );
+        }
+        Ok(digits)
     }
 
     fn text(&mut self) -> Result<TokenKind> {
@@ -340,6 +372,17 @@ mod tests {
                 .chain([TokenKind::EndOfFile])
                 .collect::<Vec<_>>()
         );
+        assert_eq!(kinds("0xFf 0X1_0 1_000.2_5"), {
+            let numbers = [255.0, 16.0, 1000.25].map(TokenKind::Number).into_iter();
+            numbers.chain([TokenKind::EndOfFile]).collect::<Vec<_>>()
+        });
+        for (range, first, last) in [("0..10", 0.0, 10.0), ("1.5...5", 1.5, 0.5), ("0x1..1_0", 1.0, 10.0)] {
+            let (first, last) = (TokenKind::Number(first), TokenKind::Number(last));
+            assert_eq!(kinds(range), [first, TokenKind::Symbol(".."), last, TokenKind::EndOfFile], "{range}");
+        }
+        for wrong in ["1_", "1__0", "0x_1", "1_.5", "1._5"] {
+            assert!(message(wrong).contains("between two of its digits"), "{wrong}");
+        }
         let letter = || TokenKind::Identifier("e".into());
         assert_eq!(kinds("1e")[1], letter());
         assert_eq!(kinds("1e+")[1], letter());

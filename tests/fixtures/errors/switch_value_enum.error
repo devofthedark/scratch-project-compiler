@@ -1,0 +1,1 @@
+1:54: this `switch` gives a value, but has no `case` for `E.b` and `E.c`; add what is missing, or `else { }` with a value for everything else

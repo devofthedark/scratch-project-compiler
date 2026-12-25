@@ -290,6 +290,7 @@ impl Checker<'_> {
         let copied = std::mem::take(&mut self.copied_items);
         let changed = std::mem::take(&mut self.changed_items);
         let statement_call = self.statement_call.take();
+        let loops = std::mem::take(&mut self.loops);
         let needs_refresh = self.needs_refresh.take();
         let pauses = self.pauses;
         let outside = (self.in_library, self.from_stage);
@@ -300,7 +301,7 @@ impl Checker<'_> {
         (self.current, self.event, self.calls) = (current, event, calls);
         (self.before, self.temporaries) = (before, temporaries);
         (self.copied_items, self.changed_items, self.statement_call) = (copied, changed, statement_call);
-        (self.needs_refresh, self.pauses) = (needs_refresh, pauses);
+        (self.needs_refresh, self.pauses, self.loops) = (needs_refresh, pauses, loops);
         result
     }
 
@@ -418,7 +419,12 @@ impl Checker<'_> {
                 _ => self.shape(expr),
             },
             ExprKind::Choose { yes, no, .. } => self.guess(yes).or_else(|| self.guess(no)),
+            ExprKind::Switch { cases, otherwise, .. } => {
+                let mut values = cases.iter().map(|case| &case.value).chain(otherwise.as_deref());
+                values.find_map(|value| self.guess(value))
+            }
             ExprKind::Default(value, _) => self.guess(value),
+            ExprKind::Nothing => None,
             ExprKind::Variable(_) => self.shape(expr),
         }
     }

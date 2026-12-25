@@ -102,6 +102,11 @@ flag is clicked. Events of other extensions work as [raw blocks](#other-blocks).
 - `let x = 1;` creates a variable, and `x = 2;` changes it. A variable keeps the type of its first value: `num` for
   numbers, `str` for text such as `"hello"`, or `bool` for `true` and `false`. You can also write the type yourself, as
   in `num x = 1;`.
+- With a type, you can leave out the value: `num x;` starts at 0, `str name;` is empty, and `bool is_done;` is `false`.
+  `num[] scores;` is an empty list, a [struct](#structs) starts with this in each field that has no value of its own, and
+  an [enum](#constants-and-enums) with its first value. In a loop, the variable starts like this again in each round.
+- Long numbers are easier to read with a `_` between digits, as in `1_000_000`. `0xff` is a number with the digits 0 to 9
+  and `a` to `f`, here 255.
 - Operators, from tightest to loosest: `!` and unary `-`, then `* / %`, `+ -`, `< > <= >=`, `== !=`, `&&`, `||`.
 - `==` and `!=` compare two values of the same type, so `4 == "4"` is an error. Convert one side first, as in
   `4 == num("4")`.
@@ -134,18 +139,30 @@ flag is clicked. Events of other extensions work as [raw blocks](#other-blocks).
   round. A variable created in the first part only exists in the loop.
   If all three parts only use written-out whole numbers, as here, the loop becomes a "repeat 10" block, which is faster.
   That needs a loop without `break` that does not change `i` itself. If the loop does not use `i`, it is left out.
+- `for (let i in 0..10) { }` is a shorter way to write the same. The number behind the `..` is not part of it, so `i` ends
+  at 9. Both numbers can be calculations, as in `1..length(names) + 1`, and are worked out once, before the first round.
+  If the first one is not smaller than the second, nothing runs. Nothing can change this `i`.
 - `for (let score in scores) { }` goes through the items of a [list](#lists), and `score` is a copy of each one in turn.
   `for (let letter in word) { }` does the same with the letters of a text.
+- With two names, as in `for (let i, score in scores) { }`, the first one is the number of the item or letter, which starts
+  at 0.
+- `for (ref score in scores) { score *= 2; }` changes the items themselves. See [below](#changing-the-items-of-a-list).
 - `repeat (10) { }` runs its block ten times, and `forever { }` runs it until a `break;` or `return`, or until the
   project stops. `repeat` works out the number once, before the first round, and rounds it.
 - `do { } while (lives > 0);` checks its condition after each round instead of before, so it runs at least once. The
   condition cannot use variables that the block creates.
 - `break;` leaves the innermost loop around it, and `continue;` goes on to its next round. In a `for` loop, `continue`
   still runs the third part, and in a `do` loop it still checks the condition.
+- To leave more than one loop at once, give the outer one a name, as in `rows: for (let row in board) { }`. In any loop
+  inside it, `break rows;` leaves it, and `continue rows;` goes on to its next round.
 - `switch (level) { case 1 { } case 2, 3 { } else { } }` runs the block of the `case` with an equal value, or the one of
   `else`, which you can leave out. It only runs that one, so it needs no `break;`, which leaves the loop around the
   `switch` as always. Values are compared as with `==`. If it is about an [enum](#constants-and-enums), `spc` warns
   about values that have no `case`, unless there is an `else`.
+- With a value in each `{ }`, without a `;`, a `switch` is a value itself:
+  `let name = switch (level) { case 1 { "easy" } case 2, 3 { "hard" } else { "?" } };`. Only the one that fits is worked
+  out. All need the same type, and cannot be lists. It has to have an `else`, unless there is a `case` for each value of an
+  enum.
 - `&&` and `||` stop early: in `a > 0 && check(a)`, `check` only runs if `a > 0`.
 - `fn name(num a, str b) -> num { }` creates a function. Leave out `-> num` if it returns nothing. Functions can
   be anywhere in the script, can call themselves and each other, and can share a name if their parameter types differ.
@@ -176,9 +193,11 @@ flag is clicked. Events of other extensions work as [raw blocks](#other-blocks).
 - The editor also shows variables that `spc` needs for itself: `return value` is what the last function returned,
   `temp 1` holds a result until it is used, `loop 1` is how a round of a loop ended, `found position` is for searching
   lists, `letter number` and `place in alphabet` are for comparing texts, and the list `saved values` is for functions
-  that call themselves. `score number` is where a loop through a list is, `rounds left` counts for `repeat`, `switch value`
-  is what a `switch` compares, `list 1` is a list without a name, and `returned num[]` is the last list that a function
-  returned. The name of a function, block or sprite can come first, as in `total.temp 1`.
+  that call themselves. `score number` is where a loop through a list is, `rounds left` counts for `repeat`, `switch
+  value` is what a `switch` compares, `i end` is where a loop through numbers stops, `leave rows` and `continue rows`
+  are for jumps to a loop with a name, `list 1` is a list without a name or a value that is needed several times, and
+  `returned num[]` is the last list that a function returned. The name of a function, block or sprite can come first,
+  as in `total.temp 1`.
 - A variable only exists inside the `{ }` that creates it, so two loops can both have an `i`. To use a variable after an
   `if` or a loop, create it before. A name cannot be used again while its variable still exists, except that a function
   can have its own variable with the name of one outside it.
@@ -542,10 +561,10 @@ on started {
   [take it with `ref`](#functions-that-change-what-they-are-given).
   `spc` warns about `moved(p);`, which leaves `p` as it is, if that is all the function does.
 - The same goes for `let e = enemies[0]; e.hp -= 1;`, which does not change the enemy. Add `enemies[0] = e;`, or write
-  `enemies[0].hp -= 1;` instead. `spc` warns about a change to a copy if nothing uses it. This also
-  works for copies that a function returns, as in `let e = weakest(enemies); e.hp -= 1;`. If the change is
-  only checked afterwards, as in `if (e.hp <= 0) { ... }`, it warns if nothing in the project changes the `hp` of the
-  enemies themselves.
+  `enemies[0].hp -= 1;` instead. In a loop, [`ref`](#changing-the-items-of-a-list) does that. `spc` warns about a
+  change to a copy if nothing uses it. This also works for copies that a function returns, as in `let e =
+  weakest(enemies); e.hp -= 1;`. If the change is only checked afterwards, as in `if (e.hp <= 0) { ... }`, it warns if
+  nothing in the project changes the `hp` of the enemies themselves.
 - Two structs are different types, even if they have the same fields.
 - Two structs of the same type are equal if all of their fields are, so `player.pos == goal` compares both `x` and `y`.
   Comparing a struct with anything else is an error.
@@ -629,6 +648,8 @@ every number is one higher. The letters of a text count from 0 in
   editor shows a custom block for each, such as `save found` and `restore found`.
 - A loop through a list checks its length before each round. If you remove items in the loop, it skips the ones that move
   up, so go from the last to the first with `for (let i = length(scores) - 1; i >= 0; i--) { }` instead.
+- If the loop adds items to the end, it goes through these too. `for (let i in 0..length(scores)) { }` does not, because it
+  works out the length only once.
 - A list holds at most 200,000 items. Adding more does nothing.
 - A list of structs works the same way, and `enemies[0].hp -= 1` changes one field of an item. The editor shows a
   list for each value, such as `enemies.hp`.
@@ -638,6 +659,35 @@ every number is one higher. The letters of a text count from 0 in
   that name, or -1. The field can be a struct too, as in `contains(enemies.pos, Point(0, 0))`.
 - `sum`, `min`, `max` and `join` can also look at one field, as in `sum(enemies.hp)` and `join(enemies.name, ", ")`.
 - `sort(enemies.hp)` moves the enemies as a whole, so each one keeps its name. Other functions need all of the list.
+
+### Changing the items of a list
+
+In `for (let enemy in enemies) { }`, `enemy` is a copy, so changing it does nothing for the list. With `ref` instead of
+`let`, it is the item itself:
+
+```
+struct Enemy { str name; num hp; }
+Enemy[] enemies = [Enemy("bat", 10), Enemy("rat", 5)];
+num[][] board = [[0, 0, 0], [0, 0, 0]];
+
+fn heal(ref Enemy enemy) { enemy.hp += 1; }
+
+on started {
+    for (ref enemy in enemies) {
+        enemy.hp *= 2;
+        heal(enemy);
+    }
+    for (let y, ref row in board) {
+        for (let x, ref cell in row) { cell = x + y; }
+    }
+}
+```
+
+- `enemy` means `enemies[0]` in the first round, `enemies[1]` in the second, and so on, and can do everything that these
+  can. You can also give the whole item another value, as in `enemy = Enemy("cat", 9);`.
+- The list has to be one that can change: a variable, a field of one, a parameter, or a row of a list of lists. The type
+  can be there too, as in `for (ref num score in scores) { }`.
+- If the loop removes items or adds some in front, the name stands for whatever has this number then.
 
 ### Lists of lists
 

@@ -8,7 +8,7 @@ use std::borrow::Cow;
 
 use super::{
     Checker, Expr, Field, FunctionId, HIDE, Held, Operand, Part, Parts, RowArg, SHOW, Source, Stmt, Stored,
-    Struct, StructValue, Ty, Type, VarId, after, evaluate, has_call, item_first, split_grid, store_in,
+    Struct, StructValue, Ty, Type, VarId, after, evaluate, has_call, item_first, loops, split_grid, store_in,
     text_of,
 };
 use crate::diagnostics::{Diagnostic, Result, Span, fail};
@@ -492,7 +492,7 @@ impl Checker<'_> {
     }
 
     fn move_index(&self, expr: &ast::Expr) -> ast::Expr {
-        use ast::ExprKind::{Binary, Call, Choose, Field, Item, List, Negate, Not};
+        use ast::ExprKind::{Binary, Call, Choose, Field, Item, List, Negate, Not, Switch};
         let mut expr = expr.clone();
         match &mut expr.kind {
             List(items) => items.iter_mut().for_each(|item| *item = self.move_index(item)),
@@ -506,6 +506,14 @@ impl Checker<'_> {
                 for value in [condition, yes, no] {
                     **value = self.move_index(value);
                 }
+            }
+            Switch { value, cases, otherwise } => {
+                **value = self.move_index(value);
+                for case in cases {
+                    case.values.iter_mut().for_each(|value| *value = self.move_index(value));
+                    case.value = self.move_index(&case.value);
+                }
+                otherwise.iter_mut().for_each(|value| **value = self.move_index(value));
             }
             Item { list, index } => {
                 **list = self.move_index(list);
@@ -592,12 +600,13 @@ impl Checker<'_> {
 
     /// Shows places like the script does, with the number of the item before its fields.
     pub(super) fn as_written(&self, mut error: Diagnostic) -> Diagnostic {
-        if self.has_tables() {
-            let parts = error.message.split('`').enumerate();
-            let parts =
-                parts.map(|(index, part)| if index % 2 == 1 { place_as_written(part) } else { part.into() });
-            error.message = parts.collect::<Vec<String>>().join("`");
-        }
+        let has_tables = self.has_tables();
+        let parts = error.message.split('`').enumerate().map(|(index, part)| match index % 2 {
+            1 if has_tables => loops::item_as_written(&place_as_written(part)),
+            1 => loops::item_as_written(part),
+            _ => part.into(),
+        });
+        error.message = parts.collect::<Vec<String>>().join("`");
         error
     }
 

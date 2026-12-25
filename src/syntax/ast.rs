@@ -264,10 +264,15 @@ pub enum StmtKind {
         value: Expr,
     },
     Call(Call),
-    /// Leaves the innermost loop.
-    Break,
-    /// Goes on to the next round of the innermost loop.
-    Continue,
+    /// Leaves the loop with this name, or the innermost one.
+    Break(Option<Name>),
+    /// Goes on to the next round of the loop with this name, or of the innermost one.
+    Continue(Option<Name>),
+    /// `name: body`, where the body is a loop.
+    Labeled {
+        label: Name,
+        body: Box<Stmt>,
+    },
     Return(Option<Expr>),
     If {
         condition: Expr,
@@ -293,20 +298,12 @@ pub enum StmtKind {
         step: Box<Stmt>,
         body: Vec<Stmt>,
     },
-    /// `for (let name in list) { body }`
-    ForEach {
-        name: Name,
-        /// Missing after `let`.
-        ty: Option<TypeName>,
-        is_list: bool,
-        list: Expr,
-        body: Vec<Stmt>,
-    },
+    ForEach(ForEach),
     /// `repeat (count) { body }`
     Repeat {
         count: Expr,
         body: Vec<Stmt>,
-        /// Whether a `break` can leave it.
+        /// Whether a `break` can leave it. One for a loop around it does that too, and so does a `continue`.
         has_break: bool,
     },
     /// `switch (value) { cases else { otherwise } }`
@@ -317,11 +314,36 @@ pub enum StmtKind {
     },
 }
 
+/// `for (let index, name in list) { body }`
+#[derive(Debug, Clone)]
+pub struct ForEach {
+    /// The number of the item, if the loop has a name for it.
+    pub index: Option<Name>,
+    pub name: Name,
+    /// Missing after `let`.
+    pub ty: Option<TypeName>,
+    pub is_list: bool,
+    /// Whether it is the item itself, as in `for (ref name in list)`, and not a copy.
+    pub is_ref: bool,
+    /// For `for (let name in list..end)`, the first number.
+    pub list: Expr,
+    /// The number after the last one.
+    pub end: Option<Expr>,
+    pub body: Vec<Stmt>,
+}
+
 /// `case a, b { body }`
 #[derive(Debug, Clone)]
 pub struct Case {
     pub values: Vec<Expr>,
     pub body: Vec<Stmt>,
+}
+
+/// `case a, b { value }`
+#[derive(Debug, Clone)]
+pub struct Choice {
+    pub values: Vec<Expr>,
+    pub value: Expr,
 }
 
 #[derive(Debug, Clone)]
@@ -398,6 +420,14 @@ pub enum ExprKind {
         yes: Box<Expr>,
         no: Box<Expr>,
     },
+    /// `switch (value) { cases else { otherwise } }`, with a value in each `{ }`.
+    Switch {
+        value: Box<Expr>,
+        cases: Vec<Choice>,
+        otherwise: Option<Box<Expr>>,
+    },
+    /// What a variable starts from if nothing is written, as in `num x;`.
+    Nothing,
     /// What a parameter is if a call leaves it out, but not the ones after it, and the file that says so. The parser
     /// never makes these.
     Default(Box<Expr>, File),

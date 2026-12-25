@@ -1,0 +1,27 @@
+event_whenflagclicked
+  data_setvariableto VALUE="ab" VARIABLE=word
+  data_deletealloflist LIST=list
+  data_addtolist ITEM=1 LIST=list
+  data_addtolist ITEM=2 LIST=list
+  control_repeat TIMES=10
+    motion_turnright DEGREES=15
+  data_setvariableto VALUE=1 VARIABLE=i
+  control_repeat TIMES=3
+    looks_say MESSAGE=$i
+    data_changevariableby VALUE=1 VARIABLE=i
+  data_setvariableto VALUE=(data_lengthoflist LIST=list) VARIABLE=i end
+  data_setvariableto VALUE=0 VARIABLE=i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$i OPERAND2=$i end))
+    data_addtolist ITEM=$i LIST=list
+    data_changevariableby VALUE=1 VARIABLE=i
+  data_setvariableto VALUE=$word VARIABLE=letter text
+  data_setvariableto VALUE=0 VARIABLE=i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$i OPERAND2=(operator_length STRING=$letter text)))
+    data_setvariableto VALUE=(operator_letter_of LETTER=(operator_add NUM1=$i NUM2=1) STRING=$letter text) VARIABLE=letter
+    looks_sayforsecs MESSAGE=$letter SECS=$i
+    data_changevariableby VALUE=1 VARIABLE=i
+  data_setvariableto VALUE=0 VARIABLE=i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$i OPERAND2=(data_lengthoflist LIST=list)))
+    data_setvariableto VALUE=(data_itemoflist INDEX=(operator_add NUM1=$i NUM2=1) LIST=list) VARIABLE=item
+    looks_sayforsecs MESSAGE=$item SECS=$i
+    data_changevariableby VALUE=1 VARIABLE=i

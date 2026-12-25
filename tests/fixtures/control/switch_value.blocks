@@ -1,0 +1,24 @@
+event_whenflagclicked
+  data_setvariableto VALUE="idle" VARIABLE=state
+  data_setvariableto VALUE=1 VARIABLE=level
+  control_if_else CONDITION=(operator_equals OPERAND1=$level OPERAND2=1)
+    data_setvariableto VALUE="easy" VARIABLE=name
+  else
+    control_if_else CONDITION=(operator_or OPERAND1=(operator_equals OPERAND1=$level OPERAND2=2) OPERAND2=(operator_equals OPERAND1=$level OPERAND2=3))
+      data_setvariableto VALUE="hard" VARIABLE=name
+    else
+      data_setvariableto VALUE="?" VARIABLE=name
+  looks_say MESSAGE=$name
+  control_if_else CONDITION=(operator_equals OPERAND1=$state OPERAND2="idle")
+    data_setvariableto VALUE=0 VARIABLE=temp 1
+  else
+    data_setvariableto VALUE=15 VARIABLE=temp 1
+  motion_turnright DEGREES=$temp 1
+  data_setvariableto VALUE=(operator_round NUM=$level) VARIABLE=list 1
+  control_if_else CONDITION=(operator_equals OPERAND1=$list 1 OPERAND2=1)
+    data_setvariableto VALUE="a" VARIABLE=temp 1
+  else
+    data_setvariableto VALUE="b" VARIABLE=temp 1
+  data_setvariableto VALUE=$temp 1 VARIABLE=temp 2
+  looks_say MESSAGE=$temp 2
+  looks_say MESSAGE="two"

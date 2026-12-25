@@ -1,0 +1,1 @@
+1:23: expected `;`, found `..`; numbers with `..` between them only work in a loop, as in `for (let i in 0..10) { }`

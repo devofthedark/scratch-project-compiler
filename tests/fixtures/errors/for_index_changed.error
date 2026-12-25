@@ -1,0 +1,1 @@
+1:49: `i` counts the rounds of its loop, so it cannot change; copy it first, as in `let copy = i;`, or use a loop such as `for (let i = 0; i < 10; i++) { }`

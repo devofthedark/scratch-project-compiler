@@ -1,0 +1,1 @@
+1:44: a `switch` cannot give a list, or anything with a list in it; put statements in its `{ }` instead

@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use super::ast::{
-    BinaryOp, Call, Case, Enum, Event, Expr, ExprKind, Field, File, Function, Home, Item, Kept, Name, Param,
-    Path, Place, Stmt, StmtKind, Struct, Type, TypeName,
+    BinaryOp, Call, Case, Choice, Enum, Event, Expr, ExprKind, Field, File, ForEach, Function, Home, Item,
+    Kept, Name, Param, Path, Place, Stmt, StmtKind, Struct, Type, TypeName,
 };
 use super::lexer::tokenize;
 use super::token::{Piece, Token, TokenKind};
@@ -26,7 +26,7 @@ pub fn parse_from(source: &str, start: usize) -> Result<Vec<Item>> {
     tokens.iter_mut().for_each(|token| token.shift(start));
     let changed = BTreeSet::new();
     let home = Home { file: File { start, from_stage: false }, is_private: false };
-    let mut parser = Parser { tokens, pos: 0, nesting: 0, jumps: None, breaks: 0, changed, home };
+    let mut parser = Parser { tokens, pos: 0, nesting: 0, loops: Vec::new(), changed, home };
     let mut items = Vec::new();
     while parser.peek().kind != TokenKind::EndOfFile {
         parser.home.is_private = parser.accept_private()?;
@@ -51,14 +51,32 @@ struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     nesting: usize,
-    /// How many `break` and `continue` statements the innermost loop has so far. Missing outside loops.
-    jumps: Option<usize>,
-    /// How many of these are a `break`.
-    breaks: usize,
+    /// The loops around the current statement, from the outside in.
+    loops: Vec<Loop>,
     /// The variables that something in the current function sets.
     changed: BTreeSet<String>,
     /// The one of the current declaration outside every function and `on` block.
     home: Home,
+}
+
+/// A loop that is not over yet.
+#[derive(Default)]
+struct Loop {
+    label: Option<String>,
+    /// How many `break` and `continue` statements so far skip something in it.
+    jumps: usize,
+    /// How many of these leave it.
+    breaks: usize,
+}
+
+/// A name in a `for` loop through a list, with what is in front of it.
+struct LoopName {
+    name: Name,
+    ty: Option<TypeName>,
+    is_list: bool,
+    is_ref: bool,
+    /// Whether nothing is in front of it.
+    is_bare: bool,
 }
 
 impl Parser {
@@ -97,7 +115,12 @@ impl Parser {
 
     fn expected(&self, what: &str) -> Diagnostic {
         let next = self.peek();
-        Diagnostic { span: next.span, message: format!("expected {what}, found {}", next.kind) }
+        let mut message = format!("expected {what}, found {}", next.kind);
+        if self.at("..") {
+            message +=
+                "; numbers with `..` between them only work in a loop, as in `for (let i in 0..10) { }`";
+        }
+        Diagnostic { span: next.span, message }
     }
 
     fn expect(&mut self, symbol: &str) -> Result<Span> {
@@ -449,9 +472,9 @@ impl Parser {
                 if p.peek().kind == TokenKind::EndOfFile {
                     return fail(open, "this `{` is never closed");
                 }
-                let jumps = p.jumps;
+                let jumps = p.jumps();
                 statements.push(p.statement()?);
-                if p.jumps != jumps {
+                if p.jumps() != jumps {
                     // What comes after a jump ends up inside an `if` block.
                     p.nesting = (p.nesting + 1).min(MAX_NESTING);
                 }
@@ -461,21 +484,87 @@ impl Parser {
         })
     }
 
-    fn loop_body(&mut self) -> Result<Vec<Stmt>> {
-        self.breakable_body().map(|(body, _)| body)
+    /// How many jumps the innermost loop has so far.
+    fn jumps(&self) -> usize {
+        self.loops.last().map_or(0, |innermost| innermost.jumps)
+    }
+
+    fn loop_body(&mut self, label: Option<&Name>) -> Result<Vec<Stmt>> {
+        self.breakable_body(label).map(|(body, _)| body)
     }
 
     /// Also returns whether a `break` in it can leave the loop.
-    fn breakable_body(&mut self) -> Result<(Vec<Stmt>, bool)> {
-        let outer = self.jumps.replace(0);
-        let breaks = std::mem::take(&mut self.breaks);
-        let body = self.block();
-        self.jumps = outer;
-        let has_break = std::mem::replace(&mut self.breaks, breaks) > 0;
-        Ok((body?, has_break))
+    fn breakable_body(&mut self, label: Option<&Name>) -> Result<(Vec<Stmt>, bool)> {
+        self.loops.push(Loop { label: label.map(|label| label.text.clone()), ..Loop::default() });
+        let body = self.block()?;
+        let innermost = self.loops.pop().expect("it was just added");
+        Ok((body, innermost.breaks > 0))
+    }
+
+    /// `break` or `continue`, which can have the name of a loop behind it.
+    fn jump(&mut self, word: &str) -> Result<StmtKind> {
+        let start = self.advance().span;
+        if self.loops.is_empty() {
+            return fail(start, format!("`{word}` only works inside a loop"));
+        }
+        let has_label = matches!(self.peek().kind, TokenKind::Identifier(_)) && !self.starts_new_line();
+        let label = if has_label { Some(self.expect_name("the name of a loop")?) } else { None };
+        let target = match &label {
+            None => self.loops.len() - 1,
+            Some(name) => {
+                let is_meant = |other: &Loop| other.label.as_ref() == Some(&name.text);
+                match self.loops.iter().position(is_meant) {
+                    Some(target) => target,
+                    None => {
+                        let message = format!(
+                            "no loop around this is called `{0}`; write the name in front of one, as in `{0}: while \
+                             (true) {{ }}`",
+                            name.text
+                        );
+                        return fail(name.span, message);
+                    }
+                }
+            }
+        };
+        for (index, other) in self.loops.iter_mut().enumerate().skip(target) {
+            other.jumps += 1;
+            other.breaks += usize::from(word == "break" || index > target);
+        }
+        self.end_of_statement()?;
+        // For the innermost loop, the name changes nothing.
+        let label = label.filter(|_| target + 1 < self.loops.len());
+        Ok(if word == "break" { StmtKind::Break(label) } else { StmtKind::Continue(label) })
+    }
+
+    /// `name: ` in front of a loop.
+    fn labeled(&mut self) -> Result<StmtKind> {
+        let label = self.expect_name("a name for the loop")?;
+        self.expect(":")?;
+        if self.loops.iter().any(|other| other.label.as_ref() == Some(&label.text)) {
+            return fail(label.span, format!("a loop around this is called `{}` already", label.text));
+        }
+        let body = Box::new(self.statement_of(Some(&label))?);
+        Ok(StmtKind::Labeled { label, body })
+    }
+
+    /// Whether the next token starts a loop.
+    fn at_loop(&self) -> bool {
+        match &self.peek().kind {
+            TokenKind::Symbol("while" | "for") => true,
+            TokenKind::Identifier(word) if word == "repeat" => self.at_block_after_brackets(),
+            TokenKind::Identifier(word) if word == "forever" || word == "do" => {
+                self.kind(1) == Some(&TokenKind::Symbol("{"))
+            }
+            _ => false,
+        }
     }
 
     fn statement(&mut self) -> Result<Stmt> {
+        self.statement_of(None)
+    }
+
+    /// The same for a loop with this name in front.
+    fn statement_of(&mut self, label: Option<&Name>) -> Result<Stmt> {
         let start = self.peek().span;
         if self.at_import() {
             return fail(start, "`import` goes outside every function and `on` block");
@@ -485,7 +574,17 @@ impl Parser {
                 "`private` only works outside every `{ }`; nothing else can use what is in here anyway";
             return fail(start, message);
         }
+        if let Some(label) = label
+            && !self.at_loop()
+        {
+            let message = format!(
+                "only a loop can have a name in front of it, as in `{}: while (true) {{ }}`",
+                label.text
+            );
+            return fail(label.span, message);
+        }
         let kind = match self.peek().kind.clone() {
+            TokenKind::Identifier(_) if self.kind(1) == Some(&TokenKind::Symbol(":")) => self.labeled()?,
             TokenKind::Symbol("if") => {
                 let condition = self.condition()?;
                 let body = self.block()?;
@@ -494,45 +593,13 @@ impl Parser {
             }
             TokenKind::Symbol("while") => {
                 let condition = self.condition()?;
-                StmtKind::While { condition, body: self.loop_body()? }
+                StmtKind::While { condition, body: self.loop_body(label)? }
             }
-            TokenKind::Symbol(word @ ("break" | "continue")) => {
-                self.advance();
-                let Some(jumps) = &mut self.jumps else {
-                    return fail(start, format!("`{word}` only works inside a loop"));
-                };
-                *jumps += 1;
-                self.breaks += usize::from(word == "break");
-                self.end_of_statement()?;
-                if word == "break" { StmtKind::Break } else { StmtKind::Continue }
-            }
-            TokenKind::Symbol("for") if self.at_for_each().is_some() => {
-                let has_type = self.at_for_each() == Some(true);
-                self.advance();
-                self.advance();
-                let is_let = self.accept("let").is_some();
-                let ty =
-                    if has_type { self.accept_type().or_else(|| self.accept_struct_type()) } else { None };
-                let (ty, is_list) = match ty {
-                    Some(ty) => self.list_type(ty).map(|(ty, is_list)| (Some(ty), is_list))?,
-                    None => (None, false),
-                };
-                let name = self.expect_name("a variable name")?;
-                if !is_let && ty.is_none() {
-                    let message = format!(
-                        "write `let` in front of the name, as in `for (let {} in list) {{ }}`",
-                        name.text
-                    );
-                    return fail(name.span, message);
-                }
-                self.advance();
-                let list = self.expression()?;
-                self.expect(")")?;
-                StmtKind::ForEach { name, ty, is_list, list, body: self.loop_body()? }
-            }
+            TokenKind::Symbol(word @ ("break" | "continue")) => self.jump(word)?,
+            TokenKind::Symbol("for") if self.at_for_each() => self.for_each(label)?,
             TokenKind::Identifier(word) if word == "repeat" && self.at_block_after_brackets() => {
                 let count = self.condition()?;
-                let (body, has_break) = self.breakable_body()?;
+                let (body, has_break) = self.breakable_body(label)?;
                 StmtKind::Repeat { count, body, has_break }
             }
             TokenKind::Identifier(word)
@@ -540,11 +607,11 @@ impl Parser {
             {
                 self.advance();
                 let condition = Expr { kind: ExprKind::Bool(true), span: start, depth: 0 };
-                StmtKind::While { condition, body: self.loop_body()? }
+                StmtKind::While { condition, body: self.loop_body(label)? }
             }
             TokenKind::Identifier(word) if word == "do" && self.kind(1) == Some(&TokenKind::Symbol("{")) => {
                 self.advance();
-                let body = self.loop_body()?;
+                let body = self.loop_body(label)?;
                 if !self.at("while") {
                     return Err(self.expected("`while (condition);` after the `}` of `do`"));
                 }
@@ -553,7 +620,9 @@ impl Parser {
                 StmtKind::DoWhile { body, condition }
             }
             TokenKind::Identifier(word) if word == "switch" && self.at_block_after_brackets() => {
-                self.switch()?
+                let (value, cases, otherwise) = self.switch("statements", "`case 1 { }`", Self::block)?;
+                let cases = cases.into_iter().map(|(values, body)| Case { values, body }).collect();
+                StmtKind::Switch { value, cases, otherwise }
             }
             TokenKind::Symbol("for") => {
                 self.advance();
@@ -567,7 +636,7 @@ impl Parser {
                     start: Box::new(start),
                     condition,
                     step: Box::new(step),
-                    body: self.loop_body()?,
+                    body: self.loop_body(label)?,
                 }
             }
             TokenKind::Symbol("fn") => {
@@ -591,58 +660,156 @@ impl Parser {
         Ok(Stmt { kind, span: start.to(self.previous_span()) })
     }
 
-    /// Whether `for (` starts a loop over a list, with `in` after the name, and if so, whether the name has a type.
-    fn at_for_each(&self) -> Option<bool> {
-        if self.kind(1) != Some(&TokenKind::Symbol("(")) {
-            return None;
-        }
-        let mut offset = 2;
-        let mut has_type = false;
-        if self.kind(offset) == Some(&TokenKind::Symbol("let")) {
-            offset += 1;
-        } else {
-            // The type, unless the name comes first.
-            let is_type = matches!(
-                (self.kind(offset), self.kind(offset + 1)),
-                (Some(TokenKind::Symbol("num" | "str" | "bool")), _)
-                    | (Some(TokenKind::Identifier(_)), Some(TokenKind::Symbol("[")))
-            ) || matches!(
-                (self.kind(offset + 1), self.kind(offset + 2)),
-                (Some(TokenKind::Identifier(_)), Some(TokenKind::Identifier(word))) if word == "in"
-            );
-            has_type = is_type;
-            offset += usize::from(is_type);
-            while matches!(self.kind(offset), Some(TokenKind::Symbol("[" | "]"))) {
-                offset += 1;
-            }
-        }
-        let is_for_each = matches!(self.kind(offset), Some(TokenKind::Identifier(_)))
-            && matches!(self.kind(offset + 1), Some(TokenKind::Identifier(word)) if word == "in");
-        is_for_each.then_some(has_type)
-    }
-
-    /// Whether the next word has brackets behind it, and then something that is not the end of a call.
-    fn at_block_after_brackets(&self) -> bool {
+    /// Whether `for (` starts a loop over a list, with `in` after the name.
+    fn at_for_each(&self) -> bool {
         if self.kind(1) != Some(&TokenKind::Symbol("(")) {
             return false;
+        }
+        for offset in 2.. {
+            match self.kind(offset) {
+                Some(TokenKind::Symbol("let" | "num" | "str" | "bool" | "[" | "]" | ",")) => {}
+                Some(TokenKind::Identifier(word)) => {
+                    if word == "in"
+                        && offset > 2
+                        && matches!(self.kind(offset - 1), Some(TokenKind::Identifier(_)))
+                    {
+                        return true;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        unreachable!("the tokens end")
+    }
+
+    fn for_each(&mut self, label: Option<&Name>) -> Result<StmtKind> {
+        self.advance();
+        self.advance();
+        let first = self.loop_name()?;
+        if first.is_bare {
+            let message = format!(
+                "write `let` in front of the name, as in `for (let {} in list) {{ }}`",
+                first.name.text
+            );
+            return fail(first.name.span, message);
+        }
+        let (index, item) = match self.accept(",") {
+            None => (None, first),
+            Some(_) => {
+                let item = self.loop_name()?;
+                let LoopName { name, ty, is_list, is_ref, .. } = first;
+                if is_ref {
+                    let message = format!(
+                        "the first name is the number of the item; for the item itself, write `for (let {}, ref {} in \
+                         list) {{ }}`",
+                        name.text, item.name.text
+                    );
+                    return fail(name.span, message);
+                }
+                if is_list || !matches!(ty, None | Some(TypeName::Plain(Type::Num))) {
+                    let message = format!(
+                        "the first name is the number of the item, so write `let {0}` or `num {0}`",
+                        name.text
+                    );
+                    return fail(name.span, message);
+                }
+                (Some(name), item)
+            }
+        };
+        if !self.at_word("in") {
+            return Err(self.expected("`in`"));
+        }
+        self.advance();
+        let list = self.expression()?;
+        let end = self.accept("..").map(|_| self.expression()).transpose()?;
+        self.expect(")")?;
+        let LoopName { name, ty, is_list, is_ref, .. } = item;
+        let body = self.loop_body(label)?;
+        Ok(StmtKind::ForEach(ForEach { index, name, ty, is_list, is_ref, list, end, body }))
+    }
+
+    /// A name in such a loop, with `let`, `ref` or a type in front of it.
+    fn loop_name(&mut self) -> Result<LoopName> {
+        let is_word = |kind: Option<&TokenKind>, word: &str| matches!(kind, Some(TokenKind::Identifier(other)) if other == word);
+        let is_let = self.accept("let").is_some();
+        let is_ref = !is_let
+            && self.at_word("ref")
+            && match self.kind(1) {
+                Some(TokenKind::Symbol("num" | "str" | "bool")) => true,
+                Some(TokenKind::Identifier(_)) => !is_word(self.kind(1), "in") || is_word(self.kind(2), "in"),
+                _ => false,
+            };
+        if is_ref {
+            self.advance();
+        }
+        // The name can be `in` too.
+        let is_struct = matches!(self.kind(0), Some(TokenKind::Identifier(_)))
+            && match self.kind(1) {
+                Some(TokenKind::Symbol("[")) => true,
+                Some(TokenKind::Identifier(_)) => !is_word(self.kind(1), "in") || is_word(self.kind(2), "in"),
+                _ => false,
+            };
+        let ty = match self.accept_type() {
+            None if is_struct && !is_let => Some(TypeName::Named(self.expect_name("a type")?)),
+            ty => ty.filter(|_| !is_let),
+        };
+        let (ty, is_list) = match ty {
+            Some(ty) => self.list_type(ty).map(|(ty, is_list)| (Some(ty), is_list))?,
+            None => (None, false),
+        };
+        let name = self.expect_name("a variable name")?;
+        let is_bare = !is_let && !is_ref && ty.is_none();
+        Ok(LoopName { name, ty, is_list, is_ref, is_bare })
+    }
+
+    /// The place of the token after the brackets that follow the next word, if it has any. Not if there is a `{`, `}` or
+    /// `;` in them.
+    fn after_brackets(&self) -> Option<usize> {
+        if self.kind(1) != Some(&TokenKind::Symbol("(")) {
+            return None;
         }
         let mut open = 0;
         for offset in 1.. {
             match self.kind(offset) {
                 Some(TokenKind::Symbol("(")) => open += 1,
                 Some(TokenKind::Symbol(")")) => open -= 1,
-                None | Some(TokenKind::EndOfFile | TokenKind::Symbol("{" | "}" | ";")) => return false,
+                None | Some(TokenKind::EndOfFile | TokenKind::Symbol("{" | "}" | ";")) => return None,
                 _ => {}
             }
             if open == 0 {
-                return !matches!(self.kind(offset + 1), Some(TokenKind::Symbol(";" | ".")));
+                return Some(offset + 1);
             }
         }
         unreachable!("the tokens end")
     }
 
-    fn switch(&mut self) -> Result<StmtKind> {
-        const EXAMPLE: &str = "`case 1 { }`";
+    /// Whether the next word has brackets behind it, and then something that is not the end of a call.
+    fn at_block_after_brackets(&self) -> bool {
+        self.after_brackets()
+            .is_some_and(|next| !matches!(self.kind(next), Some(TokenKind::Symbol(";" | "."))))
+    }
+
+    /// Whether a `switch` comes next that gives a value. Scripts can also have a function with that name.
+    fn at_switch_value(&self) -> bool {
+        self.at_word("switch")
+            && self.after_brackets().is_some_and(|next| {
+                self.kind(next) == Some(&TokenKind::Symbol("{"))
+                    && match self.kind(next + 1) {
+                        Some(TokenKind::Identifier(word)) => word == "case" || word == "default",
+                        Some(TokenKind::Symbol(word)) => *word == "else",
+                        _ => false,
+                    }
+            })
+    }
+
+    /// The parts of a `switch`. `body` reads what a `case` has in its `{ }`, and `what` says what that is.
+    #[allow(clippy::type_complexity)]
+    fn switch<T>(
+        &mut self,
+        what: &str,
+        example: &str,
+        body: impl Fn(&mut Self) -> Result<T>,
+    ) -> Result<(Expr, Vec<(Vec<Expr>, T)>, Option<T>)> {
         let value = self.condition()?;
         let open = self.expect("{")?;
         let nesting = self.nesting;
@@ -658,14 +825,14 @@ impl Parser {
                 return fail(self.peek().span, "write `else { }` for everything that has no `case`");
             }
             if self.accept("else").is_some() {
-                otherwise = Some(self.block()?);
+                otherwise = Some(body(self)?);
                 if !self.at("}") {
                     return fail(self.peek().span, "the `else` has to come last in a `switch`");
                 }
                 continue;
             }
             if !self.at_word("case") {
-                return Err(self.expected(EXAMPLE));
+                return Err(self.expected(example));
             }
             self.advance();
             let mut values = vec![self.expression()?];
@@ -674,19 +841,44 @@ impl Parser {
             }
             if self.at(":") {
                 let message = format!(
-                    "a `case` has its statements in `{{ }}`, as in {EXAMPLE}, and needs no `break` at the end"
+                    "a `case` has its {what} in `{{ }}`, as in {example}, and needs no `break` at the end"
                 );
                 return fail(self.peek().span, message);
             }
-            cases.push(Case { values, body: self.block()? });
+            cases.push((values, body(self)?));
             // Each one ends up in the `else` of the one before it.
             self.nesting = (self.nesting + 1).min(MAX_NESTING);
         }
         self.nesting = nesting;
         if cases.is_empty() {
-            return fail(open, format!("a `switch` needs at least one `case`, as in {EXAMPLE}"));
+            return fail(open, format!("a `switch` needs at least one `case`, as in {example}"));
         }
-        Ok(StmtKind::Switch { value, cases, otherwise })
+        Ok((value, cases, otherwise))
+    }
+
+    /// The value in `{ }` that a `case` has if the `switch` gives a value.
+    fn value_in_block(&mut self) -> Result<Expr> {
+        self.expect("{")?;
+        let value = self.expression()?;
+        if self.at(";") {
+            let message = "this `switch` gives a value, so each `{ }` in it has only a value, without a `;`";
+            return fail(self.peek().span, message);
+        }
+        self.expect("}")?;
+        Ok(value)
+    }
+
+    fn switch_value(&mut self) -> Result<Expr> {
+        let start = self.peek().span;
+        let (value, cases, otherwise) =
+            self.nested(|p| p.switch("value", "`case 1 { \"a\" }`", Self::value_in_block))?;
+        let inside = cases.iter().flat_map(|(values, value)| values.iter().chain([value]));
+        let deepest = inside.chain([&value]).chain(&otherwise).map(|value| value.depth).max().unwrap_or(0);
+        // Each one ends up behind the one before it.
+        let depth = deepest + cases.len();
+        let cases = cases.into_iter().map(|(values, value)| Choice { values, value }).collect();
+        let kind = ExprKind::Switch { value: Box::new(value), cases, otherwise: otherwise.map(Box::new) };
+        node(kind, start.to(self.previous_span()), depth)
     }
 
     /// The `else` part of an `if`, which may be missing.
@@ -787,6 +979,18 @@ impl Parser {
                 None => (None, false),
             };
             let name = self.expect_name("a variable name")?;
+            if self.at(";") {
+                if is_let {
+                    let message = format!(
+                        "there is no value here that shows the type of `{0}`; write it down instead of `let`, as in \
+                         `num {0};`",
+                        name.text
+                    );
+                    return fail(name.span, message);
+                }
+                let value = Expr { kind: ExprKind::Nothing, span: name.span, depth: 0 };
+                return Ok(StmtKind::Declare { name, ty, is_list, value, kept });
+            }
             self.expect("=")?;
             return Ok(StmtKind::Declare { name, ty, is_list, value: self.expression()?, kept });
         }
@@ -1098,6 +1302,7 @@ impl Parser {
                 let span = self.advance().span;
                 return self.template(pieces, span);
             }
+            TokenKind::Identifier(_) if self.at_switch_value() => return self.switch_value(),
             TokenKind::Identifier(text) => {
                 let span = self.advance().span;
                 if self.at("(") {
@@ -1152,7 +1357,7 @@ impl Parser {
 
 /// Whether another operator fits around an expression.
 fn check_depth(depth: usize, span: Span) -> Result<()> {
-    if depth == MAX_EXPR_DEPTH { fail(span, "this expression is too long") } else { Ok(()) }
+    if depth >= MAX_EXPR_DEPTH { fail(span, "this expression is too long") } else { Ok(()) }
 }
 
 fn node(kind: ExprKind, span: Span, deepest_child: usize) -> Result<Expr> {
@@ -1181,6 +1386,15 @@ mod tests {
             ExprKind::Not(operand) => format!("(not {})", show(operand)),
             ExprKind::Binary { op, left, right } => format!("({op:?} {} {})", show(left), show(right)),
             ExprKind::Default(value, _) => show(value),
+            ExprKind::Nothing => "nothing".into(),
+            ExprKind::Switch { value, cases, otherwise } => {
+                let cases = cases.iter().map(|case| {
+                    let values: Vec<String> = case.values.iter().map(show).collect();
+                    format!("{}: {}", values.join(" "), show(&case.value))
+                });
+                let cases: Vec<String> = cases.chain(otherwise.iter().map(|value| show(value))).collect();
+                format!("({} -> {})", show(value), cases.join(", "))
+            }
             ExprKind::Choose { condition, yes, no } => {
                 format!("({} ? {} : {})", show(condition), show(yes), show(no))
             }
@@ -1218,6 +1432,8 @@ mod tests {
         assert_eq!(expr("[a, -1, f(b),]"), "[a -1 f[b]]");
         assert_eq!(expr("-a.b.c * d[a.b].c"), "(Multiply (neg a.b.c) d@a.b.c)");
         assert_eq!(expr("f(a).b + (a).b"), "(Add f[a].b a.b)");
+        assert_eq!(expr("switch (a) { case 1, b { c } else { 2 } } + 1"), "(Add (a -> 1 b: c, 2) 1)");
+        assert_eq!(expr("switch(a)"), "switch[a]");
         assert_eq!(expr("!true || num(a) == 1"), "(Or (not true) (Equal num[a] 1))");
     }
 
@@ -1281,6 +1497,8 @@ mod tests {
 
     #[test]
     fn structs() {
+        assert!(parse("A a; A[] b; num c; keep str d;").is_ok());
+        assert!(error("let a;").contains("type of `a`"));
         assert!(parse("struct A { num x; str y; } struct B { A a; bool b; }").is_ok());
         assert!(
             parse(
@@ -1304,7 +1522,6 @@ mod tests {
         assert!(error("struct A { num[ x; }").starts_with("expected `]`"));
         assert!(error("struct A { x; }").starts_with("expected the name of the field, found `;`"));
         assert!(error("on started { struct A { num x; } }").contains("at the top level"));
-        assert!(error("A a;").starts_with("expected `=`, found `;`"));
         assert!(parse("a.b(1); a[0].b.c(); a().b().c(x.d(2)); x = a.b(1).c + \"a\".length();").is_ok());
         assert!(error("a().b;").starts_with("expected `(`, found `;`"));
         assert!(error("a.b(1) = 2;").starts_with("expected `;`"));

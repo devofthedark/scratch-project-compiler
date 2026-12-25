@@ -1,0 +1,17 @@
+event_whenflagclicked
+  data_setvariableto VALUE=0 VARIABLE=total
+  data_setvariableto VALUE="" VARIABLE=player.name
+  data_setvariableto VALUE=0 VARIABLE=player.pos.x
+  data_setvariableto VALUE=5 VARIABLE=player.pos.y
+  data_setvariableto VALUE="idle" VARIABLE=player.state
+  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=player.alive
+  data_setvariableto VALUE=0 VARIABLE=count
+  data_deletealloflist LIST=list
+  data_setvariableto VALUE=0 VARIABLE=point.x
+  data_setvariableto VALUE=5 VARIABLE=point.y
+  data_setvariableto VALUE=0 VARIABLE=bag.gold
+  data_deletealloflist LIST=bag.slots
+  data_setvariableto VALUE=0 VARIABLE=bag.at.x
+  data_setvariableto VALUE=5 VARIABLE=bag.at.y
+  data_setvariableto VALUE=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=(operator_add NUM1=$point.x NUM2=$point.y) NUM2=(data_lengthoflist LIST=list)) NUM2=(data_lengthoflist LIST=bag.slots)) NUM2=$bag.at.y) VARIABLE=count
+  looks_say MESSAGE=(operator_join STRING1=(operator_join STRING1=(operator_join STRING1=$count STRING2=$player.name) STRING2=$player.state) STRING2=$total)

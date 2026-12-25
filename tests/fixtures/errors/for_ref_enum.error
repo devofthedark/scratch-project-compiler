@@ -1,0 +1,1 @@
+1:44: `E` is an enum, so its values cannot change; for a list to change, write `E[] list = E;`

@@ -1,0 +1,1 @@
+1:22: this `switch` gives a value, so it also needs `else { }` with the one for everything that has no `case`

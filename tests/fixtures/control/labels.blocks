@@ -1,0 +1,20 @@
+event_whenflagclicked
+  data_setvariableto VALUE=0 VARIABLE=distance
+  data_setvariableto VALUE="" VARIABLE=loop 1
+  control_repeat_until CONDITION=(operator_or OPERAND1=(operator_equals OPERAND1=$loop 1 OPERAND2="break") OPERAND2=(operator_not OPERAND=(operator_lt OPERAND1=$distance OPERAND2=100)))
+    data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=continue outer
+    data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=leave outer
+    data_setvariableto VALUE="" VARIABLE=loop 2
+    control_repeat_until CONDITION=(operator_equals OPERAND1=$loop 2 OPERAND2="break")
+      data_changevariableby VALUE=1 VARIABLE=distance
+      control_if_else CONDITION=(operator_equals OPERAND1=$distance OPERAND2=90)
+        data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=leave outer
+        data_setvariableto VALUE="break" VARIABLE=loop 2
+      else
+        control_if CONDITION=(operator_equals OPERAND1=(operator_mod NUM1=$distance NUM2=7) OPERAND2=0)
+          data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=continue outer
+          data_setvariableto VALUE="break" VARIABLE=loop 2
+    control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$continue outer OPERAND2="true"))
+      control_if CONDITION=(operator_equals OPERAND1=$leave outer OPERAND2="true")
+        data_setvariableto VALUE="break" VARIABLE=loop 1
+  looks_say MESSAGE="done"

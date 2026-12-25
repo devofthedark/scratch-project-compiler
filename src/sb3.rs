@@ -437,6 +437,10 @@ fn warn_about_lost_changes(scripts: &[Compiled], reporter: &mut Reporter) {
                 Original::Place(place) => {
                     (format!("of `{place}`"), format!("to keep the change, add `{place} = {copy};` after it"))
                 }
+                Original::Looped(list) => (
+                    format!("of `{list}[...]`"),
+                    format!("to change the item itself, write `for (ref {copy} in {list})`"),
+                ),
                 Original::Param(param) if param == copy => {
                     let message = format!(
                         "a function gets a copy of a struct, and nothing uses this change to `{copy}`; to keep the \

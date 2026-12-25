@@ -1,0 +1,53 @@
+define "add to row %s %s" (row, value) at once
+  control_if CONDITION=(operator_and OPERAND1=(operator_not OPERAND=(operator_lt OPERAND1=@row OPERAND2=0)) OPERAND2=(operator_lt OPERAND1=@row OPERAND2=(data_lengthoflist LIST=bags.slots row ends)))
+    data_insertatlist INDEX=(operator_add NUM1=(data_itemoflist INDEX=(operator_add NUM1=@row NUM2=1) LIST=bags.slots row ends) NUM2=1) ITEM=@value LIST=bags.slots
+    data_setvariableto VALUE=@row VARIABLE=add to row.i
+    control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$add to row.i OPERAND2=(data_lengthoflist LIST=bags.slots row ends)))
+      data_replaceitemoflist INDEX=(operator_add NUM1=$add to row.i NUM2=1) ITEM=(operator_add NUM1=(data_itemoflist INDEX=(operator_add NUM1=$add to row.i NUM2=1) LIST=bags.slots row ends) NUM2=1) LIST=bags.slots row ends
+      data_changevariableby VALUE=1 VARIABLE=add to row.i
+define "hurt %s" (enemy)
+  data_replaceitemoflist INDEX=(operator_add NUM1=@enemy NUM2=1) ITEM=(operator_add NUM1=(data_itemoflist INDEX=(operator_add NUM1=@enemy NUM2=1) LIST=enemies.hp) NUM2=-1) LIST=enemies.hp
+event_whenflagclicked
+  data_deletealloflist LIST=scores
+  data_addtolist ITEM=1 LIST=scores
+  data_addtolist ITEM=2 LIST=scores
+  data_deletealloflist LIST=enemies.name
+  data_addtolist ITEM="bat" LIST=enemies.name
+  data_deletealloflist LIST=enemies.hp
+  data_addtolist ITEM=10 LIST=enemies.hp
+  data_deletealloflist LIST=board
+  data_addtolist ITEM=1 LIST=board
+  data_addtolist ITEM=2 LIST=board
+  data_addtolist ITEM=3 LIST=board
+  data_deletealloflist LIST=board row ends
+  data_addtolist ITEM=2 LIST=board row ends
+  data_addtolist ITEM=3 LIST=board row ends
+  data_deletealloflist LIST=bags.gold
+  data_addtolist ITEM=1 LIST=bags.gold
+  data_deletealloflist LIST=bags.slots
+  data_addtolist ITEM=2 LIST=bags.slots
+  data_deletealloflist LIST=bags.slots row ends
+  data_addtolist ITEM=1 LIST=bags.slots row ends
+  data_setvariableto VALUE=0 VARIABLE=score number
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$score number OPERAND2=(data_lengthoflist LIST=scores)))
+    data_replaceitemoflist INDEX=(operator_add NUM1=$score number NUM2=1) ITEM=(operator_multiply NUM1=(data_itemoflist INDEX=(operator_add NUM1=$score number NUM2=1) LIST=scores) NUM2=2) LIST=scores
+    data_changevariableby VALUE=1 VARIABLE=score number
+  data_setvariableto VALUE=0 VARIABLE=i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$i OPERAND2=(data_lengthoflist LIST=enemies.hp)))
+    data_replaceitemoflist INDEX=(operator_add NUM1=$i NUM2=1) ITEM=(operator_add NUM1=(data_itemoflist INDEX=(operator_add NUM1=$i NUM2=1) LIST=enemies.hp) NUM2=$i) LIST=enemies.hp
+    procedures_call "hurt %s" arg_0=$i
+    data_replaceitemoflist INDEX=(operator_add NUM1=$i NUM2=1) ITEM="rat" LIST=enemies.name
+    data_replaceitemoflist INDEX=(operator_add NUM1=$i NUM2=1) ITEM=(data_itemoflist INDEX=(operator_add NUM1=$i NUM2=1) LIST=enemies.hp) LIST=enemies.hp
+    data_changevariableby VALUE=1 VARIABLE=i
+  data_setvariableto VALUE=0 VARIABLE=row number
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$row number OPERAND2=(data_lengthoflist LIST=board row ends)))
+    data_setvariableto VALUE=0 VARIABLE=cell number
+    control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$cell number OPERAND2=(operator_multiply NUM1=(operator_subtract NUM1=(data_itemoflist INDEX=(operator_add NUM1=$row number NUM2=1) LIST=board row ends) NUM2=(data_itemoflist INDEX=$row number LIST=board row ends)) NUM2=(operator_lt OPERAND1=$row number OPERAND2=(data_lengthoflist LIST=board row ends)))))
+      data_replaceitemoflist INDEX=(operator_multiply NUM1=(operator_add NUM1=(data_itemoflist INDEX=$row number LIST=board row ends) NUM2=(operator_add NUM1=$cell number NUM2=1)) NUM2=(operator_and OPERAND1=(operator_not OPERAND=(operator_lt OPERAND1=$cell number OPERAND2=0)) OPERAND2=(operator_lt OPERAND1=$cell number OPERAND2=(operator_subtract NUM1=(data_itemoflist INDEX=(operator_add NUM1=$row number NUM2=1) LIST=board row ends) NUM2=(data_itemoflist INDEX=$row number LIST=board row ends))))) ITEM=0 LIST=board
+      data_changevariableby VALUE=1 VARIABLE=cell number
+    data_changevariableby VALUE=1 VARIABLE=row number
+  data_setvariableto VALUE=0 VARIABLE=bag number
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$bag number OPERAND2=(data_lengthoflist LIST=bags.gold)))
+    data_replaceitemoflist INDEX=(operator_add NUM1=$bag number NUM2=1) ITEM=(operator_add NUM1=(data_itemoflist INDEX=(operator_add NUM1=$bag number NUM2=1) LIST=bags.gold) NUM2=1) LIST=bags.gold
+    procedures_call "add to row %s %s" arg_0=$bag number arg_1=5
+    data_changevariableby VALUE=1 VARIABLE=bag number

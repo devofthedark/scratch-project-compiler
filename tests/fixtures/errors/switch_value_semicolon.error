@@ -1,0 +1,1 @@
+1:45: this `switch` gives a value, so each `{ }` in it has only a value, without a `;`

@@ -33,6 +33,8 @@ pub struct LostChange {
 pub enum Original {
     /// A variable or item, or a field of one. The number of an item is left out, as in `enemies[...].pos`.
     Place(String),
+    /// An item of this list, which a loop goes through.
+    Looped(String),
     /// A parameter or a field of one, which cannot be changed.
     Param(String),
     /// Whatever this function gives a copy of, and what that is.
@@ -510,6 +512,11 @@ impl Finder<'_> {
         match value {
             StructValue::Variables(from) => place(&from[0]).map(|name| Original::Place(name.into())),
             StructValue::Item(lists, index) => place(&lists[0]).map(|name| {
+                // See `sema::loops`.
+                let counter = format!("{} number", root(&first.name));
+                if matches!(&**index, Expr::Variable(id) if self.script.variables[id.0].name == counter) {
+                    return Original::Looped(name.into());
+                }
                 let list = root(name);
                 let index = if matches!(**index, Expr::Cell(..)) { "[...][...]" } else { "[...]" };
                 Original::Place(format!("{list}{index}{}", &name[list.len()..]))

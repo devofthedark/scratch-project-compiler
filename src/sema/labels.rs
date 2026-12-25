@@ -5,7 +5,9 @@
 
 use super::{Shared, SharedItem};
 use crate::diagnostics::{Result, fail};
-use crate::syntax::ast::{Call, Expr, ExprKind, File, Function, Home, Item, Name, Param, Stmt, StmtKind};
+use crate::syntax::ast::{
+    Call, Expr, ExprKind, File, ForEach, Function, Home, Item, Name, Param, Stmt, StmtKind,
+};
 
 /// What each parameter gets: the position of a value in the call, or nothing if it is left out.
 type Order = Vec<Option<usize>>;
@@ -99,7 +101,8 @@ impl Functions {
                 self.value(value)
             }
             StmtKind::Call(call) => self.call(call),
-            StmtKind::Break | StmtKind::Continue => Ok(()),
+            StmtKind::Break(_) | StmtKind::Continue(_) => Ok(()),
+            StmtKind::Labeled { body, .. } => self.statement(body),
             StmtKind::Return(value) => value.iter_mut().try_for_each(|value| self.value(value)),
             StmtKind::If { condition, body, otherwise } => {
                 self.value(condition)?;
@@ -120,7 +123,12 @@ impl Functions {
                 self.statement(step)?;
                 self.block(body)
             }
-            StmtKind::ForEach { list: value, body, .. } | StmtKind::Repeat { count: value, body, .. } => {
+            StmtKind::ForEach(ForEach { list, end, body, .. }) => {
+                self.value(list)?;
+                end.iter_mut().try_for_each(|end| self.value(end))?;
+                self.block(body)
+            }
+            StmtKind::Repeat { count: value, body, .. } => {
                 self.value(value)?;
                 self.block(body)
             }
@@ -137,7 +145,11 @@ impl Functions {
 
     fn value(&self, value: &mut Expr) -> Result<()> {
         match &mut value.kind {
-            ExprKind::Number { .. } | ExprKind::Text(_) | ExprKind::Bool(_) | ExprKind::Variable(_) => Ok(()),
+            ExprKind::Number { .. }
+            | ExprKind::Text(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Variable(_)
+            | ExprKind::Nothing => Ok(()),
             ExprKind::List(items) => items.iter_mut().try_for_each(|item| self.value(item)),
             ExprKind::Item { list: left, index: right } | ExprKind::Binary { left, right, .. } => {
                 self.value(left)?;
@@ -152,6 +164,14 @@ impl Functions {
                 self.value(condition)?;
                 self.value(yes)?;
                 self.value(no)
+            }
+            ExprKind::Switch { value, cases, otherwise } => {
+                self.value(value)?;
+                for case in cases {
+                    case.values.iter_mut().try_for_each(|value| self.value(value))?;
+                    self.value(&mut case.value)?;
+                }
+                otherwise.iter_mut().try_for_each(|value| self.value(value))
             }
         }
     }

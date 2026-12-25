@@ -1,0 +1,1 @@
+1:55: all values of a `switch` need the same type, and this is a str, but the first one is a num

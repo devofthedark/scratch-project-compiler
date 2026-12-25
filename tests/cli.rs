@@ -684,8 +684,8 @@ fn changes_to_items_in_a_loop_are_lost() {
         on started { for (let e in all) { e.hp -= 1; } let f = waves[0][0]; f.hp = 2; }\n";
     let found = problems(stage, "", "");
     let expected = [
-        "warning: script.spc:3:35: `e` is a copy of `all[...]`, and nothing uses this change to it; to keep the \
-         change, add `all[...] = e;` after it",
+        "warning: script.spc:3:35: `e` is a copy of `all[...]`, and nothing uses this change to it; to change \
+         the item itself, write `for (ref e in all)`",
         "warning: script.spc:3:69: `f` is a copy of `waves[...][...]`, and nothing uses this change to it; to keep \
          the change, add `waves[...][...] = f;` after it",
     ];

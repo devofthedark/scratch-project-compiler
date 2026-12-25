@@ -1,0 +1,1 @@
+1:36: the first name is the number of the item; for the item itself, write `for (let i, ref x in list) { }`

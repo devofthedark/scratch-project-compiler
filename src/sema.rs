@@ -3,6 +3,8 @@
 mod generics;
 mod homes;
 mod labels;
+mod loops;
+mod switches;
 mod tables;
 
 use std::borrow::Cow;
@@ -300,6 +302,8 @@ struct Binding {
     /// If it is a constant, its value, which is written out. One with a list in it has variables instead.
     constant: Option<Operand>,
     is_constant: bool,
+    /// Whether it counts the rounds of a loop, so that only the loop itself can change it.
+    is_counter: bool,
 }
 
 /// One variable in the project. Blocks that declare the same name and type can share one, as long as they are not
@@ -1089,6 +1093,7 @@ pub fn check(
         copied_rows: Vec::new(),
         copied_items: Vec::new(),
         changed_items: Vec::new(),
+        loops: Vec::new(),
         statement_call: None,
         statement_calls: BTreeSet::new(),
         current: None,
@@ -1342,6 +1347,8 @@ struct Checker<'a> {
     statement_call: Option<usize>,
     /// Where the calls are that are statements, so that nothing uses what they return.
     statement_calls: BTreeSet<usize>,
+    /// The loops around the current statement, from the outside in.
+    loops: Vec<Loop>,
     current: Option<Current>,
     /// The position of the `on` block being checked.
     event: Option<usize>,
@@ -1425,6 +1432,26 @@ struct Param {
     ty: Ty,
     /// The position of its first value among the parameters in Scratch.
     start: usize,
+}
+
+/// A loop around the current statement.
+struct Loop {
+    label: Option<String>,
+    /// What a `break` and a `continue` in a loop inside this one set, if they are about this one.
+    leaves: Option<VarId>,
+    goes_on: Option<VarId>,
+    /// The ones that this loop has to check at its end, because it is between the jump and the loop that it is about.
+    crossed: BTreeSet<Crossed>,
+}
+
+/// A jump that goes past a loop.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Crossed {
+    /// The position of the loop that it is about.
+    target: usize,
+    /// Whether it is a `break`.
+    is_break: bool,
+    flag: VarId,
 }
 
 /// What a call refers to. A few calls to library functions turn into a hook too.
@@ -1896,6 +1923,9 @@ impl Checker<'_> {
             }
             ast::ExprKind::Choose { yes, .. } => {
                 self.shape(yes).filter(|(ty, is_list)| !is_list && !self.has_lists(*ty))
+            }
+            ast::ExprKind::Switch { cases, .. } => {
+                self.shape(&cases[0].value).filter(|(ty, is_list)| !is_list && !self.has_lists(*ty))
             }
             _ => None,
         }
@@ -2949,7 +2979,7 @@ impl Checker<'_> {
         let temporaries = std::mem::take(&mut self.temporaries);
         let mut checked = Vec::new();
         self.copied_items.clear();
-        self.own_statement(statement, &mut checked).map_err(|error| self.as_written(error))?;
+        self.labeled_statement(statement, &mut checked).map_err(|error| self.as_written(error))?;
         out.append(&mut self.before);
         out.append(&mut checked);
         (self.before, self.temporaries) = (before, temporaries);
@@ -2998,6 +3028,8 @@ impl Checker<'_> {
             self.check_labels(call)?;
         }
         let checked = match &statement.kind {
+            // Handled together with its loop.
+            StmtKind::Labeled { body, .. } => return self.own_statement(body, out),
             StmtKind::Declare { name, ty, is_list, value, kept } => {
                 if let Some((kept, span)) = kept
                     && self.scope() != Scope::TopLevel
@@ -3009,6 +3041,17 @@ impl Checker<'_> {
                 }
                 let scope = self.new_name(name)?;
                 let ty = ty.as_ref().map(|ty| self.written_type(ty, *is_list, name.span)).transpose()?;
+                if let (ast::ExprKind::Nothing, Some((ty, is_list))) = (&value.kind, ty) {
+                    if is_list || self.has_lists(ty) {
+                        let mut stored = Vec::new();
+                        self.store_nothing(ty, is_list, name.span, 0, &mut stored)?;
+                        out.extend(self.declare_whole(name, ty, is_list, scope, stored));
+                    } else {
+                        let value = self.nothing(ty)?;
+                        out.push(Stmt::Set(self.declare(&name.text, ty, false, scope), value, None));
+                    }
+                    return Ok(());
+                }
                 let (ty, is_list) = (ty.map(|(ty, _)| ty), ty.is_some_and(|(_, is_list)| is_list));
                 // Checked before the name exists, so that a variable cannot be used in its own declaration.
                 if let Some((stored, ty, is_list)) = self.whole(name, ty, is_list, value)? {
@@ -3171,8 +3214,8 @@ impl Checker<'_> {
                 }
                 Callee::Hook(hook) => Stmt::Hook(hook),
             },
-            StmtKind::Break => Stmt::Break,
-            StmtKind::Continue => Stmt::Continue,
+            StmtKind::Break(label) => self.jump(label.as_ref(), true, out),
+            StmtKind::Continue(label) => self.jump(label.as_ref(), false, out),
             StmtKind::Return(value) => {
                 Stmt::Return(self.return_value(value.as_ref(), statement.span, out)?)
             }
@@ -3188,7 +3231,7 @@ impl Checker<'_> {
             StmtKind::DoWhile { body, condition } => {
                 self.pauses = true;
                 let outside = self.visible.len();
-                let again = self.declare("again", Ty::One(Type::Bool), false, self.scope());
+                let again = self.declare("do again", Ty::One(Type::Bool), false, self.scope());
                 let body = self.block(body)?;
                 let set = |value| Box::new(Stmt::Set(again.clone(), Operand::One(value), None));
                 let condition = self.apart_value(|checker| {
@@ -3222,11 +3265,10 @@ impl Checker<'_> {
                 self.visible.truncate(outside);
                 checked
             }
-            StmtKind::ForEach { name, ty, is_list, list, body } => {
+            StmtKind::ForEach(each) => {
                 self.pauses = true;
                 let outside = self.visible.len();
-                let list = &*self.moved(list);
-                self.for_each(name, ty.as_ref().map(|ty| (ty, *is_list)), list, body, out)?;
+                self.for_each(each, out)?;
                 self.visible.truncate(outside);
                 return Ok(());
             }
@@ -3266,83 +3308,6 @@ impl Checker<'_> {
             body: self.block(body)?,
             is_own: true,
         })
-    }
-
-    /// `for (let name in list) { body }`. `ty` is the type in front of the name, and whether it is a list of these.
-    fn for_each(
-        &mut self,
-        name: &ast::Name,
-        ty: Option<(&ast::TypeName, bool)>,
-        list: &ast::Expr,
-        body: &[ast::Stmt],
-        out: &mut Vec<Stmt>,
-    ) -> Result<()> {
-        if !self.looks_like_list(list) {
-            return match self.value(list)? {
-                (Operand::One(text), Ty::One(Type::Str)) => self.for_each_letter(name, ty, text, body, out),
-                (_, found) => {
-                    let found = self.type_name(found);
-                    fail(list.span, format!("expected a list or text to go through, found {found}"))
-                }
-            };
-        }
-        let scope = self.new_name(name)?;
-        let path = list.path();
-        let known = path.as_ref().and_then(|path| match self.list_at(path) {
-            Some(ListAt { lists, ty, .. }) => Some((lists, ty, true)),
-            None => match self.value(list) {
-                Ok((Operand::Struct(StructValue::Variables(ids)), ty)) => Some((ids, ty, false)),
-                _ => None,
-            },
-        });
-        // `item` is the type of its items, which are lists if it is not a list of plain values.
-        let (ids, ty_of_list, is_flat) = match known {
-            Some(known) => known,
-            None => {
-                let hidden = ast::Name { text: format!("{} list", name.text), span: list.span };
-                let nameless = ast::Name { text: String::new(), span: list.span };
-                let Some((stored, ty, is_list)) = self.whole(&nameless, None, false, list)? else {
-                    unreachable!("it looks like a list")
-                };
-                let declared = self.declare_whole(&hidden, ty, is_list, scope, stored);
-                out.append(&mut self.before);
-                out.extend(declared);
-                let ids = self.bindings.last().expect("it was just declared").parts.clone();
-                (ids, ty, is_list)
-            }
-        };
-        let table_item = self.table_item(ty_of_list).filter(|_| !is_flat);
-        let item =
-            table_item.or_else(|| self.grid_item(ty_of_list).filter(|_| !is_flat)).unwrap_or(ty_of_list);
-        self.check_item_type(name, ty, (item, !is_flat && table_item.is_none()), "items")?;
-        let number = self.declare(&format!("{} number", name.text), Ty::One(Type::Num), false, scope)[0];
-        let index = Box::new(Expr::Variable(number));
-        let last = match table_item {
-            Some(_) => self.counted(ty_of_list, &ids),
-            None => *ids.last().expect("there is one"),
-        };
-        let mut statements = Vec::new();
-        if table_item.is_some() {
-            let to = self.declare(&name.text, item, false, scope);
-            statements = self.read_item(ty_of_list, &ids, &index, &to, list.span);
-        } else if is_flat {
-            let value = item_of(&ids, index.clone(), item);
-            statements.push(Stmt::Set(self.declare(&name.text, item, false, scope), value, None));
-        } else {
-            let grid = split_grid(item, &ids);
-            let row = self.declare(&name.text, item, true, scope);
-            let args = vec![RowArg::Value(Operand::One(*index.clone())), RowArg::List(row)];
-            statements.push(self.row_call("copy_row", &grid, args, list.span));
-        }
-        statements.append(&mut self.block(body)?);
-        out.push(Stmt::For {
-            start: Box::new(Stmt::Set(vec![number], Operand::One(Expr::Number(0.0)), None)),
-            condition: Expr::Binary(BinaryOp::Less, index, Box::new(Expr::Length(last))),
-            step: Box::new(Stmt::Change(number, Expr::Number(1.0), None)),
-            body: statements,
-            is_own: true,
-        });
-        Ok(())
     }
 
     /// Creates the list with all values of an enum. The project only has it if something uses it.
@@ -3445,153 +3410,6 @@ impl Checker<'_> {
             true => !self.has_private(name, Kind::Function),
             false => !self.declares(name, Kind::Function) && !self.is_replaced(name),
         })
-    }
-
-    /// Fails if the type in front of the name in a `for` loop is not the one of the `items`.
-    fn check_item_type(
-        &mut self,
-        name: &ast::Name,
-        ty: Option<(&ast::TypeName, bool)>,
-        (item, are_lists): (Ty, bool),
-        items: &str,
-    ) -> Result<()> {
-        let Some((written, is_list)) = ty else { return Ok(()) };
-        let (ty, is_list) = self.written_type(written, is_list, name.span)?;
-        if (ty, is_list) == (item, are_lists) {
-            return Ok(());
-        }
-        let (expected, found) = (self.returned_name(item, are_lists), self.returned_name(ty, is_list));
-        let message =
-            format!("the {items} are {expected}, and not {found}; write `{expected} {}`", name.text);
-        fail(written.span().unwrap_or(name.span), message)
-    }
-
-    /// `for (let name in text) { body }`, which goes through the letters that the text has at the start.
-    fn for_each_letter(
-        &mut self,
-        name: &ast::Name,
-        ty: Option<(&ast::TypeName, bool)>,
-        text: Expr,
-        body: &[ast::Stmt],
-        out: &mut Vec<Stmt>,
-    ) -> Result<()> {
-        let scope = self.new_name(name)?;
-        let letters = Ty::One(Type::Str);
-        self.check_item_type(name, ty, (letters, false), "letters of a text")?;
-        let text = match known(&text) {
-            Some(known) => known,
-            None if matches!(text, Expr::Param(_)) => text,
-            None => {
-                let kept = self.declare(&format!("{} text", name.text), letters, false, scope);
-                out.append(&mut self.before);
-                out.push(Stmt::Set(kept.clone(), Operand::One(text), None));
-                Expr::Variable(kept[0])
-            }
-        };
-        let number = self.declare(&format!("{} number", name.text), Ty::One(Type::Num), false, scope)[0];
-        let place = Expr::Variable(number);
-        let value = Operand::One(letter(place.clone(), text.clone()));
-        let mut statements = vec![Stmt::Set(self.declare(&name.text, letters, false, scope), value, None)];
-        statements.append(&mut self.block(body)?);
-        let length = text_block("operator_length", vec![("STRING", Type::Str, text)]);
-        out.push(Stmt::For {
-            start: Box::new(Stmt::Set(vec![number], Operand::One(Expr::Number(1.0)), None)),
-            condition: Expr::Binary(BinaryOp::LessEqual, Box::new(place), Box::new(length)),
-            step: Box::new(Stmt::Change(number, Expr::Number(1.0), None)),
-            body: statements,
-            is_own: true,
-        });
-        Ok(())
-    }
-
-    /// A `switch`, as an `if` for each `case`.
-    fn switch(
-        &mut self,
-        value: &ast::Expr,
-        cases: &[ast::Case],
-        otherwise: Option<&[ast::Stmt]>,
-        out: &mut Vec<Stmt>,
-    ) -> Result<()> {
-        let value = &*self.moved(value);
-        self.check_not_enum(value)?;
-        if self.looks_like_list(value) {
-            return fail(value.span, "a list cannot be compared, so `switch` cannot take one");
-        }
-        let (mut operand, ty) = self.value(value)?;
-        let mut checked = Vec::new();
-        let mut known: Vec<Vec<Expr>> = Vec::new();
-        let mut are_known = true;
-        for case in cases {
-            let mut values = Vec::new();
-            for case in &case.values {
-                let (value, ty) = self.value(&self.moved(case))?;
-                match evaluate(&value) {
-                    Some(value) => {
-                        let single = single_values(value);
-                        if known.iter().any(|other| are_same(other, &single)) {
-                            return fail(case.span, "there is a `case` for this already");
-                        }
-                        known.push(single);
-                    }
-                    None => are_known = false,
-                }
-                values.push((case, value, ty));
-            }
-            checked.push(values);
-        }
-        let is_simple = matches!(
-            operand,
-            Operand::One(Expr::Variable(_) | Expr::Param(_))
-                | Operand::Struct(StructValue::Variables(_) | StructValue::Params(_))
-        );
-        if !(is_simple && are_known) && !self.has_lists(ty) {
-            // It is only worked out once.
-            let ids = self.declare("switch value", ty, false, self.scope());
-            out.append(&mut self.before);
-            out.push(Stmt::Set(ids.clone(), operand, None));
-            operand = variables(&ids, ty);
-        }
-        let mut branches = Vec::new();
-        for (values, case) in checked.into_iter().zip(cases) {
-            let mut condition = None;
-            for (written, case, case_ty) in values {
-                let left = (operand.clone(), ty);
-                let same = self.same(BinaryOp::Equal, (value, left), (written, (case, case_ty)))?;
-                condition = Some(match condition {
-                    None => same,
-                    Some(other) => Expr::Binary(BinaryOp::Or, Box::new(other), Box::new(same)),
-                });
-            }
-            branches.push((condition.expect("the parser wants a value"), self.block(&case.body)?));
-        }
-        let mut rest = self.block(otherwise.unwrap_or_default())?;
-        // If there is a `case` for each value of an enum, it has to be one of them.
-        if let Ty::Enum(index) = ty
-            && otherwise.is_none_or(<[ast::Stmt]>::is_empty)
-            && are_known
-        {
-            let has_case = |value: &String| {
-                known.iter().any(|case| matches!(&case[..], [Expr::Text(text)] if text == value))
-            };
-            let name = &self.enums[index].name;
-            let missing = self.enums[index].values.iter().filter(|value| !has_case(value));
-            let missing: Vec<String> = missing.map(|value| format!("`{name}.{value}`")).collect();
-            if missing.is_empty() {
-                (_, rest) = branches.pop().expect("there is one for each value");
-            } else if otherwise.is_none() {
-                let message = format!(
-                    "this `switch` has no `case` for {}; add what is missing, or `else {{ }}` if nothing should \
-                     happen then",
-                    missing.join(" and ")
-                );
-                self.warnings.push(Warning { message, span: value.span, from_stage: self.from_stage });
-            }
-        }
-        for (condition, body) in branches.into_iter().rev() {
-            rest = vec![Stmt::If(condition, body, rest)];
-        }
-        out.append(&mut rest);
-        Ok(())
     }
 
     /// `list[index] = value` or `list[index][column] = value`, or with an operator.
@@ -3990,14 +3808,7 @@ impl Checker<'_> {
         if let Some(Expr::Bool(is_yes)) = known(&condition) {
             return Ok((if is_yes { checked_yes.0 } else { checked_no.0 }, ty));
         }
-        let condition = Box::new(condition);
-        let value = match (checked_yes.0, checked_no.0) {
-            (Operand::Struct(yes), Operand::Struct(no)) => {
-                Operand::Struct(StructValue::Choose(condition, Box::new(yes), Box::new(no)))
-            }
-            (yes, no) => Operand::One(Expr::Choose(condition, Box::new(yes.one()), Box::new(no.one()))),
-        };
-        Ok((value, ty))
+        Ok((switches::choice(condition, checked_yes.0, checked_no.0), ty))
     }
 
     fn whole(
@@ -4966,6 +4777,10 @@ impl Checker<'_> {
             }
             ExprKind::Not(operand) => (Expr::Not(Box::new(self.expect(operand, Type::Bool)?)), Type::Bool),
             ExprKind::Choose { condition, yes, no } => return self.choose(condition, [yes, no], expr.span),
+            ExprKind::Switch { value, cases, otherwise } => {
+                return self.switch_value(value, cases, otherwise.as_deref(), expr.span);
+            }
+            ExprKind::Nothing => unreachable!("only declarations have this"),
             ExprKind::Binary { op, left, right } => {
                 if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
                     (self.equality(*op, left, right)?, Type::Bool)
@@ -5204,6 +5019,74 @@ impl Checker<'_> {
             return fail(span, not_a_value(name));
         }
         Ok((variables(&binding.parts, binding.ty), binding.ty))
+    }
+
+    /// What a variable that cannot have lists in it starts from if nothing is written.
+    fn nothing(&mut self, ty: Ty) -> Result<Operand> {
+        let index = match ty {
+            Ty::One(Type::Num) => return Ok(Operand::One(Expr::Number(0.0))),
+            Ty::One(Type::Str) => return Ok(Operand::One(Expr::Text(String::new()))),
+            Ty::One(Type::Bool) => return Ok(Operand::One(Expr::Bool(false))),
+            Ty::Enum(index) => return Ok(Operand::One(Expr::Text(self.enums[index].values[0].clone()))),
+            Ty::Struct(index) => index,
+        };
+        self.created.insert(index);
+        let file = self.structs[index].home.file;
+        let mut values = Vec::new();
+        for Field { ty, default, .. } in self.structs[index].fields.clone() {
+            values.push(match &default {
+                Some(default) => self.in_file(file, |checker| {
+                    checker.seeing_constants(|checker| checker.expect_any(default, ty))
+                })?,
+                None => self.nothing(ty)?,
+            });
+        }
+        let order = (0..values.len()).collect();
+        Ok(Operand::Struct(StructValue::New(values, order)))
+    }
+
+    /// The same for a list, or a struct with lists in it. Adds what each part of it becomes.
+    fn store_nothing(
+        &mut self,
+        ty: Ty,
+        is_list: bool,
+        span: Span,
+        start: usize,
+        out: &mut Parts,
+    ) -> Result<()> {
+        let range = start..start + self.types(ty).len();
+        if is_list {
+            out.push((range, Source::Items(Vec::new())));
+            return Ok(());
+        }
+        if self.is_list_type(ty) {
+            let empty = ast::Expr { kind: ast::ExprKind::List(Vec::new()), span, depth: 0 };
+            return self.store(&empty, ty, start, out);
+        }
+        let index = match ty {
+            Ty::Struct(index) if self.has_lists(ty) => index,
+            _ => {
+                let value = self.nothing(ty)?;
+                out.push((range, Source::Value(value)));
+                return Ok(());
+            }
+        };
+        self.created.insert(index);
+        let file = self.structs[index].home.file;
+        let mut start = start;
+        for Field { ty, is_list, default, .. } in self.structs[index].fields.clone() {
+            match &default {
+                Some(default) => self.in_file(file, |checker| {
+                    checker.seeing_constants(|checker| match is_list {
+                        true => checker.store_list(default, ty, start, out),
+                        false => checker.store(default, ty, start, out),
+                    })
+                })?,
+                None => self.store_nothing(ty, is_list, span, start, out)?,
+            }
+            start += self.types(ty).len();
+        }
+        Ok(())
     }
 
     /// `Name(...)`, with a value for each field that needs one. Values with the name of a field in front come last.
@@ -6064,7 +5947,13 @@ impl Checker<'_> {
                 self.item_to_change(value, call.name.span, (id, places.len(), written.span));
             }
             let (parts, index) = match arg {
-                Operand::One(Expr::Variable(id)) => (vec![id], None),
+                Operand::One(Expr::Variable(id)) => {
+                    let mut visible = self.visible.iter().map(|index| &self.bindings[*index]);
+                    if let Some(counter) = visible.find(|other| other.is_counter && other.parts[..] == [id]) {
+                        return fail(written.span, counter.counts());
+                    }
+                    (vec![id], None)
+                }
                 Operand::One(Expr::Item(list, index)) => (vec![list], Some(index)),
                 Operand::Struct(StructValue::Variables(ids)) => (ids, None),
                 Operand::Struct(StructValue::Item(lists, index)) => (lists, Some(index)),
@@ -6242,6 +6131,7 @@ impl Checker<'_> {
             parts: parts.clone(),
             constant: None,
             is_constant: false,
+            is_counter: false,
         });
         parts
     }
@@ -6279,6 +6169,7 @@ impl Checker<'_> {
             parts: Vec::new(),
             constant: Some(value),
             is_constant: true,
+            is_counter: false,
         });
     }
 
@@ -6324,6 +6215,11 @@ impl Checker<'_> {
 
     /// Fails if this is a constant, which nothing can change.
     fn check_can_change(&self, name: &ast::Name) -> Result<()> {
+        if self.find_param(&name.text).is_none()
+            && let Some(binding) = self.find_variable(&name.text).filter(|binding| binding.is_counter)
+        {
+            return fail(name.span, binding.counts());
+        }
         let is_constant = self.find_param(&name.text).is_none()
             && self.find_variable(&name.text).is_some_and(|binding| binding.is_constant);
         if is_constant {
@@ -6607,7 +6503,8 @@ fn has_call(expr: &ast::Expr) -> bool {
         ast::ExprKind::Number { .. }
         | ast::ExprKind::Text(_)
         | ast::ExprKind::Bool(_)
-        | ast::ExprKind::Variable(_) => false,
+        | ast::ExprKind::Variable(_)
+        | ast::ExprKind::Nothing => false,
         ast::ExprKind::Field { object, .. } => has_call(object),
         ast::ExprKind::Item { list, index } => has_call(list) || has_call(index),
         ast::ExprKind::List(items) => items.iter().any(has_call),
@@ -6616,6 +6513,10 @@ fn has_call(expr: &ast::Expr) -> bool {
         ast::ExprKind::Binary { left, right, .. } => has_call(left) || has_call(right),
         ast::ExprKind::Default(value, _) => has_call(value),
         ast::ExprKind::Choose { condition, yes, no } => [condition, yes, no].into_iter().any(|e| has_call(e)),
+        ast::ExprKind::Switch { value, cases, otherwise } => {
+            let inside = cases.iter().flat_map(|case| case.values.iter().chain([&case.value]));
+            has_call(value) || inside.chain(otherwise.as_deref()).any(has_call)
+        }
     }
 }
 

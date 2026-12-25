@@ -1,0 +1,1 @@
+1:14: only a loop can have a name in front of it, as in `x: while (true) { }`
