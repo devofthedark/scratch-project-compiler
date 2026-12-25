@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use crate::blocks;
 use crate::diagnostics::Span;
 use crate::sema::{
-    Event, Expr, Function, FunctionBody, Hook, Operand, Piece, Scope, Script, Stmt, StructValue, VarId,
+    Call, Event, Expr, Function, FunctionBody, Hook, Operand, Piece, Scope, Script, Stmt, StructValue, VarId,
 };
 
 /// What matters about the `on` blocks of a script. They are known by their position.
@@ -119,9 +119,14 @@ pub fn timing(script: &Script, is_stage: bool) -> Timing {
             }
         }
     }
-    for (id, (function, events)) in script.functions.iter().zip(users).enumerate() {
-        // One script that needs to see the progress is enough, even if others use the function too.
-        if !events.is_empty() && !watched.contains(&id) {
+    for (function, events) in script.functions.iter().zip(users) {
+        // One script that needs to see the progress is enough, even if others use the function too, or a version of it
+        // for other variables.
+        let is_same = |other: &usize| {
+            let other = &script.functions[*other];
+            (other.span, other.from_stage) == (function.span, function.from_stage)
+        };
+        if !events.is_empty() && !watched.iter().any(is_same) {
             timing.calculations.push(Calculation {
                 name: function.name.clone(),
                 span: function.span,
@@ -322,8 +327,14 @@ fn variables(value: Piece) -> Vec<VarId> {
         Piece::One(Expr::Variable(id) | Expr::Length(id) | Expr::Item(id, _)) => vec![*id],
         Piece::One(Expr::Contains(ids, ..) | Expr::IndexOf(ids, ..)) => ids.clone(),
         Piece::Struct(StructValue::Variables(ids) | StructValue::Item(ids, _)) => ids.clone(),
+        Piece::One(Expr::Call(call)) | Piece::Struct(StructValue::Call(call)) => given(call),
         _ => Vec::new(),
     }
+}
+
+/// The variables and lists that a function gets to use directly.
+pub fn given(call: &Call) -> Vec<VarId> {
+    call.places.iter().flat_map(|place| &place.parts).copied().collect()
 }
 
 /// Adds what a value reads without the functions that it calls.

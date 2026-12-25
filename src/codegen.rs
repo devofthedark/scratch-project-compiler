@@ -283,7 +283,7 @@ impl Generator<'_> {
             Block::Set(variable, value) => Contents::new("data_setvariableto")
                 .input("VALUE", self.input(value, id, Type::Num))
                 .field("VARIABLE", reference(variable)),
-            Block::Call { proccode, args } => {
+            Block::Call { proccode, args, .. } => {
                 let argument_ids = argument_ids(args.len());
                 let mut contents = Contents::new("procedures_call").mutation(json!({
                     "proccode": proccode,

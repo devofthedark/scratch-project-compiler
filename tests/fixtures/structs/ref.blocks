@@ -1,0 +1,20 @@
+define "move (boss.pos) %s" (dx)
+  data_changevariableby VALUE=@dx VARIABLE=boss.pos.x
+  data_setvariableto VALUE=$boss.pos.x VARIABLE=boss.pos.y
+define "move (enemies.pos) %s %s" (p, dx)
+  data_replaceitemoflist INDEX=(operator_add NUM1=@p NUM2=1) ITEM=(operator_add NUM1=(data_itemoflist INDEX=(operator_add NUM1=@p NUM2=1) LIST=enemies.pos.x) NUM2=@dx) LIST=enemies.pos.x
+  data_replaceitemoflist INDEX=(operator_add NUM1=@p NUM2=1) ITEM=(data_itemoflist INDEX=(operator_add NUM1=@p NUM2=1) LIST=enemies.pos.x) LIST=enemies.pos.y
+define "push (boss) %s" (n)
+  procedures_call "move (boss.pos) %s" arg_0=@n
+define "push (enemies) %s %s" (n, e)
+  procedures_call "move (enemies.pos) %s %s" arg_0=@e arg_1=@n
+event_whenflagclicked
+  data_setvariableto VALUE="Al" VARIABLE=boss.name
+  data_setvariableto VALUE=1 VARIABLE=boss.pos.x
+  data_setvariableto VALUE=2 VARIABLE=boss.pos.y
+  data_deletealloflist LIST=enemies.name
+  data_deletealloflist LIST=enemies.pos.x
+  data_deletealloflist LIST=enemies.pos.y
+  procedures_call "move (boss.pos) %s" arg_0=1
+  procedures_call "push (boss) %s" arg_0=2
+  procedures_call "push (enemies) %s %s" arg_0=3 arg_1=(operator_subtract NUM1=(data_lengthoflist LIST=enemies.name) NUM2=1)

@@ -715,6 +715,25 @@ fn structs_that_are_not_used_are_reported() {
     assert_eq!(warnings.matches("warning:").count(), 2, "{warnings}");
 }
 
+/// A function that takes a copy with `ref` could do anything with it.
+#[test]
+fn copies_that_functions_change_are_used() {
+    let stage = |body: &str| {
+        format!(
+            "struct Enemy {{ num hp; str name; }} Enemy[] all = []; Enemy boss = Enemy(1, \"a\");\n\
+             fn hurt(ref Enemy e) {{ e.hp -= 1; }}\n\
+             fn lost(ref Enemy e) {{ let c = e; c.hp = 1; e.hp = 2; }}\n\
+             on started {{ {body} }}\n"
+        )
+    };
+    let lost = "warning: script.spc:3:35: `c` is a copy of `e`, and nothing uses this change to it; to keep the \
+        change, add `e = c;` after it";
+    assert_eq!(problems(&stage("let e = all[0]; e.hp = 1; hurt(e); lost(e); lost(boss);"), "", ""), [lost]);
+    let after = "warning: script.spc:4:48: `e` is a copy of `all[...]`, and nothing uses this change to it; to keep \
+        the change, add `all[...] = e;` after it";
+    assert_eq!(problems(&stage("let e = all[0]; lost(e); hurt(e); e.hp = 3;"), "", ""), [lost, after]);
+}
+
 /// Setting a variable to a struct copies it, so changing a field of the variable is not enough.
 #[test]
 fn changes_to_copies_that_nothing_uses_are_reported() {

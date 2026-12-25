@@ -1,23 +1,24 @@
-//! Gives functions that take lists a version of their own for each list.
+//! Gives functions that take lists or change what they are given a version of their own for each list or variable.
 //!
-//! Scratch has no way to give a list to a custom block. The blocks of such a function therefore have to name the list,
-//! and there is one custom block for each list that the script gives it. While a script is checked, the function works
-//! with placeholders instead, which this replaces.
+//! Scratch has no way to give a list or variable to a custom block. The blocks of such a function therefore have to name
+//! it, and there is one custom block for each one that the script gives it. Items of the same list share one, which gets
+//! the number of the item. While a script is checked, the function works with placeholders instead, which this replaces.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostics::{Result, Span, fail};
 use crate::sema::{
-    Call, Expr, Function, FunctionBody, FunctionId, Hook, Operand, Scope, Script, Shared, Stmt, StructValue,
-    VarId, Variable,
+    Call, Expr, Function, FunctionBody, FunctionId, Hook, Operand, Place, Scope, Script, Shared, Stmt,
+    StructValue, Type, VarId, Variable,
 };
+use crate::syntax::ast::BinaryOp;
 
-/// Functions that give their own lists to others can need twice as many versions at each step.
+/// Functions that give their own variables to others can need twice as many versions at each step.
 const MAX_INSTANCES: usize = 1000;
 
 /// Returns the script without placeholders, or nothing if it has none.
 pub fn fill_in(script: &Script) -> Result<Option<Script>> {
-    if script.functions.iter().all(|function| function.lists.is_empty()) {
+    if script.functions.iter().all(|function| function.places.is_empty()) {
         return Ok(None);
     }
     let mut instances = Instances {
@@ -30,24 +31,24 @@ pub fn fill_in(script: &Script) -> Result<Option<Script>> {
     // Every version of a function gets its own.
     for variable in &mut instances.variables {
         if let Scope::Function(id) = variable.scope
-            && !script.functions[id.0].lists.is_empty()
+            && !script.functions[id.0].places.is_empty()
         {
             variable.scope = Scope::Placeholder(id);
         }
     }
     for (index, function) in script.functions.iter().enumerate() {
-        if function.lists.is_empty() {
+        if function.places.is_empty() {
             instances.instance(index, Vec::new(), function.span);
         }
     }
     let mut events = script.events.clone();
     for event in &mut events {
-        event.calls = instances.fill(&mut event.body, BTreeMap::new(), None);
+        event.calls = instances.fill(&mut event.body, Filled::default(), None);
     }
     if let Some(span) = instances.too_many {
         return fail(
             span,
-            format!("the lists that functions get here would need more than {MAX_INSTANCES} custom blocks"),
+            format!("the lists and `ref` parameters here would need more than {MAX_INSTANCES} custom blocks"),
         );
     }
     let Instances { mut variables, functions, .. } = instances;
@@ -91,26 +92,29 @@ pub fn fill_in(script: &Script) -> Result<Option<Script>> {
     }))
 }
 
+/// The variables or lists that a place consists of, and whether it is an item of these.
+type Given = (Vec<VarId>, bool);
+
 struct Instances<'a> {
     script: &'a Script,
     variables: Vec<Variable>,
     /// Where each one is in the script, and what it is once it is finished.
     functions: Vec<(usize, Option<Function>)>,
-    /// By place in the script and lists.
-    known: BTreeMap<(usize, Vec<VarId>), usize>,
+    /// By position in the script and by what the function uses.
+    known: BTreeMap<(usize, Vec<Given>), usize>,
     /// Where the call is that needs too many.
     too_many: Option<Span>,
 }
 
 impl Instances<'_> {
-    /// The version of a function for these lists. `call` is where the script needs it.
-    fn instance(&mut self, original: usize, lists: Vec<VarId>, call: Span) -> usize {
-        if let Some(id) = self.known.get(&(original, lists.clone())) {
+    /// The version of a function for these places. `call` is where the script needs it.
+    fn instance(&mut self, original: usize, given: Vec<Given>, call: Span) -> usize {
+        if let Some(id) = self.known.get(&(original, given.clone())) {
             return *id;
         }
         let id = self.functions.len();
         // Known before its body is looked at, which can have a call to itself.
-        self.known.insert((original, lists.clone()), id);
+        self.known.insert((original, given.clone()), id);
         let mut function = self.script.functions[original].clone();
         if id >= MAX_INSTANCES + self.script.functions.len() {
             self.too_many.get_or_insert(call);
@@ -118,9 +122,27 @@ impl Instances<'_> {
             return id;
         }
         self.functions.push((original, None));
-        let is_only = function.lists.is_empty();
-        let mut filled: BTreeMap<VarId, VarId> =
-            function.lists.iter().copied().zip(lists.iter().copied()).collect();
+        let is_only = function.places.is_empty();
+        let mut filled = Filled::default();
+        let mut params = Vec::new();
+        let mut before = 0;
+        for (place, (parts, is_item)) in function.places.iter_mut().zip(given) {
+            params.extend(function.params.drain(..place.position - before));
+            before = place.position;
+            // The number of the item is one more parameter, with the name of what it stands for.
+            let item = is_item.then_some(params.len());
+            if is_item {
+                let name = &self.script.variables[place.parts[0].0].name;
+                params.push((name.split('.').next().unwrap_or(name).to_owned(), Type::Num));
+                filled.added.push(place.position);
+            }
+            for (placeholder, part) in place.parts.iter().zip(&parts) {
+                filled.variables.insert(*placeholder, (*part, item));
+            }
+            place.parts = parts;
+        }
+        params.append(&mut function.params);
+        function.params = params;
         for (index, variable) in self.script.variables.iter().enumerate() {
             if variable.scope != Scope::Function(FunctionId(original)) {
                 continue;
@@ -129,7 +151,7 @@ impl Instances<'_> {
             if is_only {
                 self.variables[index] = own;
             } else {
-                filled.insert(VarId(index), VarId(self.variables.len()));
+                filled.variables.insert(VarId(index), (VarId(self.variables.len()), None));
                 self.variables.push(own);
             }
         }
@@ -144,18 +166,12 @@ impl Instances<'_> {
             }
             function.calls = fill.calls;
         }
-        function.lists = lists;
         self.functions[id].1 = Some(function);
         id
     }
 
     /// Replaces placeholders, and returns the functions that are called.
-    fn fill(
-        &mut self,
-        statements: &mut [Stmt],
-        filled: BTreeMap<VarId, VarId>,
-        call: Option<Span>,
-    ) -> BTreeSet<usize> {
+    fn fill(&mut self, statements: &mut [Stmt], filled: Filled, call: Option<Span>) -> BTreeSet<usize> {
         let mut fill = Fill { instances: self, filled, calls: BTreeSet::new(), call };
         each_statement(statements, &mut fill);
         fill.calls
@@ -171,44 +187,71 @@ fn mark_used(functions: &mut [Function], mut waiting: Vec<usize>) {
     }
 }
 
-/// Adds the lists to the names of functions with several versions, as in `weakest (enemies)`.
+/// Adds the places to the names of functions with several versions, as in `weakest (enemies)`.
 fn name(functions: &mut [Function], variables: &[Variable], script: &Script) {
     let mut count: BTreeMap<(usize, bool), usize> = BTreeMap::new();
     let key = |function: &Function| (function.span.start, function.from_stage);
-    for function in functions.iter().filter(|function| function.used && !function.lists.is_empty()) {
+    for function in functions.iter().filter(|function| function.used && !function.places.is_empty()) {
         *count.entry(key(function)).or_default() += 1;
     }
     for function in functions {
-        if count.get(&key(function)).is_none_or(|count| *count < 2) || function.lists.is_empty() {
+        if count.get(&key(function)).is_none_or(|count| *count < 2) || function.places.is_empty() {
             continue;
         }
         let same = |other: &&Function| other.span == function.span && other.from_stage == function.from_stage;
         let original = script.functions.iter().find(same).expect("it was made from this");
-        let mut names: Vec<&str> = Vec::new();
-        let mut last = None;
-        for (placeholder, list) in original.lists.iter().zip(&function.lists) {
-            let (placeholder, list) = (&script.variables[placeholder.0].name, &variables[list.0].name);
-            let (param, path) = placeholder.split_at(placeholder.find('.').unwrap_or(placeholder.len()));
-            // Once for each list, though one with structs is a Scratch list for each value.
-            if last != Some(param) {
-                names.push(list.strip_suffix(path).unwrap_or(list));
-            }
-            last = Some(param);
-        }
+        let name = |(placeholder, given): (&Place, &Place)| {
+            // Without the field, if it is a struct.
+            let (placeholder, given) = (placeholder.parts[0], given.parts[0]);
+            let (placeholder, given) = (&script.variables[placeholder.0].name, &variables[given.0].name);
+            let path = placeholder.find('.').map_or("", |dot| &placeholder[dot..]);
+            given.strip_suffix(path).unwrap_or(given).to_owned()
+        };
+        let names: Vec<String> = original.places.iter().zip(&function.places).map(name).collect();
         function.instance = format!(" ({})", names.join(", "));
     }
 }
 
-/// Something that goes through code and changes it.
+/// Something that goes through code and changes it. What is inside something comes before it.
 trait Change {
-    fn variable(&mut self, id: &mut VarId);
+    fn variable(&mut self, _: &mut VarId) {}
     fn call(&mut self, call: &mut Call);
+    fn statement(&mut self, _: &mut Stmt) {}
+    fn expr(&mut self, _: &mut Expr) {}
+    fn value(&mut self, _: &mut StructValue) {}
+}
+
+/// What stands for what in one version of a function.
+#[derive(Default)]
+struct Filled {
+    /// What to use instead of a variable or list. For an item, also the parameter with its number.
+    variables: BTreeMap<VarId, (VarId, Option<usize>)>,
+    /// Where these parameters are added: how many of the original ones come before each.
+    added: Vec<usize>,
+}
+
+impl Filled {
+    /// The item that a variable stands for.
+    fn item(&self, id: VarId) -> Option<(VarId, Expr)> {
+        let (list, param) = self.variables.get(&id)?;
+        param.map(|param| (*list, Expr::Param(param)))
+    }
+
+    /// The same for all parts of something.
+    fn items(&self, ids: &[VarId]) -> Option<(Vec<VarId>, Expr)> {
+        let (_, index) = self.item(*ids.first()?)?;
+        Some((ids.iter().map(|id| self.variables[id].0).collect(), index))
+    }
+
+    /// The new position of a parameter.
+    fn param(&self, index: usize) -> usize {
+        index + self.added.iter().filter(|position| **position <= index).count()
+    }
 }
 
 struct Fill<'a, 'b> {
     instances: &'a mut Instances<'b>,
-    /// What to use instead of a variable or list.
-    filled: BTreeMap<VarId, VarId>,
+    filled: Filled,
     calls: BTreeSet<usize>,
     /// The call in the script that led here. If it is missing, this is the script itself.
     call: Option<Span>,
@@ -216,16 +259,70 @@ struct Fill<'a, 'b> {
 
 impl Change for Fill<'_, '_> {
     fn variable(&mut self, id: &mut VarId) {
-        if let Some(filled) = self.filled.get(id) {
+        // Items need more than another variable, so whatever this is in changes too.
+        if let Some((filled, None)) = self.filled.variables.get(id) {
             *id = *filled;
         }
     }
 
     fn call(&mut self, call: &mut Call) {
+        let mut added = 0;
+        for place in &mut call.places {
+            place.position += added;
+            if let Some((lists, index)) = self.filled.items(&place.parts) {
+                // The function passes on an item that it was given.
+                call.args.insert(place.position, Operand::One(index));
+                (place.parts, place.is_item) = (lists, true);
+                added += 1;
+            }
+        }
+        let given = call.places.iter().map(|place| (place.parts.clone(), place.is_item)).collect();
         let span = self.call.unwrap_or(call.span);
-        let id = self.instances.instance(call.function.0, call.lists.clone(), span);
+        let id = self.instances.instance(call.function.0, given, span);
         call.function = FunctionId(id);
         self.calls.insert(id);
+    }
+
+    fn statement(&mut self, statement: &mut Stmt) {
+        let nothing = Stmt::Break;
+        *statement = match std::mem::replace(statement, nothing) {
+            Stmt::Set(ids, value, field) => match self.filled.items(&ids) {
+                Some((lists, index)) => Stmt::Replace(lists, index, value),
+                None => Stmt::Set(ids, value, field),
+            },
+            Stmt::Change(id, value, field) => match self.filled.item(id) {
+                Some((list, index)) => Stmt::Update(list, index, BinaryOp::Add, value),
+                None => Stmt::Change(id, value, field),
+            },
+            other => other,
+        };
+    }
+
+    fn expr(&mut self, expr: &mut Expr) {
+        match expr {
+            Expr::Param(index) => *index = self.filled.param(*index),
+            Expr::Variable(id) => {
+                if let Some((list, index)) = self.filled.item(*id) {
+                    *expr = Expr::Item(list, Box::new(index));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn value(&mut self, value: &mut StructValue) {
+        match value {
+            StructValue::Params(range) => {
+                let start = self.filled.param(range.start);
+                *range = start..start + range.len();
+            }
+            StructValue::Variables(ids) => {
+                if let Some((lists, index)) = self.filled.items(ids) {
+                    *value = StructValue::Item(lists, Box::new(index));
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -233,8 +330,6 @@ impl Change for Fill<'_, '_> {
 struct Order<'a>(&'a BTreeMap<usize, usize>);
 
 impl Change for Order<'_> {
-    fn variable(&mut self, _: &mut VarId) {}
-
     fn call(&mut self, call: &mut Call) {
         call.function = FunctionId(self.0[&call.function.0]);
     }
@@ -295,11 +390,12 @@ fn in_statement(statement: &mut Stmt, change: &mut impl Change) {
             each_statement(body, change);
         }
     }
+    change.statement(statement);
 }
 
 fn in_call(call: &mut Call, change: &mut impl Change) {
     call.args.iter_mut().for_each(|arg| in_operand(arg, change));
-    call.lists.iter_mut().for_each(|list| change.variable(list));
+    call.places.iter_mut().flat_map(|place| &mut place.parts).for_each(|id| change.variable(id));
     change.call(call);
 }
 
@@ -326,6 +422,7 @@ fn in_struct(value: &mut StructValue, change: &mut impl Change) {
         StructValue::Call(call) => in_call(call, change),
         StructValue::Part(value, _) => in_struct(value, change),
     }
+    change.value(value);
 }
 
 fn in_expr(expr: &mut Expr, change: &mut impl Change) {
@@ -357,4 +454,5 @@ fn in_expr(expr: &mut Expr, change: &mut impl Change) {
         }
         Expr::Part(value, _) | Expr::StructText(value, _) => in_struct(value, change),
     }
+    change.expr(expr);
 }

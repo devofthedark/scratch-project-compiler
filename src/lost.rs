@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostics::Span;
-use crate::hints::own_reads;
+use crate::hints::{given, own_reads};
 use crate::sema::{Function, FunctionBody, Operand, Piece, Scope, Script, Stmt, StructValue, VarId};
 
 #[derive(Debug)]
@@ -92,7 +92,10 @@ fn live_before(
                 own_reads(value.into(), &mut live);
             }
             Stmt::Remove(_, value) | Stmt::WaitUntil(value) => own_reads(value.into(), &mut live),
-            Stmt::Call(call) => call.args.iter().for_each(|arg| own_reads(arg.into(), &mut live)),
+            Stmt::Call(call) => {
+                live.extend(given(call));
+                call.args.iter().for_each(|arg| own_reads(arg.into(), &mut live));
+            }
             Stmt::Hook(hook) => {
                 hook.slots.iter().for_each(|slot| own_reads(Piece::One(&slot.value), &mut live));
             }

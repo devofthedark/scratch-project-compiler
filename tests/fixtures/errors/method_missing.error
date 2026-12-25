@@ -1,0 +1,1 @@
+2:16: function `move(Point, num)` does not exist; `x.move(...)` is another way to write `move(x, ...)`

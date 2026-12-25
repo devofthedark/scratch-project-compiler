@@ -130,6 +130,7 @@ impl Parser {
         self.expect("(")?;
         let mut params = Vec::new();
         while self.accept(")").is_none() {
+            let reference = self.accept_ref();
             let ty = self
                 .accept_type()
                 .or_else(|| self.accept_struct_type())
@@ -137,8 +138,15 @@ impl Parser {
             let is_list = self.accept("[").is_some();
             if is_list {
                 self.expect("]")?;
+                if let Some(span) = reference {
+                    return fail(
+                        span,
+                        "a function always gets the list itself, so there is no `ref` for lists",
+                    );
+                }
             }
-            params.push(Param { name: self.expect_name("a parameter name")?, ty, is_list });
+            let name = self.expect_name("a parameter name")?;
+            params.push(Param { name, ty, is_list, is_ref: reference.is_some() });
             if !self.at(")") {
                 self.accept(",");
             }
@@ -175,12 +183,30 @@ impl Parser {
     fn event(&mut self) -> Result<Event> {
         self.expect("on")?;
         let name = self.expect_name("an event, such as `started`")?;
-        let Call { name, args, labels } =
-            if self.at("(") { self.call(name)? } else { Call { name, args: Vec::new(), labels: Vec::new() } };
+        let Call { name, args, labels, .. } = if self.at("(") {
+            self.call(name)?
+        } else {
+            Call { name, args: Vec::new(), labels: Vec::new(), is_method: false }
+        };
         if let Some(label) = labels.iter().flatten().next() {
             return fail(label.span, "an event does not take names in front of its values");
         }
         Ok(Event { name, args, body: self.block()? })
+    }
+
+    /// `ref` in front of the type of a parameter. Not a keyword, so that scripts can still use the name for something
+    /// else, even for a struct.
+    fn accept_ref(&mut self) -> Option<Span> {
+        let kind = |offset| self.tokens.get(self.pos + offset).map(|token: &Token| &token.kind);
+        let is_ref = matches!(kind(0)?, TokenKind::Identifier(name) if name == "ref")
+            && match kind(1)? {
+                TokenKind::Symbol("num" | "str" | "bool") => true,
+                TokenKind::Identifier(_) => {
+                    matches!(kind(2)?, TokenKind::Identifier(_) | TokenKind::Symbol("["))
+                }
+                _ => false,
+            };
+        is_ref.then(|| self.advance().span)
     }
 
     fn accept_type(&mut self) -> Option<TypeName> {
@@ -365,18 +391,33 @@ impl Parser {
                 format!("write the `{sign}{sign}` after the name, as in `i{sign}{sign}`"),
             );
         }
+        let start = self.pos;
         let name = self.expect_name("a statement")?;
         if self.at("(") {
-            return Ok(StmtKind::Call(self.call(name)?));
+            let call = self.call(name)?;
+            // Reads it again, together with what follows.
+            return if self.at(".") { self.method_statement(start) } else { Ok(StmtKind::Call(call)) };
         }
         let index = if self.at("[") { Some(self.index()?) } else { None };
         let mut fields = Vec::new();
         while self.accept(".").is_some() {
             fields.push(self.field()?);
+            if self.at("(") {
+                return self.method_statement(start);
+            }
         }
         let is_variable = index.is_none() && fields.is_empty();
         let (op, value) = self.assigned(if is_variable { "`=` or `(`" } else { "`=`" })?;
         Ok(StmtKind::Assign { place: Place { name, index, fields }, op, value })
+    }
+
+    /// A statement such as `x.f();` or `f().g();`, which starts at this token. Only the last part shows what it is.
+    fn method_statement(&mut self, start: usize) -> Result<StmtKind> {
+        self.pos = start;
+        match self.with_fields()?.kind {
+            ExprKind::Call(call) => Ok(StmtKind::Call(call)),
+            _ => Err(self.expected("`(`")),
+        }
     }
 
     /// What follows the variable in `x = 1`, `x += 1` or `x++`.
@@ -442,13 +483,6 @@ impl Parser {
             let message = format!("`{}` is a field, and fields cannot hold a list", field.text);
             return fail(self.peek().span, message);
         }
-        if self.at("(") {
-            let message = format!(
-                "`{0}` is a field, and only functions can be called, as in `{0}(...)` without the `.`",
-                field.text
-            );
-            return fail(self.peek().span, message);
-        }
         Ok(field)
     }
 
@@ -481,7 +515,7 @@ impl Parser {
                 self.accept(",").ok_or_else(|| self.expected("`,` or `)`"))?;
             }
         }
-        Ok(Call { name, args, labels })
+        Ok(Call { name, args, labels, is_method: false })
     }
 
     fn expression(&mut self) -> Result<Expr> {
@@ -520,11 +554,21 @@ impl Parser {
         node(kind, span, depth)
     }
 
-    /// A value, and any `.field` after it.
+    /// A value, and any `.field` or `.function(...)` after it.
     fn with_fields(&mut self) -> Result<Expr> {
         let mut value = self.primary()?;
         while self.accept(".").is_some() {
             let field = self.field()?;
+            if self.at("(") {
+                let start = value.span;
+                let mut call = self.call(field)?;
+                call.args.insert(0, value);
+                call.labels.insert(0, None);
+                call.is_method = true;
+                let depth = call.args.iter().map(|arg| arg.depth).max().unwrap_or(0);
+                value = node(ExprKind::Call(call), start.to(self.previous_span()), depth)?;
+                continue;
+            }
             let (span, depth) = (value.span.to(field.span), value.depth);
             value = node(ExprKind::Field { object: Box::new(value), field }, span, depth)?;
         }
@@ -747,7 +791,12 @@ mod tests {
         assert!(error("struct A { x; }").starts_with("expected the name of the field, found `;`"));
         assert!(error("on started { struct A { num x; } }").contains("at the top level"));
         assert!(error("A a;").starts_with("expected `=`, found `;`"));
-        assert!(error("a.b(1);").contains("is a field"));
+        assert!(parse("a.b(1); a[0].b.c(); a().b().c(x.d(2)); x = a.b(1).c + \"a\".length();").is_ok());
+        assert!(error("a().b;").starts_with("expected `(`, found `;`"));
+        assert!(error("a.b(1) = 2;").starts_with("expected `;`"));
+        assert!(parse("fn f(ref num a, ref A b, ref ref, ref c) { } ref = 1; fn ref(num ref) { }").is_ok());
+        assert!(error("fn f(ref num[] a) { }").contains("no `ref` for lists"));
+        assert!(error("fn f(ref A[] a) { }").contains("no `ref` for lists"));
         assert!(error("x = a.b[1];").contains("is a field"));
         assert!(error("x = a.;").starts_with("expected the name of a field"));
         assert!(error("a.x;").starts_with("expected `=`, found `;`"));

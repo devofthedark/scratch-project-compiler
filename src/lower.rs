@@ -25,8 +25,8 @@ use crate::letters::{self, is_caseless};
 use crate::lost::{self, LostChange};
 use crate::optimize;
 use crate::sema::{
-    self, Case, Event, Expr, FunctionBody, FunctionId, Hook, Initial, NameKind, NameUse, Operand, Piece,
-    Scope, Script, Search, Shared, SlotKind, Stmt, StructValue, Type, VarId,
+    self, Call, Case, Event, Expr, FunctionBody, FunctionId, Hook, Initial, NameKind, NameUse, Operand,
+    Piece, Scope, Script, Search, Shared, SlotKind, Stmt, StructValue, Type, VarId,
 };
 use crate::syntax::ast::{BinaryOp, number_text};
 use crate::syntax::parser::MAX_EXPR_DEPTH;
@@ -128,6 +128,8 @@ pub enum Block {
     Call {
         proccode: String,
         args: Vec<Value>,
+        /// Variables of the current function or script that the custom block can read and change.
+        given: Vec<VarRef>,
     },
     Hook(HookBlock),
     /// The second list runs if the condition is false.
@@ -439,12 +441,12 @@ impl Copies {
             }
         }
         for (users, function) in users.iter_mut().zip(&script.functions) {
-            // The lists that a function takes can belong to one that has several copies.
-            let needs_copies = |list: &VarId| match script.variables[list.0].scope {
+            // What a function uses directly can belong to one that has several copies.
+            let needs_copies = |id: &VarId| match script.variables[id.0].scope {
                 Scope::Function(owner) => script.functions[owner.0].pauses,
                 _ => false,
             };
-            if !function.pauses && !function.lists.iter().any(needs_copies) {
+            if !function.pauses && !function.places.iter().flat_map(|place| &place.parts).any(needs_copies) {
                 users.truncate(1);
             }
             if users.is_empty() {
@@ -709,9 +711,15 @@ impl Lowerer<'_> {
         ids.iter().map(|id| self.variable(*id)).collect()
     }
 
-    fn call(&self, function: FunctionId, args: Vec<Value>) -> Block {
-        let copy = self.copies.copy(function.0, self.event);
-        Block::Call { proccode: self.proccodes[&(function.0, copy)].clone(), args }
+    fn call(&self, call: &Call, args: Vec<Value>) -> Block {
+        let FunctionId(function) = call.function;
+        let given = call.places.iter().flat_map(|place| &place.parts);
+        let given = given.filter(|id| !self.script.variables[id.0].is_list).map(|id| self.variable(*id));
+        Block::Call {
+            proccode: self.proccodes[&(function, self.copies.copy(function, self.event))].clone(),
+            args,
+            given: given.collect(),
+        }
     }
 
     fn statements(&mut self, statements: &[Stmt], params: &Params) -> Vec<Block> {
@@ -800,7 +808,7 @@ impl Lowerer<'_> {
                     }
                     FunctionBody::Block { .. } => {
                         self.release_all(out);
-                        out.push(self.call(call.function, args));
+                        out.push(self.call(call, args));
                     }
                 }
             }
@@ -976,7 +984,7 @@ impl Lowerer<'_> {
             return same_value(left, right, Type::Str);
         }
         let (proccode, _) = self.comparison();
-        self.hold_back(Block::Call { proccode, args: vec![left, right] })
+        self.hold_back(Block::Call { proccode, args: vec![left, right], given: Vec::new() })
     }
 
     /// Returns the result of a custom block that changes nothing, and so does not have to run yet.
@@ -1077,7 +1085,7 @@ impl Lowerer<'_> {
             let here = || Value::Variable(at.clone());
             let item = Value::Item(list.clone(), Box::new(here()));
             let is_past_end = || operator(Operator::Greater, here(), Value::Length(list.clone()));
-            let compare = Block::Call { proccode, args: vec![param(), item] };
+            let compare = Block::Call { proccode, args: vec![param(), item], given: Vec::new() };
             let next = operator(Operator::Add, here(), Value::Number(1.0));
             let look = vec![
                 compare.clone(),
@@ -1139,7 +1147,11 @@ impl Lowerer<'_> {
                 let mut round = vec![Block::Set(result.clone(), may_be_same)];
                 for index in texts {
                     let (param, item) = part(index);
-                    let compare = Block::Call { proccode: proccode.clone(), args: vec![param, item] };
+                    let compare = Block::Call {
+                        proccode: proccode.clone(),
+                        args: vec![param, item],
+                        given: Vec::new(),
+                    };
                     round.push(Block::If(is_same(), vec![compare], Vec::new()));
                 }
                 round.push(Block::If(not(is_same()), vec![next], Vec::new()));
@@ -1170,7 +1182,7 @@ impl Lowerer<'_> {
     /// Runs one of these custom blocks. Returns the position that it finds, or 0.
     fn call_search(&mut self, key: &(Vec<VarRef>, usize), args: Vec<Value>) -> Value {
         let proccode = self.searches[key].proccode.clone();
-        self.hold_back(Block::Call { proccode, args })
+        self.hold_back(Block::Call { proccode, args, given: Vec::new() })
     }
 
     /// Like `expr`, for the last value a statement needs before its own block.
@@ -1306,7 +1318,7 @@ impl Lowerer<'_> {
                     return self.inlined(function, args, out);
                 }
                 self.release_for(&args, out);
-                out.push(self.call(call.function, args));
+                out.push(self.call(call, args));
                 let results = self.results(function.results);
                 if is_last && self.delayed.is_empty() {
                     // Nothing else can run before these are read.
@@ -1341,12 +1353,12 @@ impl Lowerer<'_> {
                         self.inlined(function, args, out).swap_remove(0)
                     }
                     FunctionBody::Block { .. } if function.is_text_search() => {
-                        let search = self.call(call.function, args);
+                        let search = self.call(call, args);
                         self.hold_back(search)
                     }
                     FunctionBody::Block { .. } => {
                         self.release_for(&args, out);
-                        out.push(self.call(call.function, args));
+                        out.push(self.call(call, args));
                         let temporary = self.temporary();
                         out.push(Block::Set(temporary.clone(), Value::Variable(self.results[0].clone())));
                         Value::Variable(temporary)
@@ -1753,7 +1765,7 @@ impl Lowerer<'_> {
         let function = &self.script.functions[id.0];
         let overloaded = self.script.functions[..id.0].iter().any(|other| {
             let is_block = matches!(other.body, FunctionBody::Block { .. });
-            // Versions for other lists have that in their name.
+            // Versions for other places have that in their name.
             let is_same = !function.instance.is_empty() && other.signature == function.signature;
             other.name == function.name && !is_same && (other.is_own() || other.used && is_block)
         });
@@ -1830,6 +1842,7 @@ fn rounds(first: f64, op: BinaryOp, last: f64, step: f64) -> Option<u32> {
 fn changes(blocks: &[Block], variable: &VarRef) -> bool {
     blocks.iter().any(|block| match block {
         Block::Set(other, _) | Block::Change(other, _) | Block::Restore(_, other) => other == variable,
+        Block::Call { given, .. } => given.contains(variable),
         Block::If(_, body, otherwise) => changes(body, variable) || changes(otherwise, variable),
         Block::RepeatUntil(_, body) | Block::Repeat(_, body) => changes(body, variable),
         _ => false,
@@ -2156,7 +2169,10 @@ fn collect_used(blocks: &[Block], used: &mut BTreeSet<VarRef>) {
                 collect_used(body, used);
             }
             Block::Repeat(_, body) => collect_used(body, used),
-            Block::Call { args, .. } => args.iter().for_each(|arg| collect_reads(arg, used)),
+            Block::Call { args, given, .. } => {
+                used.extend(given.iter().cloned());
+                args.iter().for_each(|arg| collect_reads(arg, used));
+            }
             Block::Hook(hook) => collect_hook_reads(hook, used),
             Block::Append(_, value) | Block::Remove(_, value) => collect_reads(value, used),
             Block::Insert(_, position, value) | Block::Replace(_, position, value) => {
@@ -2238,7 +2254,10 @@ pub fn needed_before(block: &Block, mut live: Live) -> Live {
             live.insert(variable.clone());
             collect_reads(value, &mut live);
         }
-        Block::Call { args, .. } => args.iter().for_each(|arg| collect_reads(arg, &mut live)),
+        Block::Call { args, given, .. } => {
+            live.extend(given.iter().cloned());
+            args.iter().for_each(|arg| collect_reads(arg, &mut live));
+        }
         Block::Hook(hook) => collect_hook_reads(hook, &mut live),
         Block::If(condition, body, otherwise) => {
             let mut either = needed_before_all(body, live.clone());

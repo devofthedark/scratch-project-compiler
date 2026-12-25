@@ -1,1 +1,1 @@
-2:17: cannot assign to parameter `p`; copy it to a variable first, as in `let copy = p;`
+2:17: cannot assign to parameter `p`; to change what the function is given, take it as `ref Point p`, and to change a copy, start with `let copy = p;`

@@ -121,6 +121,8 @@ project is stopped, for example in the editor before the green flag is clicked.
 - `&&` and `||` stop early: in `a > 0 && check(a)`, `check` only runs if `a > 0`.
 - `fn name(num a, str b) -> num { }` creates a function. Leave out `-> num` if it returns nothing. Functions have to
   come before the code that uses them, can call themselves, and can share a name if their parameter types differ.
+- `player.move(5)` is another way to write `move(player, 5)`, for every function. That includes the
+  built-in ones, as in `scores.add(5)`.
 - A call to a function that only returns a small calculation, such as `add` at the top, costs nothing: the calculation
   goes where the call was, and that is also what you see in the editor. This does not happen if the statement calls
   another function that has to run first, or for blocks that wait, such as `sleep`, or if it compares texts.
@@ -163,6 +165,33 @@ Some things work differently from most languages, because of how Scratch runs pr
 
 A function that calls itself keeps its variables in a Scratch list, which holds 200,000 values. Going deeper than
 that gives wrong results without an error.
+
+### Functions that change what they are given
+
+A function gets a copy of each value, so changing it would do nothing for the code that calls the function. With `ref` in
+front of the type, it gets the variable itself:
+
+```
+struct Enemy { str name; num hp; }
+Enemy boss = Enemy("dragon", 100);
+Enemy[] enemies = [Enemy("bat", 10), Enemy("rat", 5)];
+
+fn hurt(ref Enemy enemy, num damage) {
+    enemy.hp -= damage;
+    if (enemy.hp < 0) { enemy.hp = 0; }
+}
+on started {
+    boss.hurt(20);
+    enemies[0].hurt(3);
+}
+```
+
+- What you give it has to be something that can change: a variable, an item of a list, a field of one, or another `ref`
+  parameter. `ref` works for `num`, `str` and `bool` too, as in `fn swap(ref num a, ref num b)`.
+- The number of an item is worked out once, before the function starts.
+- Scratch cannot do this, so the editor shows a custom block for each variable or list that the script gives to the
+  function, such as `hurt (boss)` and `hurt (enemies)`. The one for a list takes the number of the item.
+- A function that calls itself has to pass on its own `ref` parameters. `[stdcall]` functions cannot have any.
 
 ### Functions that run at once
 
@@ -250,7 +279,8 @@ on started {
   it too. A struct can have others in it, but not itself and no lists.
 - A struct cannot have the name of a built-in function, such as `size`.
 - Setting a variable to a struct, or giving one to a function, makes a copy. Changing the copy does not change the
-  original. A function that should change a struct can return the new one, as in `p = moved(p);`.
+  original. A function that should change a struct can return the new one, as in `p = moved(p);`, or
+  [take it with `ref`](#functions-that-change-what-they-are-given).
   `spc` warns about `moved(p);`, which leaves `p` as it is, if that is all the function does.
 - The same goes for `let e = enemies[0]; e.hp -= 1;`, which does not change the enemy. Add `enemies[0] = e;`, or write
   `enemies[0].hp -= 1;` instead. `spc` warns about a change to a copy if nothing uses it.

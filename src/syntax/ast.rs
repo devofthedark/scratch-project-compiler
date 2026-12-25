@@ -84,6 +84,8 @@ pub struct Param {
     pub ty: TypeName,
     /// Whether it is a list of these, as in `num[] scores`.
     pub is_list: bool,
+    /// Whether the function can change what it is given, as in `ref num score`.
+    pub is_ref: bool,
 }
 
 /// What an assignment changes: `name`, `name[index]`, or a field of either, as in `name[index].a.b`.
@@ -149,6 +151,8 @@ pub struct Call {
     pub args: Vec<Expr>,
     /// For each argument, the field in front of it, as in `Point(x: 1)`. Only structs can have those.
     pub labels: Vec<Option<Name>>,
+    /// Whether it is written as `x.f(y)`, which means `f(x, y)`.
+    pub is_method: bool,
 }
 
 #[derive(Debug, Clone)]
