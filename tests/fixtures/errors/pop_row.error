@@ -1,0 +1,1 @@
+2:26: `pop` changes the list that it is given, but this row is only a copy

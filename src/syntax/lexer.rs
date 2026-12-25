@@ -15,7 +15,8 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>> {
         let on_new_line = source[previous_end..start].contains('\n');
         let kind = lexer.next_kind()?;
         let done = kind == TokenKind::EndOfFile;
-        tokens.push(Token { kind, span: lexer.span_from(start), on_new_line });
+        let has_point = matches!(kind, TokenKind::Number(_)) && source[start..lexer.pos].contains('.');
+        tokens.push(Token { kind, span: lexer.span_from(start), on_new_line, has_point });
         if done {
             return Ok(tokens);
         }

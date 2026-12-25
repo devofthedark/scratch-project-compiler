@@ -18,6 +18,8 @@ pub struct Token {
     pub span: Span,
     /// Whether a line break separates this token from the one before it.
     pub on_new_line: bool,
+    /// Whether this is a number that is written with a `.`, as in `1.0`.
+    pub has_point: bool,
 }
 
 pub const KEYWORDS: [&str; 17] = [

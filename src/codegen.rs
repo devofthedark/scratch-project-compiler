@@ -390,6 +390,10 @@ impl Generator<'_> {
         }
         for (key, input) in &hook.inputs {
             contents = match input {
+                // A limit such as `1.0`, which a number would not keep.
+                HookInput::Value(Type::Num, Value::Text(limit)) if hook.opcode == "operator_random" => {
+                    contents.input(key, json!([1, [NUMBER, limit]]))
+                }
                 HookInput::Value(ty, value) => contents.input(key, self.input(value, id, *ty)),
                 HookInput::Field(choice) => contents.field(key, json!([literal_text(choice), null])),
                 HookInput::Message(name @ (Value::Text(_) | Value::Number(_) | Value::Computed(_))) => {

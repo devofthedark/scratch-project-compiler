@@ -195,7 +195,7 @@ impl Parser {
             param.default = self.accept("=").map(|_| self.expression()).transpose()?;
             params.push(param);
             if !self.at(")") {
-                self.accept(",");
+                self.accept(",").ok_or_else(|| self.expected("`,` or `)`"))?;
             }
         }
         let (mut returns, mut returns_list) = (None, false);
@@ -737,7 +737,10 @@ impl Parser {
         if let Some(sign) = self.double_sign(self.pos) {
             let span = self.advance().span.to(self.advance().span);
             let (op, _) = BinaryOp::from_symbol(sign).expect("both signs are operators");
-            return Ok((Some(op), Expr { kind: ExprKind::Number(1.0), span, depth: 0 }));
+            return Ok((
+                Some(op),
+                Expr { kind: ExprKind::Number { value: 1.0, has_point: false }, span, depth: 0 },
+            ));
         }
         let TokenKind::Symbol(symbol) = self.peek().kind else { return Err(self.expected(expected)) };
         let Some((op, _)) = symbol.strip_suffix('=').and_then(BinaryOp::from_symbol) else {
@@ -863,7 +866,7 @@ impl Parser {
         let operand = self.nested(Self::unary)?;
         let (span, depth) = (start.to(operand.span), operand.depth);
         let kind = match operand.kind {
-            ExprKind::Number(value) if negate => ExprKind::Number(-value),
+            ExprKind::Number { value, has_point } if negate => ExprKind::Number { value: -value, has_point },
             _ if negate => ExprKind::Negate(Box::new(operand)),
             _ => ExprKind::Not(Box::new(operand)),
         };
@@ -922,8 +925,8 @@ impl Parser {
         let mut depth = 0;
         let kind = match self.peek().kind.clone() {
             TokenKind::Number(value) => {
-                self.advance();
-                ExprKind::Number(value)
+                let has_point = self.advance().has_point;
+                ExprKind::Number { value, has_point }
             }
             TokenKind::Text(value) => {
                 self.advance();
@@ -998,7 +1001,7 @@ mod tests {
     /// Fully bracketed form, to make grouping visible.
     fn show(expr: &Expr) -> String {
         match &expr.kind {
-            ExprKind::Number(value) => value.to_string(),
+            ExprKind::Number { value, .. } => value.to_string(),
             ExprKind::Text(value) => format!("{value:?}"),
             ExprKind::Bool(value) => value.to_string(),
             ExprKind::Variable(name) => name.clone(),
@@ -1096,7 +1099,8 @@ mod tests {
         assert!(error("a[1];").starts_with("expected `=`"));
         assert!(parse("fn f(num[] a, str b, bool[] c) { }").is_ok());
         assert!(error("fn f(num[1] a) { }").starts_with("expected `]`"));
-        assert!(error("fn f(num a[]) { }").starts_with("expected a parameter type"));
+        assert!(error("fn f(num a[]) { }").starts_with("expected `,` or `)`, found `[`"));
+        assert!(error("fn f(num a num b) { }").starts_with("expected `,` or `)`, found `num`"));
         assert!(parse("fn f() -> num[] { } fn g() -> num[][] [no_refresh] { }").is_ok());
     }
 

@@ -62,6 +62,13 @@ const LIST_FUNCTIONS: [(&str, &[&str]); 7] = [
 /// The ones of these that can also look at one field of every item, as in `index_of(enemies.name, "Bo")`.
 const FIELD_FUNCTIONS: [&str; 2] = ["contains", "index_of"];
 
+/// Functions that take a list of any type first, and examples of the other arguments.
+const GENERIC_FUNCTIONS: [(&str, &[&str]); 3] = [("join", &["\", \""]), ("pop", &[]), ("random_item", &[])];
+const GENERIC: &str = include_str!("lists.spc");
+
+/// The function of the library that only gives a number with decimals if one of its limits is written with a `.`.
+const RANDOM: &str = "random";
+
 /// Functions of the library that show a text or number, and also take a struct, which they show as `str(...)` does.
 pub const SHOW_FUNCTIONS: [&str; 4] = ["say", "say_for", "think", "think_for"];
 
@@ -935,7 +942,7 @@ struct Checker<'a> {
     shared_structs: usize,
     enums: Vec<Enum>,
     shared_enums: usize,
-    /// What `T` stands for in the functions that change lists of lists.
+    /// What `T` stands for in the functions for every type.
     row_type: Option<Ty>,
     variables: Vec<Variable>,
     /// Everything declared so far, also in blocks that have ended.
@@ -1425,9 +1432,13 @@ impl Checker<'_> {
                 if self.is_list_call(call) {
                     return None;
                 }
-                let functions = self.functions.iter().rev().filter(|function| {
+                let fits = |function: &&Function| {
                     function.name == call.name.text && function.types.len() >= call.args.len()
-                });
+                };
+                // Functions of the script hide the ones of the library.
+                let is_hidden = self.functions.iter().filter(fits).any(|function| !function.in_library);
+                let functions = self.functions.iter().rev().filter(fits);
+                let functions = functions.filter(|function| !is_hidden || !function.in_library);
                 let returned =
                     functions.filter_map(|function| function.returns.map(|ty| (ty, function.returns_list)));
                 let returned: Vec<(Ty, bool)> = returned.collect();
@@ -2984,14 +2995,20 @@ impl Checker<'_> {
 
     /// The version of a function in `rows.spc` for lists of lists of these.
     fn row_function(&mut self, name: &str, item: Ty) -> FunctionId {
-        let shown = name.replace('_', " ");
+        self.version(ROWS, name, &name.replace('_', " "), item)
+    }
+
+    /// The version of a function in `source` where `T` is this type. The editor and calls know it as `shown`.
+    fn version(&mut self, source: &str, name: &str, shown: &str, item: Ty) -> FunctionId {
         let known = self.functions.iter().position(|function| {
-            function.in_library && function.name == shown && function.types[0].ty == item
+            function.in_library
+                && function.name == shown
+                && function.types[0] == Taken { ty: item, kind: TakenKind::List }
         });
         if let Some(id) = known {
             return FunctionId(id);
         }
-        let functions = parse(ROWS).expect("the functions for lists of lists are valid");
+        let functions = parse(source).expect("the functions for every type are valid");
         let mut function = functions
             .into_iter()
             .find_map(|function| match function {
@@ -2999,7 +3016,7 @@ impl Checker<'_> {
                 _ => None,
             })
             .expect("it is one of them");
-        function.name.text = shown;
+        function.name.text = shown.into();
         // This can be in the middle of another function.
         let current = self.current.take();
         let event = self.event.take();
@@ -3007,6 +3024,7 @@ impl Checker<'_> {
         let calls = std::mem::take(&mut self.calls);
         let before = std::mem::take(&mut self.before);
         let needs_refresh = self.needs_refresh.take();
+        let pauses = self.pauses;
         let from = (self.in_library, self.from_stage);
         (self.in_library, self.from_stage) = (true, false);
         self.row_type = Some(item);
@@ -3015,7 +3033,7 @@ impl Checker<'_> {
         self.row_type = None;
         (self.in_library, self.from_stage) = from;
         (self.current, self.event, self.visible, self.calls) = (current, event, visible, calls);
-        (self.before, self.needs_refresh) = (before, needs_refresh);
+        (self.before, self.needs_refresh, self.pauses) = (before, needs_refresh, pauses);
         id
     }
 
@@ -3559,7 +3577,7 @@ impl Checker<'_> {
     fn declared_value(&mut self, name: &ast::Name, ty: Ty, value: &ast::Expr) -> Result<Operand> {
         use ast::ExprKind::{Bool, Number, Text};
         if let Ty::One(ty) = ty
-            && matches!(value.kind, Number(_) | Text(_) | Bool(_))
+            && matches!(value.kind, Number { .. } | Text(_) | Bool(_))
         {
             let (checked, found) = self.expr(value)?;
             if found != ty {
@@ -3678,7 +3696,7 @@ impl Checker<'_> {
     fn value(&mut self, expr: &ast::Expr) -> Result<(Operand, Ty)> {
         use ast::ExprKind;
         let (value, ty) = match &expr.kind {
-            ExprKind::Number(value) => (Expr::Number(*value), Type::Num),
+            ExprKind::Number { value, .. } => (Expr::Number(*value), Type::Num),
             ExprKind::Text(value) => (Expr::Text(value.clone()), Type::Str),
             ExprKind::Bool(value) => (Expr::Bool(*value), Type::Bool),
             ExprKind::Variable(name) => return self.named_value(name, expr.span),
@@ -4293,8 +4311,17 @@ impl Checker<'_> {
             let taken = functions.filter_map(|function| function.types.get(index));
             let lists = taken.filter(|taken| taken.is_list() || self.grid_item(taken.ty).is_some());
             let mut lists: Vec<(Ty, bool)> = lists.map(|taken| (taken.ty, taken.is_list())).collect();
+            // For an empty list, the ones of the script count first.
+            let is_own = |function: &&Function| !function.in_library && function.name == name.text;
+            let own = self.functions.iter().filter(is_own).filter_map(|function| function.types.get(index));
+            let own: Vec<(Ty, bool)> =
+                own.map(|taken| (taken.ty, taken.is_list())).filter(|taken| lists.contains(taken)).collect();
+            if !own.is_empty() {
+                lists = own;
+            }
             lists.dedup();
-            if !lists.is_empty() && self.looks_like_list(arg) {
+            let is_generic = index == 0 && GENERIC_FUNCTIONS.iter().any(|(other, _)| *other == name.text);
+            if (is_generic || !lists.is_empty()) && self.looks_like_list(arg) {
                 let expected = if let [only] = lists[..] { Some(only) } else { None };
                 let mut held = self.held(arg, expected)?;
                 let later = &call.args[index + 1..];
@@ -4302,6 +4329,9 @@ impl Checker<'_> {
                     held = self.keep(held, arg.span);
                 }
                 if held.is_list {
+                    if is_generic {
+                        self.version(GENERIC, &name.text, &name.text, held.ty);
+                    }
                     if matches!(arg.kind, ast::ExprKind::Item { .. }) {
                         rows.push((types.len(), arg.span));
                     }
@@ -4355,7 +4385,9 @@ impl Checker<'_> {
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect();
-            if !similar.is_empty() {
+            if name.text == "join" && matches!(types[..], [Taken { kind: TakenKind::Value, .. }, _]) {
+                message += "; use `+` to join text, as in `\"Hi \" + name`";
+            } else if !similar.is_empty() {
                 message += &format!("; there is {}", similar.join(" and "));
                 message += self.argument_hint(&name.text, &types);
             } else if self.is_hoisting && self.declared.contains(name.text.as_str()) {
@@ -4367,13 +4399,24 @@ impl Checker<'_> {
                 message = format!("`{0}` is declared further down; move `fn {0}` above this line", name.text);
             } else if self.declared_structs.contains_key(name.text.as_str()) {
                 message = declared_later(&name.text);
+            } else if GENERIC_FUNCTIONS.iter().any(|(other, _)| *other == name.text)
+                && types.first().is_some_and(|taken| self.grid_item(taken.ty).is_some())
+            {
+                message = format!(
+                    "`{}` cannot take a list of lists; go through its rows with `for (let row in {}) {{ }}`",
+                    name.text,
+                    text_of(&call.args[0])
+                );
             } else if let Some((_, params)) =
-                LIST_FUNCTIONS.iter().find(|(list_function, _)| *list_function == name.text)
+                LIST_FUNCTIONS.iter().chain(&GENERIC_FUNCTIONS).find(|(other, _)| *other == name.text)
             {
                 let params: String = params.iter().map(|param| format!(", {param}")).collect();
                 message = format!("`{0}` needs a list first, as in `{0}(my_list{params})`", name.text);
-            } else if name.text == "join" {
-                message += "; use `+` to join text, as in `\"Hi \" + name`";
+                if name.text == "index_of"
+                    && types.first().is_some_and(|taken| taken.ty == Ty::One(Type::Str))
+                {
+                    message += "; use `position_of` for a text";
+                }
             } else if call.is_method {
                 message += &format!("; `x.{0}(...)` is another way to write `{0}(x, ...)`", name.text);
             }
@@ -4389,6 +4432,9 @@ impl Checker<'_> {
                 Slot { key: key.into(), kind: SlotKind::Input(Type::Str), is_number: false, value }
             });
             return Ok(Callee::Hook(Hook { opcode: "operator_contains".into(), slots: slots.collect() }));
+        }
+        if self.functions[id.0].in_library && name.text == RANDOM {
+            args.iter_mut().zip(&call.args).for_each(|(arg, written)| keep_point(arg, written));
         }
         let (mut args, places) = self.with_refs(id, args, places, call)?;
         let left_out = self.functions[id.0].defaults.iter().skip(call.args.len());
@@ -4844,7 +4890,7 @@ fn text_of(expr: &ast::Expr) -> String {
 /// Whether working this out can call a function.
 fn has_call(expr: &ast::Expr) -> bool {
     match &expr.kind {
-        ast::ExprKind::Number(_)
+        ast::ExprKind::Number { .. }
         | ast::ExprKind::Text(_)
         | ast::ExprKind::Bool(_)
         | ast::ExprKind::Variable(_) => false,
@@ -5002,6 +5048,15 @@ fn initial_lists(ids: Vec<VarId>, items: Vec<Operand>) -> Vec<(VarId, Initial)> 
 /// The error for a list where only a value works.
 fn not_a_value(list: &str) -> String {
     format!("`{list}` is a list, which cannot be used as a value; use one of its items, as in `{list}[0]`")
+}
+
+/// Scratch looks at how the limits of a random number are written, and a number would lose the `.0` of `1.0`.
+fn keep_point(arg: &mut Operand, written: &ast::Expr) {
+    if let ast::ExprKind::Number { value, has_point: true } = written.kind
+        && value.fract() == 0.0
+    {
+        *arg = Operand::One(Expr::Text(format!("{value:?}")));
+    }
 }
 
 fn is_written_out(value: &Operand) -> bool {

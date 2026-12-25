@@ -408,6 +408,10 @@ every number is one higher. The letters of a text also start at 1, as in `letter
 | `length(scores)` | How many items there are |
 | `contains(scores, 5)` | Whether an item is equal to this, as with `==` |
 | `index_of(scores, 5)` | The number of the first item that is equal to this, or -1 |
+| `pop(scores)` | Remove the last item, and get it |
+| `random_item(scores)` | Get one of the items by chance |
+| `join(scores, ", ")` | All items as one text, with this between them |
+| `sort(scores);` | Sort numbers from small to large, or texts as [`comes_before`](#numbers-and-text) does |
 
 - An item that does not exist is empty. It shows as nothing, and counts as 0 in calculations and as `false` in
   conditions, but is not `==` to either. Changing or removing one does nothing.
@@ -421,7 +425,10 @@ every number is one higher. The letters of a text also start at 1, as in `letter
 - A function can return a list, as in `fn evens(num[] from) -> num[] { ... }`. What it returns is a copy, so
   `let found = evens(scores);` gives you a list of your own. `let old = scores;` copies a list too. Copying takes longer
   for longer lists, because Scratch has to go through the items.
-- Lists cannot be compared or turned into text, but their items can.
+- Lists cannot be compared, but their items can. `join` turns one into text.
+- There is `sort(num[])` and `sort(str[])`, and the other functions in the table take every list. `pop`, `random_item`,
+  `join` and `sort` are custom blocks in the editor. A script can have its own functions with these four names.
+- `pop` and `random_item` give an empty item if the list is empty.
 - A function that calls itself, also through another one, cannot create a list, but can use one from outside.
 - A loop through a list checks its length before each round. If you remove items in the loop, it skips the ones that move
   up, so go from the last to the first with `for (let i = length(scores) - 1; i >= 0; i--) { }` instead.
@@ -662,7 +669,10 @@ on clicked { score++; }
 
 | Function | What it does |
 |---|---|
-| `random(num, num) -> num` | A random number between two others |
+| `random(num, num) -> num` | A random whole number, as in `random(1, 6)`. If one of them is written with a `.`, as in `random(0.0, 1.0)`, it has decimals |
+| `random_decimal(num, num) -> num` | A random number with decimals, also between variables |
+| `min(num, num) -> num`, `max(num, num) -> num` | The smaller or larger one |
+| `pi() -> num` | 3.14159... |
 | `round(num) -> num`, `floor(num) -> num`, `ceil(num) -> num`, `abs(num) -> num` | Round to the nearest, down or up, or remove the sign |
 | `pow(num, num) -> num`, `sqrt(num) -> num` | Powers and square roots |
 | `sin(num) -> num`, `cos(num) -> num`, `tan(num) -> num`, `asin(num) -> num`, `acos(num) -> num`, `atan(num) -> num` | In degrees |
@@ -671,6 +681,14 @@ on clicked { score++; }
 | `length(str) -> num`, `letter_of(num, str) -> str`, `contains(str, str) -> bool` | Work with text. The first letter is number 1, and `contains` is exact, as with `==` |
 | `equals_ignoring_case(str, str) -> bool`, `contains_ignoring_case(str, str) -> bool` | Like `==` and `contains`, but `"A"` and `"a"` count as the same |
 | `to_lowercase(str) -> str`, `to_uppercase(str) -> str` | Change all letters, as in `to_uppercase("Hi 5!")`, which is `"HI 5!"` |
+| `substring(str, num, num) -> str` | The letters from one number to another, so `substring("hello", 2, 4)` is `"ell"` |
+| `position_of(str, str) -> num` | The number of the letter where the second text starts in the first, or 0 if it is not there |
+| `replace(str, str, str) -> str` | Replace a text wherever it is, as in `replace("a-b-c", "-", " ")`, which is `"a b c"` |
+| `trim(str) -> str` | Remove spaces and line breaks from the start and end |
+| `split(str, str) -> str[]` | Cut a text into a list, as in `split("Ann,Bo", ",")`. With `""`, every letter is an item, as in `for (let letter in split(word, "")) { }` |
+| `comes_before(str, str) -> bool` | Whether the first text is earlier in alphabetical order. `"A"` and `"a"` count as the same, and letters such as `"é"` come after `"z"` |
+
+`position_of`, `replace` and `split` are exact, as with `==`.
 
 ### Other blocks
 

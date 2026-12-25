@@ -303,7 +303,11 @@ impl Expr {
 
 #[derive(Debug, Clone)]
 pub enum ExprKind {
-    Number(f64),
+    Number {
+        value: f64,
+        /// Whether it is written with a `.`, as in `1.0`. Only `random` cares.
+        has_point: bool,
+    },
     Text(String),
     Bool(bool),
     Variable(String),

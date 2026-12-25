@@ -501,6 +501,11 @@ fn random(num a, num b) -> num [stdcall] {
     return __scratch_stdcall_hook_return("operator_random", "FROM", a, "TO", b);
 }
 
+// Scratch gives a number with decimals if one of the limits is written with a `.`, but variables lose that.
+fn random_decimal(num a, num b) -> num {
+    return a + (b - a) * random(0.0, 1.0);
+}
+
 fn round(num n) -> num [stdcall] {
     return __scratch_stdcall_hook_return("operator_round", "NUM", n);
 }
@@ -537,6 +542,92 @@ fn equals_ignoring_case(str text, str other) -> bool [stdcall] {
     return __scratch_stdcall_hook_return("operator_equals", "OPERAND1", "x" + text, "OPERAND2", "x" + other);
 }
 
+// Alphabetical order. With this letter in front, Scratch never compares the texts as numbers.
+fn comes_before(str text, str other) -> bool [stdcall] {
+    return __scratch_stdcall_hook_return("operator_lt", "OPERAND1", "x" + text, "OPERAND2", "x" + other);
+}
+
+fn substring(str text, num first, num last) -> str {
+    let result = "";
+    for (let i = first; i <= last && i <= length(text); i++) {
+        result += letter_of(i, text);
+    }
+    return result;
+}
+
+fn position_of(str text, str part) -> num {
+    let last = length(text) - length(part);
+    for (let start = 0; start <= last; start++) {
+        let same = 0;
+        while (same < length(part) && letter_of(start + same + 1, text) == letter_of(same + 1, part)) {
+            same++;
+        }
+        if (same == length(part)) {
+            return start + 1;
+        }
+    }
+    return 0;
+}
+
+fn replace(str text, str old, str new) -> str {
+    let result = "";
+    let i = 1;
+    while (i <= length(text)) {
+        let same = 0;
+        while (same < length(old) && letter_of(i + same, text) == letter_of(same + 1, old)) {
+            same++;
+        }
+        if (same > 0 && same == length(old)) {
+            result += new;
+            i += same;
+        } else {
+            result += letter_of(i, text);
+            i++;
+        }
+    }
+    return result;
+}
+
+// Without a separator, every letter is a part.
+fn split(str text, str separator) -> str[] {
+    str[] parts = [];
+    let part = "";
+    let i = 1;
+    while (i <= length(text)) {
+        let same = 0;
+        while (same < length(separator) && letter_of(i + same, text) == letter_of(same + 1, separator)) {
+            same++;
+        }
+        if (length(separator) == 0) {
+            add(parts, letter_of(i, text));
+            i++;
+        } else if (same == length(separator)) {
+            add(parts, part);
+            part = "";
+            i += same;
+        } else {
+            part += letter_of(i, text);
+            i++;
+        }
+    }
+    if (length(separator) > 0) {
+        add(parts, part);
+    }
+    return parts;
+}
+
+fn trim(str text) -> str {
+    let first = 1;
+    let last = length(text);
+    while (first <= last && contains_ignoring_case(" \t\r\n", letter_of(first, text))) {
+        first++;
+    }
+    while (last > first && contains_ignoring_case(" \t\r\n", letter_of(last, text))) {
+        last--;
+    }
+    return substring(text, first, last);
+}
+
 // Changes one letter after the other. The three functions with `__` read the lists that the compiler adds for this.
 fn to_lowercase(str text) -> str {
     let result = "";
@@ -562,6 +653,24 @@ fn to_uppercase(str text) -> str {
         result += letter;
     }
     return result;
+}
+
+fn min(num a, num b) -> num {
+    if (a < b) {
+        return a;
+    }
+    return b;
+}
+
+fn max(num a, num b) -> num {
+    if (a > b) {
+        return a;
+    }
+    return b;
+}
+
+fn pi() -> num {
+    return 3.141592653589793;
 }
 
 fn apply_mathop(str operator, num n) -> num [stdcall] {
@@ -647,4 +756,39 @@ fn pow(num base, num power) -> num {
         return 1 / result;
     }
     return result;
+}
+
+// Lists. The ones that work for every type are in `lists.spc`.
+
+// Compares items that are far apart first, so that most of them only move a few times (Shell sort).
+fn sort(num[] list) {
+    let gap = floor(length(list) / 2);
+    while (gap > 0) {
+        for (let i = gap; i < length(list); i++) {
+            let item = list[i];
+            let place = i;
+            while (place >= gap && list[place - gap] > item) {
+                list[place] = list[place - gap];
+                place -= gap;
+            }
+            list[place] = item;
+        }
+        gap = floor(gap / 2);
+    }
+}
+
+fn sort(str[] list) {
+    let gap = floor(length(list) / 2);
+    while (gap > 0) {
+        for (let i = gap; i < length(list); i++) {
+            let item = list[i];
+            let place = i;
+            while (place >= gap && comes_before(item, list[place - gap])) {
+                list[place] = list[place - gap];
+                place -= gap;
+            }
+            list[place] = item;
+        }
+        gap = floor(gap / 2);
+    }
 }
