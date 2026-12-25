@@ -2742,6 +2742,12 @@ impl Checker<'_> {
 
     /// The error for a variable that does not exist here.
     fn missing_variable(&self, name: &str) -> String {
+        if let Some(index) = self.find_struct(name) {
+            return format!("`{name}` is a struct; create one with `{}`", self.example(index));
+        }
+        if self.declared_structs.contains_key(name) {
+            return declared_later(name);
+        }
         let here = self.scope();
         let in_event = |scope| matches!(scope, Scope::Event(_));
         if self.bindings.iter().any(|binding| binding.name == name && binding.scope == here) {
