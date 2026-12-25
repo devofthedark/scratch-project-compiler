@@ -42,6 +42,14 @@ looks_nextbackdrop
 looks_seteffectto EFFECT=field VALUE
 looks_switchbackdropto BACKDROP=looks_backdrops
 looks_switchbackdroptoandwait BACKDROP=looks_backdrops
+music_changeTempo TEMPO
+music_midiPlayDrumForBeats DRUM=music_menu_DRUM BEATS
+music_midiSetInstrument INSTRUMENT
+music_playDrumForBeats DRUM=music_menu_DRUM BEATS
+music_playNoteForBeats NOTE=note BEATS
+music_restForBeats BEATS
+music_setInstrument INSTRUMENT=music_menu_INSTRUMENT
+music_setTempo TEMPO
 pen_changePenHueBy HUE
 pen_changePenShadeBy SHADE
 pen_clear
@@ -57,10 +65,16 @@ sound_playuntildone SOUND_MENU=sound_sounds_menu
 sound_seteffectto EFFECT=field VALUE
 sound_setvolumeto VOLUME
 sound_stopallsounds
+text2speech_setLanguage LANGUAGE=text2speech_menu_languages
+text2speech_setVoice VOICE=text2speech_menu_voices
+text2speech_speakAndWait WORDS
+videoSensing_setVideoTransparency TRANSPARENCY
+videoSensing_videoToggle VIDEO_STATE=videoSensing_menu_VIDEO_STATE
 ";
 
 const VALUES: &str = "
 looks_backdropnumbername NUMBER_NAME=field
+music_getTempo
 operator_add NUM1 NUM2
 operator_and OPERAND1 OPERAND2
 operator_contains STRING1 STRING2
@@ -91,6 +105,9 @@ sensing_of PROPERTY=field OBJECT=sensing_of_object_menu
 sensing_timer
 sensing_username
 sound_volume
+translate_getTranslate WORDS LANGUAGE=translate_menu_languages
+translate_getViewerLanguage
+videoSensing_videoOn ATTRIBUTE=videoSensing_menu_ATTRIBUTE SUBJECT=videoSensing_menu_SUBJECT
 ";
 
 const SPRITE_COMMANDS: &str = "
@@ -145,6 +162,13 @@ sensing_touchingcolor COLOR=color
 sensing_touchingobject TOUCHINGOBJECTMENU=sensing_touchingobjectmenu
 ";
 
+/// The blocks of extensions that start a script.
+const HATS: &str = "
+makeymakey_whenCodePressed SEQUENCE=makeymakey_menu_SEQUENCE
+makeymakey_whenMakeyKeyPressed KEY=makeymakey_menu_KEY
+videoSensing_whenMotionGreaterThan REFERENCE
+";
+
 /// The beginnings of opcodes that belong to extensions, such as `music_setTempo`.
 const EXTENSIONS: [&str; 11] = [
     "boost",
@@ -159,6 +183,10 @@ const EXTENSIONS: [&str; 11] = [
     "videoSensing",
     "wedo2",
 ];
+
+/// The ones whose blocks are all listed here.
+const LISTED_EXTENSIONS: [&str; 6] =
+    ["makeymakey", "music", "pen", "text2speech", "translate", "videoSensing"];
 
 /// The blocks that wait by checking again and again whether they are done. Without screen refresh, Scratch does that
 /// without letting anything else run in between, so the whole project freezes.
@@ -176,7 +204,7 @@ const CHECKS_AGAIN: [&str; 10] = [
 ];
 
 /// The other blocks after which other scripts may run before this one goes on.
-const PAUSES: [&str; 8] = [
+const PAUSES: [&str; 10] = [
     "looks_sayforsecs",
     "looks_thinkforsecs",
     "sensing_askandwait",
@@ -185,6 +213,8 @@ const PAUSES: [&str; 8] = [
     "sound_playuntildone",
     "sound_seteffectto",
     "sound_setvolumeto",
+    "text2speech_speakAndWait",
+    "translate_getTranslate",
 ];
 
 /// The menus that take the name or the number of something.
@@ -215,7 +245,7 @@ pub fn extension(opcode: &str) -> Option<&str> {
 
 /// Whether a block belongs to an extension whose blocks are not listed here.
 pub fn is_unchecked(opcode: &str) -> bool {
-    extension(opcode).is_some_and(|extension| extension != "pen")
+    extension(opcode).is_some_and(|extension| !LISTED_EXTENSIONS.contains(&extension))
 }
 
 pub fn find(opcode: &str) -> Option<BlockInfo> {
@@ -226,13 +256,28 @@ pub fn find(opcode: &str) -> Option<BlockInfo> {
         (SPRITE_VALUES, true, true),
     ];
     lists.into_iter().find_map(|(list, returns_value, sprite_only)| {
-        let mut words = list
-            .lines()
-            .map(str::split_ascii_whitespace)
-            .find_map(|mut words| (words.next() == Some(opcode)).then_some(words))?;
-        let slots = words.by_ref().map(slot).collect();
-        Some(BlockInfo { returns_value, sprite_only, slots })
+        Some(BlockInfo { returns_value, sprite_only, slots: slots(list, opcode)? })
     })
+}
+
+/// The same for a block that starts a script.
+pub fn find_hat(opcode: &str) -> Option<BlockInfo> {
+    Some(BlockInfo { returns_value: false, sprite_only: false, slots: slots(HATS, opcode)? })
+}
+
+/// What a menu shows under a value that is worked out, if the first of its options is not a good choice or not known.
+pub fn default_choice(menu: &str) -> Option<&'static str> {
+    match menu {
+        "note" => Some("60"),
+        "text2speech_menu_languages" | "translate_menu_languages" => Some("en"),
+        _ => None,
+    }
+}
+
+fn slots(list: &'static str, opcode: &str) -> Option<Vec<(&'static str, SlotShape)>> {
+    let mut lines = list.lines().map(str::split_ascii_whitespace);
+    let words = lines.find_map(|mut words| (words.next() == Some(opcode)).then_some(words))?;
+    Some(words.map(slot).collect())
 }
 
 fn slot(text: &'static str) -> (&'static str, SlotShape) {

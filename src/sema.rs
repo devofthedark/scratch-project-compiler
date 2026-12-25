@@ -46,8 +46,37 @@ const CREATE_CLONE: &str = "create_clone";
 const CREATE_CLONE_OF: &str = "create_clone_of";
 const NO_LISTS_FOR_CLONES: &str = "a clone cannot get a list; it has a copy of every list of its sprite, so it is enough to give it the number of an item";
 
-const EVENTS: [&str; 8] =
-    ["started", "clicked", "cloned", "key_pressed", "received", "backdrop", "timer_above", "loudness_above"];
+const EVENTS: [&str; 11] = [
+    "started",
+    "clicked",
+    "cloned",
+    "key_pressed",
+    "received",
+    "backdrop",
+    "timer_above",
+    "loudness_above",
+    "video_motion_above",
+    "makey_key_pressed",
+    "makey_code_pressed",
+];
+
+/// Stands for any other event of an extension, as `HOOK_VOID` does for blocks.
+const HOOK_HAT: &str = "__scratch_hat_hook";
+
+/// The keys that a Makey Makey has, and what its extension calls them.
+const MAKEY_KEYS: [(&str, &str); 11] = [
+    ("space", "SPACE"),
+    ("up arrow", "UP"),
+    ("down arrow", "DOWN"),
+    ("right arrow", "RIGHT"),
+    ("left arrow", "LEFT"),
+    ("w", "w"),
+    ("a", "a"),
+    ("s", "s"),
+    ("d", "d"),
+    ("f", "f"),
+    ("g", "g"),
+];
 
 /// Scratch ignores all others.
 const MAX_CLOUD_VARIABLES: usize = 10;
@@ -283,6 +312,7 @@ pub struct Script {
     pub unused_structs: Vec<(String, Span)>,
     pub warnings: Vec<Warning>,
     pub item_uses: Vec<ItemUse>,
+    pub displays: Vec<DisplayUse>,
     /// The structs of the stage that it uses, if this is the script of a sprite.
     pub structs_from_stage: BTreeSet<String>,
     /// Where the calls are that are statements in the script. The others leave something that it uses.
@@ -295,6 +325,38 @@ pub struct Warning {
     pub message: String,
     pub span: Span,
     /// Whether it is in a function of the stage, though this is the script of a sprite.
+    pub from_stage: bool,
+}
+
+/// How a variable or list looks while it is on the stage. Blocks can only show and hide it, so it is always the same.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Display {
+    /// Where its top left corner is, counted like the positions of sprites.
+    pub place: Option<(f64, f64)>,
+    /// The width and height of a list.
+    pub size: Option<(f64, f64)>,
+    pub style: DisplayStyle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DisplayStyle {
+    Normal,
+    /// Only the value, and not the name.
+    Large,
+    /// Lets people change the value.
+    Slider {
+        min: f64,
+        max: f64,
+        is_whole: bool,
+    },
+}
+
+/// A `show(...)` that says how the display looks.
+#[derive(Debug, Clone)]
+pub struct DisplayUse {
+    pub variable: VarId,
+    pub display: Display,
+    pub span: Span,
     pub from_stage: bool,
 }
 
@@ -515,6 +577,26 @@ pub enum Event {
     Backdrop(String),
     TimerAbove(f64),
     LoudnessAbove(f64),
+    Hat(Hat),
+}
+
+/// A block of an extension that starts a script.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hat {
+    pub opcode: String,
+    pub inputs: Vec<(String, HatInput)>,
+    /// A short name for the event.
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum HatInput {
+    Number(f64),
+    Text(String),
+    /// A menu built into the block.
+    Field(String),
+    /// The opcode of a menu that is a block of its own, and the choice.
+    Menu(String, String),
 }
 
 #[derive(Debug, Clone)]
@@ -980,6 +1062,7 @@ pub fn check(
         enum_lists: BTreeMap::new(),
         warnings: Vec::new(),
         item_uses: Vec::new(),
+        displays: Vec::new(),
     };
     for item in library {
         match item {
@@ -1129,6 +1212,7 @@ pub fn check(
         statement_calls,
         warnings,
         item_uses,
+        displays,
         ..
     } = checker;
     order::arrange(&mut functions, &mut variables, &mut events);
@@ -1147,6 +1231,7 @@ pub fn check(
         unused_structs,
         warnings,
         item_uses,
+        displays,
         structs_from_stage,
         statement_calls,
     })
@@ -1226,6 +1311,7 @@ struct Checker<'a> {
     enum_lists: BTreeMap<usize, VarId>,
     warnings: Vec<Warning>,
     item_uses: Vec<ItemUse>,
+    displays: Vec<DisplayUse>,
     sprites: &'a Sprites,
 }
 
@@ -2463,6 +2549,9 @@ impl Checker<'_> {
             );
             return fail(param.name.span, message);
         }
+        if name == HOOK_HAT {
+            return self.hook_hat(event);
+        }
         let example = match name.as_str() {
             "started" | "clicked" | "cloned" => {
                 if let Some(arg) = event.args.first() {
@@ -2480,13 +2569,16 @@ impl Checker<'_> {
             "key_pressed" => "\"space\"",
             "received" => "\"game over\"",
             "backdrop" => "\"backdrop1\"",
-            "timer_above" => "10",
+            "timer_above" | "video_motion_above" => "10",
             "loudness_above" => "50",
+            "makey_key_pressed" => "\"space\"",
+            "makey_code_pressed" => "\"left up right\"",
             _ => {
                 let message = format!(
                     "there is no event `{name}`; the events are `started`, `clicked`, `cloned`, \
-                     `key_pressed(...)`, `received(...)`, `backdrop(...)`, `timer_above(...)` and \
-                     `loudness_above(...)`"
+                     `key_pressed(...)`, `received(...)`, `backdrop(...)`, `timer_above(...)`, \
+                     `loudness_above(...)`, `video_motion_above(...)`, `makey_key_pressed(...)` and \
+                     `makey_code_pressed(...)`"
                 );
                 return fail(*span, message);
             }
@@ -2494,13 +2586,18 @@ impl Checker<'_> {
         let [arg] = &event.args[..] else {
             return fail(*span, format!("`on {name}` needs one value, as in `on {name}({example})`"));
         };
-        if matches!(name.as_str(), "timer_above" | "loudness_above") {
+        if matches!(name.as_str(), "timer_above" | "loudness_above" | "video_motion_above") {
             let (value, _) = self.value(arg)?;
             let Some(Operand::One(Expr::Number(number))) = evaluate(&value) else {
                 return fail(arg.span, format!("this has to be a number, as in `on {name}({example})`"));
             };
             return Ok(match name.as_str() {
                 "timer_above" => Event::TimerAbove(number),
+                "video_motion_above" => Event::Hat(Hat {
+                    opcode: "videoSensing_whenMotionGreaterThan".into(),
+                    inputs: vec![("REFERENCE".into(), HatInput::Number(number))],
+                    label: "video motion".into(),
+                }),
                 _ => Event::LoudnessAbove(number),
             });
         }
@@ -2515,6 +2612,25 @@ impl Checker<'_> {
             "key_pressed" => {
                 check_slot(&Expr::Text(text.clone()), &self.keys(), arg.span)?;
                 Event::KeyPressed(text.clone())
+            }
+            "makey_key_pressed" => {
+                let keys = MAKEY_KEYS.iter().map(|(key, _)| (*key).to_owned()).collect();
+                check_slot(&Expr::Text(text.clone()), &SlotKind::Field(keys), arg.span)?;
+                let key = MAKEY_KEYS.iter().find(|(key, _)| *key == text).expect("it was just checked");
+                let menu = HatInput::Menu("makeymakey_menu_KEY".into(), key.1.into());
+                Event::Hat(Hat {
+                    opcode: "makeymakey_whenMakeyKeyPressed".into(),
+                    inputs: vec![("KEY".into(), menu)],
+                    label: format!("{text} makey key"),
+                })
+            }
+            "makey_code_pressed" => {
+                let menu = HatInput::Menu("makeymakey_menu_SEQUENCE".into(), makey_code(&text, arg.span)?);
+                Event::Hat(Hat {
+                    opcode: "makeymakey_whenCodePressed".into(),
+                    inputs: vec![("SEQUENCE".into(), menu)],
+                    label: format!("{text} makey code"),
+                })
             }
             "received" => {
                 check_slot(&Expr::Text(text.clone()), &SlotKind::Message, arg.span)?;
@@ -2541,6 +2657,44 @@ impl Checker<'_> {
                 Event::Backdrop(text.clone())
             }
         })
+    }
+
+    /// Any event of an extension, which is written like a call to `HOOK_VOID`.
+    fn hook_hat(&mut self, event: &ast::Event) -> Result<Event> {
+        let call = ast::Call {
+            name: event.name.clone(),
+            args: event.args.clone(),
+            labels: Vec::new(),
+            is_method: false,
+        };
+        let Hook { opcode, slots } = self.hook(&call)?;
+        let mut label = opcode.split_once('_').map_or(opcode.as_str(), |(_, name)| name).to_owned();
+        let mut inputs = Vec::new();
+        for Slot { key, kind, value, .. } in slots {
+            let input = match (known(&value).unwrap_or(value), kind) {
+                (Expr::Number(number), SlotKind::Input(_)) => HatInput::Number(number),
+                (Expr::Text(text), SlotKind::Input(_)) => HatInput::Text(text),
+                (value @ (Expr::Number(_) | Expr::Text(_)), kind) => {
+                    let choice = match value {
+                        Expr::Text(text) => text,
+                        Expr::Number(number) => number_text(number),
+                        _ => unreachable!("it is one of these"),
+                    };
+                    label += &format!(" {choice}");
+                    match kind {
+                        SlotKind::Menu(menu, _) => HatInput::Menu(menu, choice),
+                        _ => HatInput::Field(choice),
+                    }
+                }
+                _ => {
+                    let message =
+                        format!("\"{key}\" needs a number or text that is known before anything runs");
+                    return fail(event.name.span, message);
+                }
+            };
+            inputs.push((key, input));
+        }
+        Ok(Event::Hat(Hat { opcode, inputs, label }))
     }
 
     /// The keys that Scratch knows, which are the ones that the library's `key_pressed` takes.
@@ -4016,15 +4170,24 @@ impl Checker<'_> {
     }
 
     /// `show(...)` or `hide(...)`. A struct has a display for each value in it.
-    fn show(&self, call: &ast::Call) -> Result<Stmt> {
+    fn show(&mut self, call: &ast::Call) -> Result<Stmt> {
         let name = &call.name.text;
-        let [arg] = &call.args[..] else {
+        let has_settings = call.labels.iter().skip(1).any(Option::is_some);
+        let [arg, settings @ ..] = &call.args[..] else {
             let mut message = format!("`{name}` needs exactly one variable or list, as in `{name}(score)`");
-            if call.args.is_empty() {
-                message += &format!("; for the sprite itself, use `{name}_sprite()`");
-            }
+            message += &format!("; for the sprite itself, use `{name}_sprite()`");
             return fail(call.name.span, message);
         };
+        if let Some(label) = call.labels.first().and_then(Option::as_ref) {
+            return fail(label.span, "the variable or list comes first, and without a name");
+        }
+        if !has_settings && let Some(other) = settings.first() {
+            let mut message = format!("`{name}` needs exactly one variable or list, as in `{name}(score)`");
+            if name == SHOW {
+                message += "; to choose its place, use `show(score, x: -230, y: 170)`";
+            }
+            return fail(other.span, message);
+        }
         let Some(path) = arg.path() else {
             let message = format!(
                 "`{name}` needs the name of a variable or list, as in `{name}(score)`, and not a value or an item"
@@ -4060,8 +4223,109 @@ impl Checker<'_> {
             Some(ListAt { lists, ty, used }) => (lists, ty, used),
             None => (binding.parts.clone(), binding.ty, 0),
         };
-        let (range, _) = self.fields(ty, &path.fields[used..])?;
-        Ok(Stmt::Show(parts[range].to_vec(), name == SHOW))
+        let (range, ty) = self.fields(ty, &path.fields[used..])?;
+        let ids = parts[range].to_vec();
+        if has_settings {
+            let display = self.display(call, &ids, ty)?;
+            self.displays.push(DisplayUse {
+                variable: ids[0],
+                display,
+                span: call.name.span,
+                from_stage: self.from_stage,
+            });
+        }
+        Ok(Stmt::Show(ids, name == SHOW))
+    }
+
+    /// What the names in a `show(...)` say about the display of these variables or lists.
+    fn display(&mut self, call: &ast::Call, ids: &[VarId], ty: Ty) -> Result<Display> {
+        let shown = text_of(&call.args[0]);
+        let is_list = self.variables[ids[0].0].is_list;
+        let known_names: &[&str] =
+            if is_list { &["x", "y", "width", "height"] } else { &["x", "y", "min", "max", "large"] };
+        let mut numbers: BTreeMap<&str, (f64, bool, Span)> = BTreeMap::new();
+        let mut is_large = false;
+        let mut given = BTreeSet::new();
+        for (label, arg) in call.labels.iter().zip(&call.args).skip(1) {
+            let Some(label) = label else {
+                return fail(arg.span, "this needs a name, as in `show(score, x: -230, y: 170)`");
+            };
+            let name = label.text.as_str();
+            if !known_names.contains(&name) {
+                let names: Vec<String> = known_names.iter().map(|name| format!("`{name}`")).collect();
+                let what = if is_list { "a list" } else { "a variable" };
+                let message = format!("the display of {what} has no `{name}`; it has {}", names.join(", "));
+                return fail(label.span, message);
+            }
+            if !given.insert(name) {
+                return fail(label.span, format!("`{name}` already has a value"));
+            }
+            let (value, _) = self.value(arg)?;
+            let known = evaluate(&value);
+            if name == "large" {
+                let Some(Operand::One(Expr::Bool(large))) = known else {
+                    return fail(
+                        arg.span,
+                        "this has to be `true` or `false`, and known before anything runs",
+                    );
+                };
+                is_large = large;
+                continue;
+            }
+            let Some(Operand::One(Expr::Number(number))) = known else {
+                let message = "this has to be a number that is known before anything runs, because Scratch only \
+                               shows and hides a display, and cannot move or change it";
+                return fail(arg.span, message);
+            };
+            let has_point = matches!(arg.kind, ast::ExprKind::Number { has_point: true, .. });
+            let (from, to) = match name {
+                "x" => (-240.0, 240.0),
+                "y" => (-180.0, 180.0),
+                "width" => (1.0, 480.0),
+                "height" => (1.0, 360.0),
+                _ => (f64::NEG_INFINITY, f64::INFINITY),
+            };
+            if number < from || number > to {
+                let message = format!(
+                    "`{name}` has to be from {} to {}, or the display would not fit on the stage",
+                    number_text(from),
+                    number_text(to)
+                );
+                return fail(arg.span, message);
+            }
+            numbers.insert(name, (number, has_point || number.fract() != 0.0, arg.span));
+        }
+        if ids.len() > 1 {
+            let message = format!(
+                "`{shown}` has a display for each value in it, so choose one of them for these settings, as in \
+                 `{}`",
+                self.variables[ids[0].0].name
+            );
+            return fail(call.args[0].span, message);
+        }
+        let pair = |first: &str, second: &str| match (numbers.get(first), numbers.get(second)) {
+            (Some((first, ..)), Some((second, ..))) => Ok(Some((*first, *second))),
+            (None, None) => Ok(None),
+            (Some((.., span)), None) => fail(*span, format!("`{first}` also needs `{second}`")),
+            (None, Some((.., span))) => fail(*span, format!("`{second}` also needs `{first}`")),
+        };
+        let (place, size, limits) = (pair("x", "y")?, pair("width", "height")?, pair("min", "max")?);
+        let mut style = if is_large { DisplayStyle::Large } else { DisplayStyle::Normal };
+        if let Some((min, max)) = limits {
+            let (_, min_has_point, span) = numbers["min"];
+            if ty != Ty::One(Type::Num) {
+                let ty = self.type_name(ty);
+                return fail(span, format!("only a num can have a slider, but `{shown}` is a {ty}"));
+            }
+            if is_large {
+                return fail(span, "a display is either a slider or large");
+            }
+            if min >= max {
+                return fail(span, "`min` has to be smaller than `max`");
+            }
+            style = DisplayStyle::Slider { min, max, is_whole: !min_has_point && !numbers["max"].1 };
+        }
+        Ok(Display { place, size, style })
     }
 
     /// Whether this is one of the functions for lists. They only count as that if they are given one, so scripts can
@@ -4917,7 +5181,7 @@ impl Checker<'_> {
         let is_built_in = self.is_list_call(call)
             || self.enum_called(call).is_some()
             || self.is_wait(call)
-            || self.is_show(call)
+            || self.is_show(call) && name == HIDE
             || self.is_send(call)
             || self.is_create_clone(call)
             || ["num", "str", "is_num", HOOK_VOID, HOOK_RETURN].contains(&name);
@@ -5450,7 +5714,8 @@ impl Checker<'_> {
     fn hook(&mut self, call: &ast::Call) -> Result<Hook> {
         let mut args = HookArgs { args: call.args.iter(), call: call.name.span };
         let (opcode, opcode_span) = args.literal("the opcode of a Scratch block")?;
-        let block = blocks::find(&opcode);
+        let is_hat = call.name.text == HOOK_HAT;
+        let block = if is_hat { blocks::find_hat(&opcode) } else { blocks::find(&opcode) };
         if block.is_none() && !blocks::is_unchecked(&opcode) {
             return fail(opcode_span, format!("\"{opcode}\" is not a Scratch block that can be used here"));
         }
@@ -5459,7 +5724,7 @@ impl Checker<'_> {
             self.need_refresh(&opcode, &opcode, opcode_span)?;
         }
         if let Some(block) = &block {
-            if block.returns_value != (call.name.text == HOOK_RETURN) {
+            if !is_hat && block.returns_value != (call.name.text == HOOK_RETURN) {
                 let (problem, hook) = match block.returns_value {
                     true => ("returns a value", HOOK_RETURN),
                     false => ("does not return a value", HOOK_VOID),
@@ -6149,6 +6414,21 @@ fn written_parts(value: &Expr) -> Vec<Option<String>> {
     }
 }
 
+/// What the extension calls these keys, which have to be pressed one after the other.
+fn makey_code(keys: &str, span: Span) -> Result<String> {
+    let is_key = |key: &str| {
+        ["left", "right", "up", "down", "space"].contains(&key.to_lowercase().as_str())
+            || key.len() == 1 && key.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    };
+    let keys: Vec<&str> = keys.split(' ').collect();
+    if keys.len() < 2 || !keys.iter().all(|key| is_key(key)) {
+        let message = "expected two or more keys with a space between them, as in \"left up right\"; these can be left, \
+                       right, up, down, space, letters and digits";
+        return fail(span, message);
+    }
+    Ok(keys.join(" ").to_uppercase())
+}
+
 /// Checks a value that is written out against what its slot takes.
 fn check_slot(value: &Expr, kind: &SlotKind, span: Span) -> Result<()> {
     let text = match value {
@@ -6187,6 +6467,12 @@ fn check_slot(value: &Expr, kind: &SlotKind, span: Span) -> Result<()> {
     let text = text.unwrap_or_default();
     if choices.is_empty() || choices.contains(&text) {
         return Ok(());
+    }
+    if (1..=choices.len()).all(|number| choices.contains(&number.to_string())) {
+        return fail(
+            span,
+            format!("{text} is not valid here; expected a whole number from 1 to {}", choices.len()),
+        );
     }
     let list: Vec<String> = choices.iter().map(|choice| format!("\"{choice}\"")).collect();
     fail(span, format!("\"{text}\" is not valid here; expected one of {}", list.join(", ")))

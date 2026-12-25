@@ -89,6 +89,7 @@ pub fn fill_in(script: &Script) -> Result<Option<Script>> {
         unused_structs: script.unused_structs.clone(),
         warnings: script.warnings.clone(),
         item_uses: script.item_uses.clone(),
+        displays: script.displays.clone(),
         structs_from_stage: script.structs_from_stage.clone(),
         statement_calls: script.statement_calls.clone(),
     }))

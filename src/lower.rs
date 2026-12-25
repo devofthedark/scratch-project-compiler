@@ -26,9 +26,9 @@ use crate::letters::{self, is_caseless};
 use crate::lost::{self, LostChange};
 use crate::optimize;
 use crate::sema::{
-    self, Call, Case, Event, Expr, FunctionBody, FunctionId, Hook, Initial, MessageUse, NameKind, NameUse,
-    Operand, Piece, Scope, Script, Search, Shared, SlotKind, Source, Stmt, Stored, StructValue, Type, VarId,
-    Warning,
+    self, Call, Case, Display, Event, Expr, FunctionBody, FunctionId, Hook, Initial, MessageUse, NameKind,
+    NameUse, Operand, Piece, Scope, Script, Search, Shared, SlotKind, Source, Stmt, Stored, StructValue,
+    Type, VarId, Warning,
 };
 use crate::syntax::ast::{BinaryOp, Kept, number_text};
 use crate::syntax::parser::MAX_EXPR_DEPTH;
@@ -102,6 +102,7 @@ pub struct Program {
     pub unused_structs: Vec<(String, Span)>,
     /// What else is most likely a mistake.
     pub warnings: Vec<Warning>,
+    pub displays: Vec<ShownAs>,
     pub items: Items,
     /// The structs of the stage that a sprite uses.
     pub structs_from_stage: BTreeSet<String>,
@@ -284,6 +285,15 @@ pub enum Operator {
     Join,
 }
 
+/// How the display of a variable or list looks, and where a script says so.
+#[derive(Debug)]
+pub struct ShownAs {
+    pub variable: VarRef,
+    pub display: Display,
+    pub span: Span,
+    pub from_stage: bool,
+}
+
 /// What a sprite needs to know about the stage.
 #[derive(Debug, Default)]
 pub struct Stage {
@@ -456,6 +466,13 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
     let mut shown = BTreeSet::new();
     procedures.iter().for_each(|procedure| collect_shown(&procedure.body, &mut shown));
     scripts.iter().for_each(|script| collect_shown(&script.body, &mut shown));
+    let displays = script.displays.iter().map(|display| ShownAs {
+        variable: lowerer.variable(display.variable),
+        display: display.display,
+        span: display.span,
+        from_stage: display.from_stage,
+    });
+    let displays = displays.collect();
     let mut renamed = BTreeMap::new();
     for (index, variable) in script.variables.iter().enumerate() {
         if variable.scope == Scope::TopLevel && !variable.is_constant && !variable.is_list {
@@ -503,6 +520,7 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
         unused,
         unused_structs: source.unused_structs.clone(),
         warnings: source.warnings.clone(),
+        displays,
         items: lengths::find(script, target == "."),
         structs_from_stage: source.structs_from_stage.clone(),
         discarded: hints::discarded(source),
@@ -608,6 +626,7 @@ fn label(event: &Event) -> String {
         Event::Backdrop(name) => format!("{name} backdrop"),
         Event::TimerAbove(_) => "timer".into(),
         Event::LoudnessAbove(_) => "loudness".into(),
+        Event::Hat(hat) => hat.label.clone(),
     };
     let text: String = text.chars().filter(|c| c.is_alphanumeric() || " _-".contains(*c)).collect();
     if text.trim().is_empty() { "message".into() } else { text.trim().into() }
@@ -2248,7 +2267,8 @@ impl Lowerer<'_> {
                     SlotKind::Field(_) => HookInput::Field(value),
                     SlotKind::Message => HookInput::Message(value),
                     SlotKind::Menu(opcode, choices) => {
-                        let shown = choices.first().cloned().unwrap_or_default();
+                        let shown = blocks::default_choice(opcode).map(str::to_owned);
+                        let shown = shown.or_else(|| choices.first().cloned()).unwrap_or_default();
                         // If the number is a text, Scratch looks for something with that name first.
                         let has_names = blocks::NAME_MENUS.contains(&opcode.as_str());
                         let value = if slot.is_number && has_names { fold::as_number(value) } else { value };

@@ -89,11 +89,15 @@ run it:
 | `on backdrop("night") { }` | The stage switches to that backdrop |
 | `on timer_above(10) { }` | The timer goes above 10 seconds |
 | `on loudness_above(50) { }` | The microphone hears something louder than 50, from 0 to 100 |
+| `on video_motion_above(20) { }` | The camera sees something move faster than 20, from 0 to 100. In a sprite, only what is behind it counts |
+| `on makey_key_pressed("space") { }` | A key of a [Makey Makey](https://makeymakey.com) is down, and again and again until it is let go. Takes `"space"`, `"up arrow"`, `"down arrow"`, `"left arrow"`, `"right arrow"`, `"w"`, `"a"`, `"s"`, `"d"`, `"f"` or `"g"` |
+| `on makey_code_pressed("left up right") { }` | These keys are pressed one after the other. Takes two or more of `left`, `right`, `up`, `down`, `space`, letters and digits |
 | `on cloned { }` | In sprites: this sprite is copied, and the code runs in the copy. It can also [take values](#control) |
 
-The timer starts at 0 when the green flag is clicked. `timer_above` and `loudness_above` run once each time the number is
-passed. To run `on timer_above(10)` every ten seconds, call `reset_timer();` in it. Scratch also runs these two while the
-project is stopped, for example in the editor before the green flag is clicked.
+The timer starts at 0 when the green flag is clicked. `timer_above`, `loudness_above` and `video_motion_above` run once
+each time the number is passed. To run `on timer_above(10)` every ten seconds, call `reset_timer();` in it. Scratch also
+runs these three and the ones for the Makey Makey while the project is stopped, for example in the editor before the green
+flag is clicked. Events of other extensions work as [raw blocks](#other-blocks).
 
 - `let x = 1;` creates a variable, and `x = 2;` changes it. A variable keeps the type of its first value: `num` for
   numbers, `str` for text such as `"hello"`, or `bool` for `true` and `false`. You can also write the type yourself, as
@@ -633,7 +637,7 @@ Use `str(...)` to pick by name with a number that was calculated, as in `switch_
 | `move_steps(num)` | Move forward |
 | `turn_right_by(num)`, `turn_left_by(num)` | Turn by an angle in degrees |
 | `set_direction(num)`, `direction() -> num` | Set or get the direction; 90 is right |
-| `point_towards(str)`, `point_towards_mouse()` | Turn to another sprite or the mouse |
+| `point_towards(str)`, `point_towards_mouse()`, `point_towards_random()` | Turn to another sprite, the mouse or a random direction |
 | `move_to(num, num)`, `move_to(str)` | Go to a position, or to another sprite |
 | `move_to_random()`, `move_to_mouse()` | Go to a random place or the mouse |
 | `glide_to(num, num, num)`, `glide_to(str, num)` | The same, but take some seconds, which come last |
@@ -652,6 +656,7 @@ Use `str(...)` to pick by name with a number that was calculated, as in `switch_
 | `switch_costume(str)`, `switch_costume(num)`, `switch_to_next_costume()` | * Change the costume by name or number |
 | `costume_name() -> str`, `costume_number() -> num` | * Get the costume |
 | `switch_backdrop(str)`, `switch_backdrop(num)`, `switch_to_next_backdrop()` | Change the backdrop by name or number |
+| `switch_backdrop_and_wait(str)`, `switch_backdrop_and_wait(num)` | The same, and wait until every `on backdrop(...)` that this starts is done |
 | `backdrop_name() -> str`, `backdrop_number() -> num` | Get the backdrop |
 | `set_size(num)`, `change_size_by(num)`, `size() -> num` | * Set, change or get the size in percent |
 | `show_sprite()`, `hide_sprite()` | * Show or hide |
@@ -686,6 +691,45 @@ stage the ones in the `sounds/` folder of the project. Sounds can also be played
 | `set_volume(num)`, `change_volume_by(num)`, `volume() -> num` | Set, change or get the volume |
 | `set_sound_effect_to(str, num)`, `change_sound_effect_by(str, num)` | `"PITCH"` or `"PAN"` |
 | `clear_sound_effects()`, `stop_all_sounds()` | Remove all effects, or stop all sounds |
+
+### Music
+
+A beat is as long as the tempo says: at 60 beats per minute, which is what a project starts with, it takes one second.
+
+| Function | What it does |
+|---|---|
+| `play_note(num, num)` | Play a note for some beats, as in `play_note(60, 0.5)`. 60 is the C in the middle of a piano, and 61 the next key |
+| `play_drum(num, num)` | Play a drum from 1 to 18 for some beats, such as 1 for a snare drum or 2 for a bass drum |
+| `rest(num)` | Wait for some beats |
+| `set_instrument(num)` | Choose an instrument from 1 to 21 for the notes of this sprite, such as 1 for a piano or 4 for a guitar |
+| `set_tempo(num)`, `change_tempo_by(num)`, `tempo() -> num` | Set, change or get the tempo, from 20 to 500 beats per minute |
+
+In the editor, the menus of the blocks show the names of all drums and instruments.
+
+### Speech and translation
+
+These only work with an internet connection. Scratch sends the text to a server.
+
+| Function | What it does |
+|---|---|
+| `speak(str)`, `speak(num)` | Say something out loud, and wait until it is over. Scratch only reads the first 128 letters |
+| `set_voice(str)` | `"ALTO"`, `"TENOR"`, `"SQUEAK"`, `"GIANT"` or `"KITTEN"`, for this sprite |
+| `set_speech_language(str)` | Choose the language of all voices, such as `"en"`, `"es"` or `"fr"` |
+| `translate(str, str) -> str` | Translate a text, as in `translate("hello", "fr")` |
+| `viewer_language() -> str` | Get the name of the language that the user has chosen for Scratch, in that language. `translate` also takes such a name, as in `translate("hello", viewer_language())` |
+
+`spc` lists the languages if one does not exist. The voices know fewer than `translate`.
+
+### Video
+
+| Function | What it does |
+|---|---|
+| `turn_video(str)` | `"on"`, `"off"` or `"on-flipped"`, which does not show the camera like a mirror |
+| `set_video_transparency(num)` | From 0, which hides nothing of the camera's picture, to 100, which hides all of it |
+| `video_motion() -> num`, `video_direction() -> num` | How much, and in which direction, things move behind this sprite |
+| `video_motion_on_stage() -> num`, `video_direction_on_stage() -> num` | The same for the whole stage |
+
+A project with any of these, or with `on video_motion_above(...)`, turns the camera on as soon as it is opened.
 
 ### Control
 
@@ -760,16 +804,27 @@ on clicked { score++; }
 | Code | What it does |
 |---|---|
 | `show(score);` | Show a variable or list on the stage |
+| `show(score, x: -230, y: 170);` | Choose where the top left corner of the display is, with the same numbers as for sprites |
+| `show(score, large: true);` | Show only the value, in a larger size |
+| `show(speed, min: 1, max: 10);` | Add a slider, which people can move to change a `num` |
+| `show(names, width: 120, height: 200);` | Choose the size of a list |
 | `hide(score);` | Hide it |
 
+- Settings can be combined, as in `show(speed, x: -230, y: 170, min: 1, max: 10);`. They have to be
+  [known in advance](#constants-and-enums), because Scratch only shows and hides a display, and cannot change it. That is
+  also why every `show` of the same variable has to have the same settings, or none.
+- A slider only stops at whole numbers. If `min` or `max` is written with a `.`, as in `min: 0.0, max: 1`, it also stops
+  between them.
+- A slider that someone has moved goes back to the first value when the project starts again, like every variable. To
+  avoid that, [keep the variable](#variables-that-outlast-the-green-flag).
 - The variable has to be outside every `{ }`. A sprite can also show one of the stage's. One of its own comes with the
   name of the sprite, as in `cat: hp`, and does not show the values of clones.
 - A struct gets a display for each value in it. To show only one, write `show(player.hp)`. A list of structs gets one for
   each field, and `show(enemies.name)` shows only the names. One item of a list cannot be shown.
 - Displays stay as they are when the project starts again, so a script that shows something later should begin with
   `hide(...)`.
-- Everything is hidden at first. Scratch chooses a place for each display. You can drag them in the editor, but the next
-  `spc` starts over.
+- Everything is hidden at first. Scratch chooses a place for each display that has none. You can drag them in the editor,
+  but the next `spc` starts over.
 - If a script has its own function called `show` or `hide`, it uses that one.
 
 ### Sensing
@@ -825,14 +880,29 @@ A `[stdcall]` function can stand for any other Scratch block that is a single st
 extensions:
 
 ```
-fn set_tempo(num beats) [stdcall] {
-    __scratch_stdcall_hook_void("music_setTempo", "TEMPO", beats);
+fn show_on_microbit(str text) [stdcall] {
+    __scratch_stdcall_hook_void("microbit_displayText", "TEXT", text);
 }
-on started { set_tempo(120); }
+on started { show_on_microbit("Hello!"); }
 ```
 
 Use `__scratch_stdcall_hook_return` for a block that has a value. After the name of the block come the name and value of
-each input. The compiler checks these names, except for extensions other than the pen. `src/library.spc` has examples, also of menus.
+each input. The compiler checks these names, except for the extensions of devices: micro:bit, LEGO and Go Direct Force &
+Acceleration. `src/library.spc` has examples, also of menus.
+
+`on __scratch_hat_hook(...)` does the same for a block that starts a script. The options of a menu come before the name of
+its block and of the input:
+
+```
+let presses = 0;
+
+on __scratch_hat_hook(
+    "microbit_whenButtonPressed",
+    "FIELD_BEGIN", "A", "B", "any", "FIELD_END", "inputs", "microbit_menu_buttons", "BTN", "A"
+) {
+    presses++;
+}
+```
 
 ## Development
 

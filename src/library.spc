@@ -57,6 +57,10 @@ fn point_towards(str sprite) [stdcall] {
     __scratch_stdcall_hook_void("motion_pointtowards", "FIELD_BEGIN", "FIELD_END", "inputs", "motion_pointtowards_menu", "TOWARDS", sprite);
 }
 
+fn point_towards_random() [stdcall] {
+    __scratch_stdcall_hook_void("motion_pointtowards", "FIELD_BEGIN", "FIELD_END", "inputs", "motion_pointtowards_menu", "TOWARDS", "_random_");
+}
+
 fn point_towards_mouse() [stdcall] {
     __scratch_stdcall_hook_void("motion_pointtowards", "FIELD_BEGIN", "FIELD_END", "inputs", "motion_pointtowards_menu", "TOWARDS", "_mouse_");
 }
@@ -157,6 +161,14 @@ fn switch_backdrop(str name) [stdcall] {
 
 fn switch_backdrop(num number) [stdcall] {
     __scratch_stdcall_hook_void("looks_switchbackdropto", "FIELD_BEGIN", "FIELD_END", "inputs", "looks_backdrops", "BACKDROP", number);
+}
+
+fn switch_backdrop_and_wait(str name) [stdcall] {
+    __scratch_stdcall_hook_void("looks_switchbackdroptoandwait", "FIELD_BEGIN", "FIELD_END", "inputs", "looks_backdrops", "BACKDROP", name);
+}
+
+fn switch_backdrop_and_wait(num number) [stdcall] {
+    __scratch_stdcall_hook_void("looks_switchbackdroptoandwait", "FIELD_BEGIN", "FIELD_END", "inputs", "looks_backdrops", "BACKDROP", number);
 }
 
 fn switch_to_next_backdrop() [stdcall] {
@@ -301,6 +313,88 @@ fn set_volume(num volume) [stdcall] {
 
 fn volume() -> num [stdcall] {
     return __scratch_stdcall_hook_return("sound_volume");
+}
+
+// Music
+
+fn play_note(num note, num beats) [stdcall] {
+    __scratch_stdcall_hook_void("music_playNoteForBeats", "FIELD_BEGIN", "FIELD_END", "inputs", "note", "NOTE", note, "BEATS", beats);
+}
+
+fn play_drum(num drum, num beats) [stdcall] {
+    __scratch_stdcall_hook_void("music_playDrumForBeats", "FIELD_BEGIN", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "FIELD_END", "inputs", "music_menu_DRUM", "DRUM", drum, "BEATS", beats);
+}
+
+fn rest(num beats) [stdcall] {
+    __scratch_stdcall_hook_void("music_restForBeats", "BEATS", beats);
+}
+
+fn set_instrument(num instrument) [stdcall] {
+    __scratch_stdcall_hook_void("music_setInstrument", "FIELD_BEGIN", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "FIELD_END", "inputs", "music_menu_INSTRUMENT", "INSTRUMENT", instrument);
+}
+
+fn set_tempo(num tempo) [stdcall] {
+    __scratch_stdcall_hook_void("music_setTempo", "TEMPO", tempo);
+}
+
+fn change_tempo_by(num delta) [stdcall] {
+    __scratch_stdcall_hook_void("music_changeTempo", "TEMPO", delta);
+}
+
+fn tempo() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("music_getTempo");
+}
+
+// Speech and languages
+
+fn speak(str words) [stdcall] {
+    __scratch_stdcall_hook_void("text2speech_speakAndWait", "WORDS", words);
+}
+
+fn speak(num words) [stdcall] {
+    __scratch_stdcall_hook_void("text2speech_speakAndWait", "WORDS", words);
+}
+
+fn set_voice(str voice) [stdcall] {
+    __scratch_stdcall_hook_void("text2speech_setVoice", "FIELD_BEGIN", "ALTO", "TENOR", "SQUEAK", "GIANT", "KITTEN", "FIELD_END", "inputs", "text2speech_menu_voices", "VOICE", voice);
+}
+
+fn set_speech_language(str language) [stdcall] {
+    __scratch_stdcall_hook_void("text2speech_setLanguage", "FIELD_BEGIN", "ar", "zh-cn", "da", "nl", "en", "fr", "de", "hi", "is", "it", "ja", "ko", "nb", "pl", "pt-br", "pt", "ro", "ru", "es", "es-419", "sv", "tr", "cy", "FIELD_END", "inputs", "text2speech_menu_languages", "LANGUAGE", language);
+}
+
+fn translate(str words, str language) -> str [stdcall] {
+    return __scratch_stdcall_hook_return("translate_getTranslate", "WORDS", words, "FIELD_BEGIN", "am", "ar", "az", "eu", "bg", "ca", "zh-cn", "zh-tw", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "gl", "de", "el", "he", "hu", "is", "id", "ga", "it", "ja", "ko", "ckb", "lv", "lt", "mi", "nb", "fa", "pl", "pt", "ro", "ru", "gd", "sr", "sk", "sl", "es", "sv", "th", "tr", "uk", "vi", "cy", "zu", "FIELD_END", "inputs", "translate_menu_languages", "LANGUAGE", language);
+}
+
+fn viewer_language() -> str [stdcall] {
+    return __scratch_stdcall_hook_return("translate_getViewerLanguage");
+}
+
+// Video
+
+fn turn_video(str state) [stdcall] {
+    __scratch_stdcall_hook_void("videoSensing_videoToggle", "FIELD_BEGIN", "on", "off", "on-flipped", "FIELD_END", "inputs", "videoSensing_menu_VIDEO_STATE", "VIDEO_STATE", state);
+}
+
+fn set_video_transparency(num percent) [stdcall] {
+    __scratch_stdcall_hook_void("videoSensing_setVideoTransparency", "TRANSPARENCY", percent);
+}
+
+fn video_motion() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("videoSensing_videoOn", "FIELD_BEGIN", "motion", "direction", "FIELD_END", "inputs", "videoSensing_menu_ATTRIBUTE", "ATTRIBUTE", "motion", "FIELD_BEGIN", "this sprite", "Stage", "FIELD_END", "inputs", "videoSensing_menu_SUBJECT", "SUBJECT", "this sprite");
+}
+
+fn video_direction() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("videoSensing_videoOn", "FIELD_BEGIN", "motion", "direction", "FIELD_END", "inputs", "videoSensing_menu_ATTRIBUTE", "ATTRIBUTE", "direction", "FIELD_BEGIN", "this sprite", "Stage", "FIELD_END", "inputs", "videoSensing_menu_SUBJECT", "SUBJECT", "this sprite");
+}
+
+fn video_motion_on_stage() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("videoSensing_videoOn", "FIELD_BEGIN", "motion", "direction", "FIELD_END", "inputs", "videoSensing_menu_ATTRIBUTE", "ATTRIBUTE", "motion", "FIELD_BEGIN", "this sprite", "Stage", "FIELD_END", "inputs", "videoSensing_menu_SUBJECT", "SUBJECT", "Stage");
+}
+
+fn video_direction_on_stage() -> num [stdcall] {
+    return __scratch_stdcall_hook_return("videoSensing_videoOn", "FIELD_BEGIN", "motion", "direction", "FIELD_END", "inputs", "videoSensing_menu_ATTRIBUTE", "ATTRIBUTE", "direction", "FIELD_BEGIN", "this sprite", "Stage", "FIELD_END", "inputs", "videoSensing_menu_SUBJECT", "SUBJECT", "Stage");
 }
 
 // Control

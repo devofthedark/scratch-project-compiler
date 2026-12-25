@@ -1225,7 +1225,7 @@ fn misspelled_names_are_reported() {
     fs::write(path.join("costumes/night.svg"), "<svg/>").unwrap();
     // A sprite does not have the costumes of another one.
     fs::write(path.join("dog/costumes/sit.svg"), "<svg/>").unwrap();
-    let script = "on started {\n    create_clone_of(\"Cat\");\n    switch_backdrop(\"nigth\");\n    num x = x_of(\"bird\");\n}\n\
+    let script = "on started {\n    create_clone_of(\"Cat\");\n    switch_backdrop_and_wait(\"nigth\");\n    num x = x_of(\"bird\");\n}\n\
                   on backdrop(\"2\") { }\n";
     fs::write(path.join("script.spc"), script).unwrap();
     let script = "fn sit() {\n    switch_costume(\"sit\");\n}\n\
@@ -1238,7 +1238,7 @@ fn misspelled_names_are_reported() {
     let sprites = "the project has \"cat\", \"dog\"";
     let expected = [
         format!("script.spc:2:21: there is no sprite \"Cat\"; {sprites}"),
-        "script.spc:3:21: there is no backdrop \"nigth\"; costumes has \"backdrop1\", \"night\"".into(),
+        "script.spc:3:30: there is no backdrop \"nigth\"; costumes has \"backdrop1\", \"night\"".into(),
         format!("script.spc:4:18: there is no sprite \"bird\"; {sprites}"),
         "script.spc:6:13: there is no backdrop \"2\"; costumes has \"backdrop1\", \"night\"".into(),
         "cat/script.spc:2:20: there is no costume \"sit\"; cat/costumes has \"costume1\"".into(),
@@ -1305,6 +1305,40 @@ fn extensions_are_listed() {
 
     fs::write(path.join("script.spc"), "on started { pen_down(); }\n").unwrap();
     fails(path, &["build"], "`pen_down` only works in the script of a sprite");
+}
+
+/// A display has one place and style, which the scripts have to agree on.
+#[test]
+fn displays_have_the_settings_of_the_scripts() {
+    let dir = project();
+    let path = dir.path();
+    ok(path, &["sprite", "new", "cat"]);
+    let stage = "let score = 0; num[] items = [];\n\
+        fn place() { show(items, x: 0, y: 0, width: 90, height: 70); }\n\
+        on started { show(score); place(); }\n";
+    fs::write(path.join("script.spc"), stage).unwrap();
+    let cat = "let hp = 1; on started { place(); show(score, x: -240, y: 180, large: true); show(hp, min: 1, max: 5); }\n";
+    fs::write(path.join("cat/script.spc"), cat).unwrap();
+    ok(path, &["build"]);
+    let json = read_sb3(path).0;
+    let monitors = json["monitors"].as_array().unwrap();
+    let find = |id: &str| monitors.iter().find(|monitor| monitor["id"] == id).unwrap();
+    let items = find(".:items");
+    assert_eq!([&items["x"], &items["y"], &items["width"], &items["height"]], [240, 180, 90, 70]);
+    assert_eq!(items["mode"], "list");
+    let score = find(".:score");
+    assert_eq!([&score["x"], &score["y"]], [0, 0]);
+    assert_eq!(score["mode"], "large");
+    let hp = find("cat:hp");
+    assert!(hp["x"].is_null() && hp["y"].is_null());
+    assert_eq!([&hp["sliderMin"], &hp["sliderMax"]], [1, 5]);
+    assert_eq!([&hp["mode"], &hp["isDiscrete"]], [&"slider".into(), &serde_json::Value::Bool(true)]);
+
+    let stage = "let score = 0; on started { show(score, x: 0, y: 0); }";
+    let cat = "\non started { show(score, x: 0, y: 1); }";
+    let expected = "error: cat/script.spc:2:14: `score` looks different in script.spc:1, but a display always stays the same; \
+                    write the settings only once";
+    assert_eq!(problems(stage, cat, ""), [expected]);
 }
 
 /// Scratch can only show the variables and lists that the project has a display for.

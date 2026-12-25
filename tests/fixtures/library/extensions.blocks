@@ -1,0 +1,16 @@
+event_whenflagclicked
+  data_setvariableto VALUE=3 VARIABLE=number
+  data_setvariableto VALUE="fr" VARIABLE=language
+  music_playNoteForBeats BEATS=0.5 NOTE=(note NOTE="60")
+  music_playNoteForBeats BEATS=0.5 NOTE=$number
+  music_playDrumForBeats BEATS=1 DRUM=(operator_add NUM1=$number NUM2=1)
+  music_setInstrument INSTRUMENT=(music_menu_INSTRUMENT INSTRUMENT="4")
+  music_changeTempo TEMPO=-10
+  text2speech_speakAndWait WORDS=$number
+  text2speech_setVoice VOICE=(text2speech_menu_voices voices="KITTEN")
+  text2speech_setLanguage LANGUAGE=$language
+  data_setvariableto VALUE=(translate_getTranslate LANGUAGE=$language WORDS="hello") VARIABLE=language
+  videoSensing_videoToggle VIDEO_STATE=(videoSensing_menu_VIDEO_STATE VIDEO_STATE="off")
+  data_setvariableto VALUE=(operator_add NUM1=(videoSensing_videoOn ATTRIBUTE=(videoSensing_menu_ATTRIBUTE ATTRIBUTE="motion") SUBJECT=(videoSensing_menu_SUBJECT SUBJECT="this sprite")) NUM2=(videoSensing_videoOn ATTRIBUTE=(videoSensing_menu_ATTRIBUTE ATTRIBUTE="direction") SUBJECT=(videoSensing_menu_SUBJECT SUBJECT="Stage"))) VARIABLE=number
+  looks_switchbackdroptoandwait BACKDROP=(looks_backdrops BACKDROP="backdrop1")
+  looks_switchbackdroptoandwait BACKDROP=(operator_add NUM1=0 NUM2=$number)

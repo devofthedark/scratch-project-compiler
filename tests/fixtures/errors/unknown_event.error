@@ -1,1 +1,1 @@
-1:4: there is no event `start`; the events are `started`, `clicked`, `cloned`, `key_pressed(...)`, `received(...)`, `backdrop(...)`, `timer_above(...)` and `loudness_above(...)`
+1:4: there is no event `start`; the events are `started`, `clicked`, `cloned`, `key_pressed(...)`, `received(...)`, `backdrop(...)`, `timer_above(...)`, `loudness_above(...)`, `video_motion_above(...)`, `makey_key_pressed(...)` and `makey_code_pressed(...)`

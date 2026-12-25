@@ -4,11 +4,12 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value as Json, json};
 
+use crate::blocks::NAME_MENUS;
 use crate::fold;
 use crate::lower::{
     Block, HookBlock, HookInput, Operator, Procedure, Program, Value, VarRef, hook_size, size, stops_script,
 };
-use crate::sema::{Event, STARTED_MESSAGE, Type};
+use crate::sema::{Event, Hat, HatInput, STARTED_MESSAGE, Type};
 use crate::syntax::ast::number_text;
 
 /// Codes for the values Scratch writes directly into an input.
@@ -137,6 +138,10 @@ pub fn generate(
         generator.event(Contents::new("event_whenflagclicked"), &reset);
     }
     for (index, script) in program.scripts.iter().enumerate() {
+        if let Event::Hat(hat) = &script.event {
+            generator.hat(hat, &script.body);
+            continue;
+        }
         let hat = hat(&script.event, start, program.is_stage);
         if resets == Some(index) {
             let body: Vec<Block> = reset.iter().chain(&script.body).cloned().collect();
@@ -211,8 +216,32 @@ impl Generator<'_> {
 
     fn event(&mut self, hat: Contents, body: &[Block]) {
         let id = self.ids.next();
+        self.event_with(id, hat, body);
+    }
+
+    fn event_with(&mut self, id: String, hat: Contents, body: &[Block]) {
         let next = self.stack(body, &id);
         self.script(id, &hat.opcode, json!(hat.inputs), json!(hat.fields), next, body);
+    }
+
+    /// The same for the event of an extension, which can have menus that are blocks of their own.
+    fn hat(&mut self, hat: &Hat, body: &[Block]) {
+        let id = self.ids.next();
+        let mut contents = Contents::new(&hat.opcode);
+        for (key, input) in &hat.inputs {
+            contents = match input {
+                HatInput::Number(number) => contents.input(key, json!([1, [NUMBER, number_text(*number)]])),
+                HatInput::Text(text) => contents.input(key, json!([1, [TEXT, text]])),
+                HatInput::Field(choice) => contents.field(key, json!([choice, null])),
+                HatInput::Menu(opcode, choice) => {
+                    let menu = self.ids.next();
+                    let field = Contents::new(opcode).field(menu_field(opcode, key), json!([choice, null]));
+                    self.insert(menu.clone(), &id, None, true, field);
+                    contents.input(key, json!([1, menu]))
+                }
+            };
+        }
+        self.event_with(id, contents, body);
     }
 
     /// A block that starts a script.
@@ -419,13 +448,14 @@ impl Generator<'_> {
                     let menu = self.ids.next();
                     let is_literal = matches!(value, Value::Text(_) | Value::Number(_) | Value::Computed(_));
                     let choice = match value {
-                        Value::Computed(number) => json_number(*number),
+                        // A number means something else than a text only for the menus with names.
+                        Value::Computed(number) if NAME_MENUS.contains(&opcode.as_str()) => {
+                            json_number(*number)
+                        }
                         _ if is_literal => literal_text(value).into(),
                         _ => shown.clone().into(),
                     };
-                    // In extensions, the menu has a name of its own, as in `pen_menu_colorParam`.
-                    let name = opcode.split_once("_menu_").map_or(key.as_str(), |(_, name)| name);
-                    let field = Contents::new(opcode).field(name, json!([choice, null]));
+                    let field = Contents::new(opcode).field(menu_field(opcode, key), json!([choice, null]));
                     self.insert(menu.clone(), id, None, true, field);
                     if is_literal {
                         contents.input(key, json!([1, menu]))
@@ -533,6 +563,12 @@ fn height(blocks: &[Block]) -> usize {
     heights.sum()
 }
 
+/// The name of the field in a menu that is a block of its own, for the input `key`.
+fn menu_field<'a>(opcode: &'a str, key: &'a str) -> &'a str {
+    // In extensions, the menu has a name of its own, as in `pen_menu_colorParam`.
+    opcode.split_once("_menu_").map_or(key, |(_, name)| name)
+}
+
 /// The block that starts the script of an event, and its fields.
 fn hat(event: &Event, start: Start, is_stage: bool) -> Contents {
     let message = |name: &str| {
@@ -559,6 +595,7 @@ fn hat(event: &Event, start: Start, is_stage: bool) -> Contents {
         }
         Event::TimerAbove(seconds) => above("TIMER", *seconds),
         Event::LoudnessAbove(loudness) => above("LOUDNESS", *loudness),
+        Event::Hat(_) => unreachable!("these have blocks for their menus"),
     }
 }
 

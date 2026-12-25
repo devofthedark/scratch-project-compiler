@@ -17,7 +17,7 @@ use crate::imports::{self, Files, Loaded};
 use crate::lengths::{self, ItemUse};
 use crate::letters;
 use crate::lost::{LostChange, Original, Returned};
-use crate::lower::{Literal, Program, Stage, VarRef};
+use crate::lower::{Literal, Program, ShownAs, Stage, VarRef};
 use crate::picture::{Picture, prepare_svg};
 use crate::project::config::{self, CostumeConfig, ProjectConfig, SpriteConfig};
 use crate::project::scaffold::{BLANK_COSTUME, write_atomic};
@@ -26,7 +26,8 @@ use crate::project::{
     require_project,
 };
 use crate::sema::{
-    MessageUse, MessageValue, NameKind, NameUse, STARTED_MESSAGE, Shared, Sprites, Type, Warning,
+    Display, DisplayStyle, MessageUse, MessageValue, NameKind, NameUse, STARTED_MESSAGE, Shared, Sprites,
+    Type, Warning,
 };
 
 /// The pictures that Scratch can show.
@@ -68,6 +69,7 @@ pub fn build(dir: &Path) -> Result<(), String> {
     let scripts = compile_all(dir, &sprites.iter().map(|(_, name, _)| name.as_str()).collect::<Vec<_>>())?;
 
     check_messages(&scripts)?;
+    let displays = check_displays(&scripts)?;
     check_clones(&scripts, &sprites.iter().map(|(_, name, _)| name.as_str()).collect::<Vec<_>>())?;
 
     let programs: Vec<&Program> = scripts.iter().map(|script| &script.program).collect();
@@ -90,7 +92,7 @@ pub fn build(dir: &Path) -> Result<(), String> {
     let names = std::iter::once(None).chain(sprites.iter().map(|(_, name, _)| Some(name.as_str())));
     let json = json!({
         "targets": &targets,
-        "monitors": monitors(names.zip(programs.iter().copied())),
+        "monitors": monitors(names.zip(programs.iter().copied()), &displays),
         "extensions": extensions(&targets),
         "meta": {
             "semver": "3.0.0",
@@ -118,8 +120,11 @@ pub fn build(dir: &Path) -> Result<(), String> {
 
 /// What can be on the stage: the variables and lists that a script shows at some point. The blocks for that do nothing
 /// in a project without these, unless someone has opened it in the editor. All of them start hidden, and Scratch finds a
-/// free place for each one when it shows up. The programs come with the names of their sprites.
-fn monitors<'a>(programs: impl Iterator<Item = (Option<&'a str>, &'a Program)>) -> Vec<Json> {
+/// free place for each one that has none in `displays` when it shows up. The programs come with the names of their sprites.
+fn monitors<'a>(
+    programs: impl Iterator<Item = (Option<&'a str>, &'a Program)>,
+    displays: &BTreeMap<&str, Display>,
+) -> Vec<Json> {
     let mut monitors = BTreeMap::new();
     for (sprite, program) in programs {
         for shown in &program.shown {
@@ -145,6 +150,27 @@ fn monitors<'a>(programs: impl Iterator<Item = (Option<&'a str>, &'a Program)>) 
                 monitor["sliderMin"] = json!(0);
                 monitor["sliderMax"] = json!(100);
                 monitor["isDiscrete"] = json!(true);
+            }
+            if let Some(Display { place, size, style }) = displays.get(shown.id.as_str()) {
+                if let Some((x, y)) = place {
+                    // Counted from the top left corner of the stage.
+                    monitor["x"] = json_number(x + 240.0);
+                    monitor["y"] = json_number(180.0 - y);
+                }
+                if let Some((width, height)) = size {
+                    monitor["width"] = json_number(*width);
+                    monitor["height"] = json_number(*height);
+                }
+                match style {
+                    DisplayStyle::Normal => {}
+                    DisplayStyle::Large => monitor["mode"] = json!("large"),
+                    DisplayStyle::Slider { min, max, is_whole } => {
+                        monitor["mode"] = json!("slider");
+                        monitor["sliderMin"] = json_number(*min);
+                        monitor["sliderMax"] = json_number(*max);
+                        monitor["isDiscrete"] = json!(is_whole);
+                    }
+                }
             }
             // Several scripts can show the same variable of the stage.
             monitors.insert(shown.id.clone(), monitor);
@@ -257,6 +283,26 @@ fn check_messages(scripts: &[Compiled]) -> Result<(), String> {
         return Err(file.files.render(&error));
     }
     Ok(())
+}
+
+/// How the variables and lists with these identifiers look on the stage. Fails if the scripts do not agree.
+fn check_displays(scripts: &[Compiled]) -> Result<BTreeMap<&str, Display>, String> {
+    let mut first: BTreeMap<&str, (&Files, &ShownAs)> = BTreeMap::new();
+    for script in scripts {
+        for shown in &script.program.displays {
+            let files = if shown.from_stage { &scripts[0].files } else { &script.files };
+            let (other, known) = first.entry(&shown.variable.id).or_insert((files, shown));
+            if known.display != shown.display {
+                let message = format!(
+                    "`{}` looks different in {}, but a display always stays the same; write the settings only once",
+                    shown.variable.name,
+                    other.line(known.span)
+                );
+                return Err(files.render(&Diagnostic { span: shown.span, message }));
+            }
+        }
+    }
+    Ok(first.into_iter().map(|(id, (_, shown))| (id, shown.display)).collect())
 }
 
 /// Checks that nothing creates a clone without the values that its `on cloned` takes. `sprites` are the names that go with

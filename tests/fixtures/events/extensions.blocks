@@ -1,0 +1,27 @@
+define "blink %s" (times)
+  data_setvariableto VALUE=0 VARIABLE=i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$i OPERAND2=@times))
+    control_wait DURATION=0.5
+    data_changevariableby VALUE=1 VARIABLE=i
+define "blink (video motion) %s" (times)
+  data_setvariableto VALUE=0 VARIABLE=blink (video motion).i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$blink (video motion).i OPERAND2=@times))
+    control_wait DURATION=0.5
+    data_changevariableby VALUE=1 VARIABLE=blink (video motion).i
+define "blink (w makey key) %s" (times)
+  data_setvariableto VALUE=0 VARIABLE=blink (w makey key).i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$blink (w makey key).i OPERAND2=@times))
+    control_wait DURATION=0.5
+    data_changevariableby VALUE=1 VARIABLE=blink (w makey key).i
+event_whenflagclicked
+  data_setvariableto VALUE=0 VARIABLE=n
+makeymakey_whenCodePressed SEQUENCE=(makeymakey_menu_SEQUENCE SEQUENCE="UP UP A")
+  data_changevariableby VALUE=1 VARIABLE=n
+makeymakey_whenMakeyKeyPressed KEY=(makeymakey_menu_KEY KEY="LEFT")
+  procedures_call "blink %s" arg_0=1
+makeymakey_whenMakeyKeyPressed KEY=(makeymakey_menu_KEY KEY="w")
+  procedures_call "blink (w makey key) %s" arg_0=2
+microbit_whenButtonPressed BTN=(microbit_menu_buttons buttons="B")
+  data_changevariableby VALUE=2 VARIABLE=n
+videoSensing_whenMotionGreaterThan REFERENCE=20
+  procedures_call "blink (video motion) %s" arg_0=3

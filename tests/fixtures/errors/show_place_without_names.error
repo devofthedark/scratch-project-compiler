@@ -1,0 +1,1 @@
+4:26: `show` needs exactly one variable or list, as in `show(score)`; to choose its place, use `show(score, x: -230, y: 170)`
