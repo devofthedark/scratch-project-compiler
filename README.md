@@ -76,8 +76,9 @@ in the coordinates of an SVG. If both are 0, the middle is used:
 
 ## The language
 
-A script holds variables, [constants and enums](#constants-and-enums), functions, [structs](#structs) and `on` blocks. Code that does something goes into an
-`on` block, which says when to run it:
+A script holds variables, [constants and enums](#constants-and-enums), functions, [structs](#structs) and `on` blocks. It
+can also [import other files](#code-in-other-files). Code that does something goes into an `on` block, which says when to
+run it:
 
 | Event | When it runs |
 |---|---|
@@ -109,10 +110,17 @@ project is stopped, for example in the editor before the green flag is clicked.
   count from 1 instead.
 - `+` adds two numbers, or joins two texts: `1 + 2` is `3`, and `"1" + "2"` is `"12"`. It does not mix them, so turn a
   number into text first, as in `"Score: " + str(score)`.
+- `"Score: ${score}"` is a shorter way to write that. Between `${` and `}` can be everything that `str(...)` takes, also
+  a calculation or a call, as in `"${score + 1} of ${best()}"`. To write the characters `${` themselves, use `\${`. A
+  `$` without a `{` after it needs nothing.
 - `num(...)` turns text into a number, but gives 0 if it is not one, so check it with `is_num(...)` first. `str(...)` turns
   a number, a `bool` or a [struct](#structs) into text.
 - `if (...) { }` and `while (...) { }` need a `bool`, such as a comparison. After an `if` you can add
   `else if (...) { }` and `else { }`.
+- `score > 9 ? "won" : "lost"` is the first value if the condition in front of the `?` is `true`, and otherwise the
+  second. Only that one is worked out. Both need the same type, and cannot be lists. It can choose between more than
+  two, as in `n > 0 ? "plus" : n < 0 ? "minus" : "zero"`. It binds looser than every operator, so put it in `( )` to add
+  something.
 - `score += 5` adds 5 to a variable that holds a number, and `score++` adds 1. `-=`, `*=`, `/=`, `%=` and `--` work the
   same way, also on a list item, as in `scores[0] += 5`. They are statements, so `let a = score++;` is an error.
   Of these, only `+=` works on text. It adds more text to the end, as in `name += "!"`.
@@ -125,17 +133,27 @@ project is stopped, for example in the editor before the green flag is clicked.
   `for (let letter in word) { }` does the same with the letters of a text.
 - `repeat (10) { }` runs its block ten times, and `forever { }` runs it until a `break;` or `return`, or until the
   project stops. `repeat` works out the number once, before the first round, and rounds it.
+- `do { } while (lives > 0);` checks its condition after each round instead of before, so it runs at least once. The
+  condition cannot use variables that the block creates.
 - `break;` leaves the innermost loop around it, and `continue;` goes on to its next round. In a `for` loop, `continue`
-  still runs the third part.
+  still runs the third part, and in a `do` loop it still checks the condition.
 - `switch (level) { case 1 { } case 2, 3 { } else { } }` runs the block of the `case` with an equal value, or the one of
   `else`, which you can leave out. It only runs that one, so it needs no `break;`, which leaves the loop around the
-  `switch` as always. Values are compared as with `==`.
+  `switch` as always. Values are compared as with `==`. If it is about an [enum](#constants-and-enums), `spc` warns
+  about values that have no `case`, unless there is an `else`.
 - `&&` and `||` stop early: in `a > 0 && check(a)`, `check` only runs if `a > 0`.
 - `fn name(num a, str b) -> num { }` creates a function. Leave out `-> num` if it returns nothing. Functions can
   be anywhere in the script, can call themselves and each other, and can share a name if their parameter types differ.
 - A parameter can have a value for calls that leave it out: `fn jump(num height = 50) { }` works as `jump()` and
   `jump(80)`. The parameters after it need one too. It has to be [known in advance](#constants-and-enums), and lists and
   `ref` parameters cannot have one.
+- You can write the names of parameters in front of the values: `box(width: 5, height: 2)`. Then the order does not
+  matter, and you can leave out any parameter that has a value of its own. Values without a name come first. All of them
+  are worked out in the order of the parameters, and not in the one of the call. This also works for the [functions of
+  Scratch](#scratch-blocks), as in `say_for("Hi", time: 2)`; if a name is wrong, the error shows the right ones. The
+  parts of the language that take lists or values of every type, such as `add`, `length` and `str`, have no names.
+- A function can change its parameters, as in `fn countdown(num n) { while (n > 0) { n--; } }`. They are copies, so
+  that does nothing to what the call gave it. To change that, use [`ref`](#functions-that-change-what-they-are-given).
 - `fn first<T>(T[] list) -> T { }` creates a function [for every type](#functions-for-every-type).
 - `player.move(5)` is another way to write `move(player, 5)`, for every function. That includes the
   built-in ones, as in `scores.add(5)`.
@@ -193,6 +211,39 @@ Some things work differently from most languages, because of how Scratch runs pr
 A function that calls itself keeps its variables in a Scratch list, which holds 200,000 values. Going deeper than
 that gives wrong results without an error.
 
+### Code in other files
+
+`import` adds what another file declares, so that you can split a large script, or use the same functions in several
+sprites or projects. This could be `shapes.spc`, next to the script of the stage:
+
+```
+// shapes.spc
+const SIDES = 4;
+
+fn draw_shape(num size, num sides = SIDES) {
+    repeat (sides) { move_steps(size); turn_right_by(360 / sides); }
+}
+```
+
+And this the script of a sprite, in the folder `cat`:
+
+```
+// cat/script.spc
+import "../shapes.spc";
+
+on started { draw_shape(50, sides: 3); }
+```
+
+- The path starts at the folder of the file that has the `import`, so sprites need `../` to get to a file next to the
+  script of the stage. Use `/` between folders, on every system.
+- `import` goes outside every `{ }`. Like constants, the ones of a file can only be used after its `import`.
+- Such a file can have functions, structs, enums, constants and other imports, but no variables and no `on` blocks. Give
+  its functions what they need, or let them [change it with `ref`](#functions-that-change-what-they-are-given).
+- Files can import each other. If several files import the same one, it is only added once.
+- Sprites can use everything that the stage imports, as if it was in the stage's script. For sprites that share code,
+  that is often enough. If the stage does not import a file, each sprite that does has its own copy.
+- `spc` does not warn about functions and structs in such a file that nothing uses, and leaves them out.
+
 ### Constants and enums
 
 A constant gives a name to a value that never changes. An enum is a type with a few values that have names:
@@ -230,9 +281,14 @@ on received(GAME_OVER) { say("Bye!"); }
 - Constants can be outside every `{ }` or in a block. One that uses another constant or a struct comes after it.
 - Enums have to be outside every `{ }`. Each one is a type of its own, so `State.menu` can only be compared with another
   `State`, and a typing mistake such as `State.meun` is an error. `str(state)` gives its name as text, and `say` shows it.
+- `for (let state in State) { }` goes through all values, in the order in which the enum has them.
+- `State(answer(), State.menu)` is the value with the name that a text has, here `State.menu` if there is none. Upper
+  and lower case do not matter. If the text is [known in advance](#constants-and-enums), one value is enough, as in
+  `State("won")`.
 - Values of an enum cannot only differ in upper and lower case, because Scratch cannot tell these apart.
 - Sprites can use the constants and enums of the stage.
 - Scratch has neither, so the editor shows the value of a constant that is not a list, and an enum is a text such as `menu`.
+  To go through all values or find one, the editor has a list such as `State values`.
 
 ### Variables that outlast the green flag
 
@@ -259,7 +315,7 @@ on clicked { send("game over"); }
 
 ### Functions that change what they are given
 
-A function gets a copy of each value, so changing it would do nothing for the code that calls the function. With `ref` in
+A function gets a copy of each value, so changing it does nothing for the code that calls the function. With `ref` in
 front of the type, it gets the variable itself:
 
 ```
@@ -459,7 +515,9 @@ every number is one higher. The letters of a text count from 0 in
 | `sort(scores);` | Sort numbers from small to large, or texts as [`comes_before`](#numbers-and-text) does |
 
 - An item that does not exist is empty. It shows as nothing, and counts as 0 in calculations and as `false` in
-  conditions, but is not `==` to either. Changing or removing one does nothing.
+  conditions, but is not `==` to either. Changing or removing one does nothing. `spc` warns about a written-out number
+  that is too large, such as `names[9]` if nothing ever adds items to `names` and it has two. In all other cases, check
+  `length(names)` first if you are not sure.
 - Lists follow the same rules as variables for where they can be used and shared. One outside every `{ }` starts with
   items that are [known in advance](#constants-and-enums), and goes back to them each time the green flag is clicked, unless it starts with `keep`.
 - A function can take lists, as in `fn weakest(Enemy[] list) -> Enemy { ... }`, which is called as `weakest(enemies)`. It
@@ -589,7 +647,7 @@ Use `str(...)` to pick by name with a number that was calculated, as in `switch_
 
 | Function | What it does |
 |---|---|
-| `say(str)`, `say(num)`, `think(str)`, `think(num)` | * Show a bubble |
+| `say(str)`, `say(num)`, `think(str)`, `think(num)` | * Show a bubble. All of these also take a `bool`, enum or [struct](#structs) |
 | `say_for(str, num)`, `say_for(num, num)`, `think_for(str, num)`, `think_for(num, num)` | * Show a bubble for some seconds |
 | `switch_costume(str)`, `switch_costume(num)`, `switch_to_next_costume()` | * Change the costume by name or number |
 | `costume_name() -> str`, `costume_number() -> num` | * Get the costume |

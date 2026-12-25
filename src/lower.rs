@@ -21,12 +21,14 @@ use crate::diagnostics::{Diagnostic, Result, Span};
 use crate::fold::{self, literal_bool, not, operator};
 use crate::hints::{self, Timing};
 use crate::instances;
+use crate::lengths::{self, Items};
 use crate::letters::{self, is_caseless};
 use crate::lost::{self, LostChange};
 use crate::optimize;
 use crate::sema::{
     self, Call, Case, Event, Expr, FunctionBody, FunctionId, Hook, Initial, MessageUse, NameKind, NameUse,
     Operand, Piece, Scope, Script, Search, Shared, SlotKind, Source, Stmt, Stored, StructValue, Type, VarId,
+    Warning,
 };
 use crate::syntax::ast::{BinaryOp, Kept, number_text};
 use crate::syntax::parser::MAX_EXPR_DEPTH;
@@ -98,6 +100,9 @@ pub struct Program {
     pub unused: Vec<(String, Span)>,
     /// The structs that the script declares, but does not use, and where.
     pub unused_structs: Vec<(String, Span)>,
+    /// What else is most likely a mistake.
+    pub warnings: Vec<Warning>,
+    pub items: Items,
     /// The structs of the stage that a sprite uses.
     pub structs_from_stage: BTreeSet<String>,
     /// The calls that only work out a struct or list that nothing uses, by function, where they are, and whether there are
@@ -497,6 +502,8 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
         is_stage: target == ".",
         unused,
         unused_structs: source.unused_structs.clone(),
+        warnings: source.warnings.clone(),
+        items: lengths::find(script, target == "."),
         structs_from_stage: source.structs_from_stage.clone(),
         discarded: hints::discarded(source),
         lost: lost::changes(source),
@@ -622,6 +629,9 @@ fn create_variables(script: &Script, copies: &Copies, names: &mut Names) -> BTre
             Scope::TopLevel => names.create(&name, "script", variable.ty, variable.is_list),
             _ => continue,
         };
+        if variable.is_enum {
+            names.compiler.insert((format!("enum {}", id.0), Owner::Target), reference.clone());
+        }
         created.insert((id, 0), reference);
     }
     for (id, variable) in variables() {
@@ -922,8 +932,12 @@ impl Lowerer<'_> {
         self.inlines = self.can_inline(statement);
         match statement {
             Stmt::Set(variables, value, _) => {
-                let values = self.last_operand(value, params, out);
                 let variables = self.variables(variables);
+                if let Some((condition, sides)) = choice(value.into()) {
+                    self.choose(condition, sides, &variables, params, out);
+                    return;
+                }
+                let values = self.last_operand(value, params, out);
                 self.write_together(&variables, values, out, Block::Set);
             }
             Stmt::Store(stored) => self.store(stored, params, out),
@@ -1015,7 +1029,13 @@ impl Lowerer<'_> {
             Stmt::Break => out.push(Block::Jump(Jump::Break)),
             Stmt::Continue => out.push(Block::Jump(Jump::Continue)),
             Stmt::Return(value) => {
-                if let Some(value) = value {
+                if let Some(value) = value
+                    && let Some((condition, sides)) = choice(value.into())
+                {
+                    let count = self.script.functions[self.function.expect("only these return").0].results;
+                    let results = self.results(count);
+                    self.choose(condition, sides, &results, params, out);
+                } else if let Some(value) = value {
                     let values = self.last_operand(value, params, out);
                     let results = self.results(values.len());
                     self.write_together(&results, values, out, Block::Set);
@@ -1637,6 +1657,10 @@ impl Lowerer<'_> {
                 let values = self.struct_values(value, is_last, params, out);
                 values.into_iter().map(|value| self.read_now(value, out)).collect()
             }
+            StructValue::Choose(condition, yes, no) => {
+                let count = self.width(value);
+                self.chosen(condition, [Piece::Struct(yes), Piece::Struct(no)], count, params, out)
+            }
             StructValue::Call(call) => {
                 let args = self.operands(&call.args, params, out);
                 let script = self.script;
@@ -1738,6 +1762,10 @@ impl Lowerer<'_> {
                 self.before(statements, params, out);
                 let value = self.expr(value, params, out);
                 self.read_now(value, out)
+            }
+            Expr::Choose(condition, yes, no) => {
+                let sides = [Piece::One(yes), Piece::One(no)];
+                self.chosen(condition, sides, 1, params, out).swap_remove(0)
             }
             Expr::Contains(lists, value, search) => {
                 let mut values = self.operand(value, params, out);
@@ -1937,6 +1965,75 @@ impl Lowerer<'_> {
         value
     }
 
+    /// One of these values, in variables that only exist for this statement.
+    fn chosen(
+        &mut self,
+        condition: &Expr,
+        sides: [Piece; 2],
+        count: usize,
+        params: &Params,
+        out: &mut Vec<Block>,
+    ) -> Vec<Value> {
+        let targets: Vec<VarRef> = (0..count).map(|_| self.temporary()).collect();
+        self.choose(condition, sides, &targets, params, out);
+        targets.into_iter().map(Value::Variable).collect()
+    }
+
+    /// Sets these to the first value if the condition holds, or else to the second one.
+    fn choose(
+        &mut self,
+        condition: &Expr,
+        sides: [Piece; 2],
+        targets: &[VarRef],
+        params: &Params,
+        out: &mut Vec<Block>,
+    ) {
+        let condition = self.expr(condition, params, out);
+        self.release_for(std::slice::from_ref(&condition), out);
+        let mut used = BTreeSet::new();
+        let [yes, no] = sides.map(|side| {
+            // As in `short_circuit`, copies made in here stay inside the `if`.
+            let earlier = std::mem::take(&mut self.delayed);
+            let mut body = Vec::new();
+            if let Some((condition, sides)) = choice(side) {
+                self.choose(condition, sides, targets, params, &mut body);
+            } else {
+                let values = match side {
+                    Piece::One(value) => vec![self.last_expr(value, params, &mut body)],
+                    Piece::Struct(value) => {
+                        let values = self.struct_values(value, true, params, &mut body);
+                        self.release_all(&mut body);
+                        values
+                    }
+                    Piece::Call(_) | Piece::Lists(_) => unreachable!("these are not values"),
+                };
+                self.write_together(targets, values, &mut body, Block::Set);
+            }
+            self.delayed = earlier;
+            collect_used(&body, &mut used);
+            body
+        });
+        self.release_read(used, out);
+        out.push(Block::If(condition, yes, no));
+    }
+
+    /// How many single values a struct has.
+    fn width(&self, value: &StructValue) -> usize {
+        match value {
+            StructValue::Variables(ids) | StructValue::Item(ids, _) => ids.len(),
+            StructValue::Params(range) | StructValue::Part(_, range) => range.len(),
+            StructValue::New(fields, _) => {
+                let widths = fields.iter().map(|field| match field {
+                    Operand::One(_) => 1,
+                    Operand::Struct(value) => self.width(value),
+                });
+                widths.sum()
+            }
+            StructValue::Call(call) => self.script.functions[call.function.0].results,
+            StructValue::After(_, value) | StructValue::Choose(_, value, _) => self.width(value),
+        }
+    }
+
     /// The block for a call to a `[stdcall]` function.
     fn binding(&mut self, hook: &Hook, mut args: Vec<Value>, call: Span, out: &mut Vec<Block>) -> HookBlock {
         let nothing = HookBlock { opcode: String::new(), inputs: Vec::new() };
@@ -2057,7 +2154,7 @@ impl Lowerer<'_> {
                     (*self.sizes.get(call.function.0)?)?
                 }
                 Piece::One(expr) => self.own_size(expr)?,
-                Piece::Struct(StructValue::Call(_) | StructValue::After(..))
+                Piece::Struct(StructValue::Call(_) | StructValue::After(..) | StructValue::Choose(..))
                 | Piece::Call(_)
                 | Piece::Lists(_) => return None,
             };
@@ -2087,7 +2184,7 @@ impl Lowerer<'_> {
             Expr::Contains(_, _, Search::Exact) | Expr::IndexOf(_, _, Search::Exact) => return None,
             // The arguments go into the function.
             Expr::Call(call) if call.before.is_empty() => (*self.sizes.get(call.function.0)?)?,
-            Expr::Call(_) | Expr::After(..) => return None,
+            Expr::Call(_) | Expr::After(..) | Expr::Choose(..) => return None,
             Expr::Cell(..) => (7, 18),
             Expr::RowLength(..) => (3, 8),
             Expr::Hook(hook) => self.hook_size(hook)?,
@@ -2128,6 +2225,8 @@ impl Lowerer<'_> {
             Piece::One(Expr::After(..)) | Piece::Struct(StructValue::After(..)) | Piece::Call(_) => {
                 Calls::Functions
             }
+            // It takes blocks of its own as well.
+            Piece::One(Expr::Choose(..)) | Piece::Struct(StructValue::Choose(..)) => Calls::Functions,
             _ => Calls::None,
         };
         own.max(self.calls_in(value.inside()))
@@ -2208,6 +2307,17 @@ struct Counter {
     rounds: u32,
     /// Whether nothing outside the loop can use the variable.
     is_own: bool,
+}
+
+/// The condition and both sides of a value that chooses between two others.
+fn choice(value: Piece<'_>) -> Option<(&Expr, [Piece<'_>; 2])> {
+    match value {
+        Piece::One(Expr::Choose(condition, yes, no)) => Some((condition, [Piece::One(yes), Piece::One(no)])),
+        Piece::Struct(StructValue::Choose(condition, yes, no)) => {
+            Some((condition, [Piece::Struct(yes), Piece::Struct(no)]))
+        }
+        _ => None,
+    }
 }
 
 fn written_number(expr: &Expr) -> Option<f64> {

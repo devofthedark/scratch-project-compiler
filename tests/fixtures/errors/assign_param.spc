@@ -1,2 +1,2 @@
-fn f(num p) { p = 1; }
+fn f(num p) { p = "a"; }
 on started { f(1); }

@@ -1,11 +1,13 @@
 //! Recursive descent, with precedence climbing for operators.
 
+use std::collections::BTreeSet;
+
 use super::ast::{
     BinaryOp, Call, Case, Enum, Event, Expr, ExprKind, Field, Function, Item, Kept, Name, Param, Path, Place,
     Stmt, StmtKind, Struct, Type, TypeName,
 };
 use super::lexer::tokenize;
-use super::token::{Token, TokenKind};
+use super::token::{Piece, Token, TokenKind};
 use crate::diagnostics::{Diagnostic, Result, Span, fail};
 
 /// Limits that keep recursion in every stage well inside the stack that `crate::with_large_stack` provides.
@@ -14,7 +16,16 @@ const TOO_MANY_LEVELS: &str = "a list can have lists in it, but those cannot hav
 pub const MAX_EXPR_DEPTH: usize = 3000;
 
 pub fn parse(source: &str) -> Result<Vec<Item>> {
-    let mut parser = Parser { tokens: tokenize(source)?, pos: 0, nesting: 0, jumps: None, breaks: 0 };
+    parse_from(source, 0)
+}
+
+/// The same if there are other files before this one. Its places count on from `start`.
+pub fn parse_from(source: &str, start: usize) -> Result<Vec<Item>> {
+    let mut tokens =
+        tokenize(source).map_err(|error| Diagnostic { span: error.span.shifted(start), ..error })?;
+    tokens.iter_mut().for_each(|token| token.shift(start));
+    let changed = BTreeSet::new();
+    let mut parser = Parser { tokens, pos: 0, nesting: 0, jumps: None, breaks: 0, changed };
     let mut items = Vec::new();
     while parser.peek().kind != TokenKind::EndOfFile {
         items.push(if parser.at("fn") {
@@ -25,6 +36,8 @@ pub fn parse(source: &str) -> Result<Vec<Item>> {
             Item::Struct(parser.structure()?)
         } else if parser.at_enum() {
             Item::Enum(parser.enumeration()?)
+        } else if parser.at_import() {
+            Item::Import(parser.import()?)
         } else {
             Item::Statement(Box::new(parser.statement()?))
         });
@@ -40,6 +53,8 @@ struct Parser {
     jumps: Option<usize>,
     /// How many of these are a `break`.
     breaks: usize,
+    /// The variables that something in the current function sets.
+    changed: BTreeSet<String>,
 }
 
 impl Parser {
@@ -161,6 +176,32 @@ impl Parser {
             && self.kind(2) == Some(&TokenKind::Symbol("{"))
     }
 
+    /// `import` is not a keyword either.
+    fn at_import(&self) -> bool {
+        let is_text = matches!(self.kind(1), Some(TokenKind::Text(_) | TokenKind::Template(_)));
+        // As in other languages, which have names there.
+        let is_name = matches!(self.kind(1), Some(TokenKind::Identifier(_)))
+            && matches!(self.kind(2), Some(TokenKind::Symbol(";" | "." | ",") | TokenKind::Identifier(_)));
+        self.at_word("import") && (is_text || is_name)
+    }
+
+    fn import(&mut self) -> Result<Name> {
+        self.advance();
+        let Token { kind, span, .. } = self.advance();
+        let text = match kind {
+            TokenKind::Text(text) => text,
+            TokenKind::Identifier(name) => {
+                return fail(
+                    span,
+                    format!("write the path of the file in quotes, as in `import \"{name}.spc\";`"),
+                );
+            }
+            _ => return fail(span, "the path has to be written out, without `${...}`"),
+        };
+        self.end_of_statement()?;
+        Ok(Name { text, span })
+    }
+
     fn enumeration(&mut self) -> Result<Enum> {
         self.advance();
         let name = self.expect_name("a name for the enum")?;
@@ -235,7 +276,10 @@ impl Parser {
             }
             self.expect("]")?;
         }
-        Ok(Function { name, types, params, returns, returns_list, stdcall, no_refresh, body: self.block()? })
+        self.changed.clear();
+        let body = self.block()?;
+        let changed = std::mem::take(&mut self.changed);
+        Ok(Function { name, types, params, returns, returns_list, stdcall, no_refresh, body, changed })
     }
 
     /// One parameter of a function, or one value that comes with a message.
@@ -383,6 +427,9 @@ impl Parser {
 
     fn statement(&mut self) -> Result<Stmt> {
         let start = self.peek().span;
+        if self.at_import() {
+            return fail(start, "`import` goes outside every function and `on` block");
+        }
         let kind = match self.peek().kind.clone() {
             TokenKind::Symbol("if") => {
                 let condition = self.condition()?;
@@ -439,6 +486,16 @@ impl Parser {
                 self.advance();
                 let condition = Expr { kind: ExprKind::Bool(true), span: start, depth: 0 };
                 StmtKind::While { condition, body: self.loop_body()? }
+            }
+            TokenKind::Identifier(word) if word == "do" && self.kind(1) == Some(&TokenKind::Symbol("{")) => {
+                self.advance();
+                let body = self.loop_body()?;
+                if !self.at("while") {
+                    return Err(self.expected("`while (condition);` after the `}` of `do`"));
+                }
+                let condition = self.condition()?;
+                self.end_of_statement()?;
+                StmtKind::DoWhile { body, condition }
             }
             TokenKind::Identifier(word) if word == "switch" && self.at_block_after_brackets() => {
                 self.switch()?
@@ -534,7 +591,7 @@ impl Parser {
         let value = self.condition()?;
         let open = self.expect("{")?;
         let nesting = self.nesting;
-        let (mut cases, mut otherwise) = (Vec::new(), Vec::new());
+        let (mut cases, mut otherwise) = (Vec::new(), None);
         loop {
             if self.accept("}").is_some() {
                 break;
@@ -546,7 +603,7 @@ impl Parser {
                 return fail(self.peek().span, "write `else { }` for everything that has no `case`");
             }
             if self.accept("else").is_some() {
-                otherwise = self.block()?;
+                otherwise = Some(self.block()?);
                 if !self.at("}") {
                     return fail(self.peek().span, "the `else` has to come last in a `switch`");
                 }
@@ -724,6 +781,9 @@ impl Parser {
                 }
             }
         }
+        if index.is_none() {
+            self.changed.insert(path.name.text.clone());
+        }
         let is_variable = index.is_none() && path.fields.is_empty();
         let (op, value) = self.assigned(if is_variable { "`=` or `(`" } else { "`=`" })?;
         Ok(StmtKind::Assign { place: Place { path, index, column, between, fields }, op, value })
@@ -833,7 +893,8 @@ impl Parser {
             loop {
                 let is_label =
                     self.tokens.get(self.pos + 1).is_some_and(|next| next.kind == TokenKind::Symbol(":"));
-                let label = if is_label { Some(self.expect_name("the name of a field")?) } else { None };
+                let label =
+                    if is_label { Some(self.expect_name("the name of a field or parameter")?) } else { None };
                 self.accept(":");
                 labels.push(label);
                 args.push(self.expression()?);
@@ -847,7 +908,56 @@ impl Parser {
     }
 
     fn expression(&mut self) -> Result<Expr> {
-        self.nested(|p| p.binary(0))
+        self.nested(|p| {
+            let condition = p.binary(0)?;
+            if p.accept("?").is_none() {
+                return Ok(condition);
+            }
+            let yes = p.expression()?;
+            if p.accept(":").is_none() {
+                let mut error = p.expected("`:`");
+                error.message += "; to choose one of two values, write `condition ? a : b`";
+                return Err(error);
+            }
+            let no = p.expression()?;
+            let span = condition.span.to(no.span);
+            let depth = condition.depth.max(yes.depth).max(no.depth);
+            let (condition, yes, no) = (Box::new(condition), Box::new(yes), Box::new(no));
+            node(ExprKind::Choose { condition, yes, no }, span, depth)
+        })
+    }
+
+    /// A text with values in it, which are added to it like `str(...)` does.
+    fn template(&mut self, pieces: Vec<Piece>, span: Span) -> Result<Expr> {
+        let mut whole: Option<Expr> = None;
+        for piece in pieces {
+            let next = match piece {
+                Piece::Text(text) if text.is_empty() => continue,
+                Piece::Text(text) => Expr { kind: ExprKind::Text(text), span, depth: 0 },
+                Piece::Value(tokens) => {
+                    let outside =
+                        (std::mem::replace(&mut self.tokens, tokens), std::mem::take(&mut self.pos));
+                    let value = self.expression()?;
+                    if !self.at("}") {
+                        return Err(self.expected("`}`"));
+                    }
+                    (self.tokens, self.pos) = outside;
+                    let (span, depth) = (value.span, value.depth);
+                    let name = Name { text: "str".into(), span };
+                    let call = Call { name, args: vec![value], labels: vec![None], is_method: false };
+                    node(ExprKind::Call(call), span, depth)?
+                }
+            };
+            whole = Some(match whole {
+                None => next,
+                Some(left) => {
+                    let depth = left.depth.max(next.depth);
+                    let (left, right) = (Box::new(left), Box::new(next));
+                    node(ExprKind::Binary { op: BinaryOp::Add, left, right }, span, depth)?
+                }
+            });
+        }
+        Ok(whole.expect("it has a value in it"))
     }
 
     /// Parses operators that bind more tightly than `minimum`. Equal ones group to the left.
@@ -928,6 +1038,10 @@ impl Parser {
             TokenKind::Text(value) => {
                 self.advance();
                 ExprKind::Text(value)
+            }
+            TokenKind::Template(pieces) => {
+                let span = self.advance().span;
+                return self.template(pieces, span);
             }
             TokenKind::Identifier(text) => {
                 let span = self.advance().span;
@@ -1011,6 +1125,10 @@ mod tests {
             ExprKind::Negate(operand) => format!("(neg {})", show(operand)),
             ExprKind::Not(operand) => format!("(not {})", show(operand)),
             ExprKind::Binary { op, left, right } => format!("({op:?} {} {})", show(left), show(right)),
+            ExprKind::Default(value) => show(value),
+            ExprKind::Choose { condition, yes, no } => {
+                format!("({} ? {} : {})", show(condition), show(yes), show(no))
+            }
         }
     }
 
@@ -1035,6 +1153,11 @@ mod tests {
         assert_eq!(expr("a -3"), "(Subtract a 3)");
         assert_eq!(expr("a*-3--b"), "(Subtract (Multiply a -3) (neg b))");
         assert_eq!(expr("-a * b"), "(Multiply (neg a) b)");
+        assert_eq!(expr("a > b ? a : b + 1"), "((Greater a b) ? a : (Add b 1))");
+        assert_eq!(expr("a ? b ? 1 : 2 : c ? 3 : 4"), "(a ? (b ? 1 : 2) : (c ? 3 : 4))");
+        assert_eq!(expr("f(a ? b : c, x: d ? 1 : 2)"), "f[(a ? b : c) (d ? 1 : 2)]");
+        assert_eq!(expr(r#""a${b + 1}c${"d"}""#), r#"(Add (Add (Add "a" str[(Add b 1)]) "c") str["d"])"#);
+        assert_eq!(expr(r#""${b}""#), "str[b]");
         assert_eq!(expr("f(a, g(), (b))"), "f[a g[] b]");
         assert_eq!(expr("a[b + 1] * c[d[0]]"), "(Multiply a@(Add b 1) c@d@0)");
         assert_eq!(expr("[a, -1, f(b),]"), "[a -1 f[b]]");
@@ -1118,7 +1241,7 @@ mod tests {
         assert!(parse("struct A { num x = 1; } struct B { A a = A(2); str s = \"\"; }").is_ok());
         assert!(error("struct A { num x =; }").starts_with("expected a value"));
         assert!(parse("a = A(1, y: 2, z: A(x: 3)); f(x: 1);").is_ok());
-        assert!(error("a = A(1: 2);").starts_with("expected the name of a field, found `1`"));
+        assert!(error("a = A(1: 2);").starts_with("expected the name of a field or parameter, found `1`"));
         assert!(error("a = A(x: );").starts_with("expected a value"));
         assert!(error("a = A(x: y: 1);").starts_with("expected `,` or `)`, found `:`"));
         assert!(error("on received(x: \"a\") { }").contains("does not take names"));

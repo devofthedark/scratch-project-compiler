@@ -1,5 +1,6 @@
 //! The program as written, before names and types are checked.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::diagnostics::Span;
@@ -49,6 +50,8 @@ impl TypeName {
 
 #[derive(Debug, Clone)]
 pub enum Item {
+    /// `import "path";`, with the path as the name
+    Import(Name),
     Struct(Struct),
     Enum(Enum),
     Function(Function),
@@ -104,6 +107,8 @@ pub struct Function {
     /// Whether it is marked `[no_refresh]`. Never together with `stdcall`.
     pub no_refresh: bool,
     pub body: Vec<Stmt>,
+    /// The names of the variables that `body` sets, which can be parameters.
+    pub changed: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -237,6 +242,11 @@ pub enum StmtKind {
         condition: Expr,
         body: Vec<Stmt>,
     },
+    /// `do { body } while (condition);`
+    DoWhile {
+        body: Vec<Stmt>,
+        condition: Expr,
+    },
     /// `for (start; condition; step) { body }`
     For {
         /// Creates or sets a variable.
@@ -266,8 +276,7 @@ pub enum StmtKind {
     Switch {
         value: Expr,
         cases: Vec<Case>,
-        /// Empty without an `else`.
-        otherwise: Vec<Stmt>,
+        otherwise: Option<Vec<Stmt>>,
     },
 }
 
@@ -282,7 +291,7 @@ pub struct Case {
 pub struct Call {
     pub name: Name,
     pub args: Vec<Expr>,
-    /// For each argument, the field in front of it, as in `Point(x: 1)`. Only structs can have those.
+    /// For each argument, the name of the field or parameter in front of it, as in `Point(x: 1)`.
     pub labels: Vec<Option<Name>>,
     /// Whether it is written as `x.f(y)`, which means `f(x, y)`.
     pub is_method: bool,
@@ -346,6 +355,14 @@ pub enum ExprKind {
         left: Box<Expr>,
         right: Box<Expr>,
     },
+    /// `condition ? yes : no`
+    Choose {
+        condition: Box<Expr>,
+        yes: Box<Expr>,
+        no: Box<Expr>,
+    },
+    /// What a parameter is if a call leaves it out, but not the ones after it. The parser never makes these.
+    Default(Box<Expr>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

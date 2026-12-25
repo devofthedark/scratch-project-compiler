@@ -87,6 +87,8 @@ pub fn fill_in(script: &Script) -> Result<Option<Script>> {
         shared: Shared::default(),
         uncalled: script.uncalled.clone(),
         unused_structs: script.unused_structs.clone(),
+        warnings: script.warnings.clone(),
+        item_uses: script.item_uses.clone(),
         structs_from_stage: script.structs_from_stage.clone(),
         statement_calls: script.statement_calls.clone(),
     }))
@@ -501,6 +503,11 @@ fn in_struct(value: &mut StructValue, change: &mut impl Change) {
             each_statement(statements, change);
             in_struct(value, change);
         }
+        StructValue::Choose(condition, yes, no) => {
+            in_expr(condition, change);
+            in_struct(yes, change);
+            in_struct(no, change);
+        }
     }
     change.value(value);
 }
@@ -545,6 +552,11 @@ fn in_expr(expr: &mut Expr, change: &mut impl Change) {
         Expr::After(statements, value) => {
             each_statement(statements, change);
             in_expr(value, change);
+        }
+        Expr::Choose(condition, yes, no) => {
+            for value in [condition, yes, no] {
+                in_expr(value, change);
+            }
         }
     }
     change.expr(expr);

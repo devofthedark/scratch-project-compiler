@@ -573,7 +573,7 @@ fn problems_in_functions_of_the_stage_are_reported_there() {
     );
     // Nothing is reported in the sprite, whose script is shorter than the stage's.
     let stage = format!(
-        "// {far}\nstruct Point {{ num x; num y; }}\nPoint[] all = [];\n\
+        "// {far}\nstruct Point {{ num x; num y; }}\nPoint[] all = [Point(1, 2)];\n\
          fn moved(Point p) -> Point {{ return Point(p.x + 1, p.y); }}\n\
          fn hurt() {{ let p = all[0]; p.x = 1; moved(p); send(\"hurt\"); }}\n"
     );
@@ -793,7 +793,7 @@ fn structs_that_are_not_used_are_reported() {
 fn copies_that_functions_change_are_used() {
     let stage = |body: &str| {
         format!(
-            "struct Enemy {{ num hp; str name; }} Enemy[] all = []; Enemy boss = Enemy(1, \"a\");\n\
+            "struct Enemy {{ num hp; str name; }} Enemy[] all = [Enemy(2, \"b\")]; Enemy boss = Enemy(1, \"a\");\n\
              fn hurt(ref Enemy e) {{ e.hp -= 1; }}\n\
              fn lost(ref Enemy e) {{ let c = e; c.hp = 1; e.hp = 2; }}\n\
              on started {{ {body} }}\n"
@@ -1527,4 +1527,170 @@ fn problems_in_functions_for_every_type_are_reported_once() {
     let copy = "// The same file for all of them.\nfn copy<T>(T a) { create_clone_of(\"dog\"); }";
     let found = problems(copy, "on started { copy(1); }", "on cloned(num id) { say(str(id)); }");
     assert!(found[0].starts_with("error: script.spc:2:35: this creates a clone"), "{found:?}");
+}
+
+/// Adds these files to a new project, and returns what `spc` says about it.
+fn output_with(files: &[(&str, &str)]) -> String {
+    let dir = project();
+    let path = dir.path();
+    for (name, text) in files {
+        if let Some((sprite, "script.spc")) = name.split_once('/') {
+            ok(path, &["sprite", "new", sprite]);
+        }
+        fs::create_dir_all(path.join(name).parent().unwrap()).unwrap();
+        fs::write(path.join(name), text).unwrap();
+    }
+    String::from_utf8(spc(path, &[]).stderr).unwrap()
+}
+
+#[test]
+fn scripts_can_import_files() {
+    // In a circle, by several files, and with constants that need the ones of another file.
+    let math =
+        "import \"deep/more.spc\";\nconst TWICE = TOP * 2;\nfn twice(num a) -> num { return more(a) * 2; }";
+    let more =
+        "import \"../math.spc\";\nconst TOP = 5;\nfn more(num a) -> num { return a + TOP; }\nenum K { A, B }";
+    let files = [
+        ("script.spc", "import \"lib/math.spc\";\nnum r = TWICE;\non started { r = twice(TOP); }"),
+        ("lib/math.spc", math),
+        ("lib/deep/more.spc", more),
+        // Both the stage and this sprite import it.
+        ("cat/script.spc", "import \"../lib/deep/more.spc\";\nimport \"own.spc\";\non started { go(K.B); }"),
+        ("cat/own.spc", "fn go(K k) { move_steps(more(1)); say(\"${k}\"); }"),
+        ("dog/script.spc", "import \"../cat/own.spc\";\non started { go(K.A); r = twice(2); }"),
+    ];
+    assert_eq!(output_with(&files), "");
+}
+
+#[test]
+fn problems_in_imported_files_are_reported_there() {
+    let place = |files: &[(&str, &str)]| output_with(files).lines().next().unwrap_or_default().to_owned();
+    let script =
+        ("script.spc", "// A script that is longer than the file.\nimport \"a.spc\";\non started { f(); }");
+    let cases = [
+        ("// é\nfn f() { x = 1; }", "error: a.spc:2:10: variable `x` does not exist"),
+        ("fn f() { @ }", "error: a.spc:1:10: unknown character `@`"),
+        ("fn f() { say(\"a ${1 + } b\"); }", "error: a.spc:1:23: expected a value, found `}`"),
+        ("fn f() {", "error: a.spc:1:8: this `{` is never closed"),
+        ("on started { }", "error: a.spc:1:4: a file that is imported cannot have `on` blocks"),
+        (
+            "num b = 1;",
+            "error: a.spc:1:5: a file that is imported cannot have variables; declare `b` in the script",
+        ),
+        (
+            "fn f() { send(\"m\"); }",
+            "warning: a.spc:1:15: \"m\" is sent, but no `on received(...)` waits for it",
+        ),
+        ("import \"b/c.spc\";", "error: a.spc:1:8: `b/c.spc` does not exist"),
+        ("import \"script.spc\";", "error: a.spc:1:8: a script cannot be imported by itself"),
+    ];
+    for (file, message) in cases {
+        let found = place(&[script, ("a.spc", file)]);
+        assert!(found.starts_with(message), "{file}: {found}");
+    }
+    // A sprite can call the stage's functions, which can be in another file.
+    let stage = ("script.spc", "import \"a.spc\";");
+    let sprite = ("cat/script.spc", "on started { f(); }");
+    let found = place(&[stage, ("a.spc", "// é\nfn f() { play_sound(\"no\"); }"), sprite]);
+    assert!(found.starts_with("warning: a.spc:2:21: there is no sound \"no\"; cat/sounds has"), "{found}");
+}
+
+#[test]
+fn paths_of_imported_files_are_checked() {
+    let error = |files: &[(&str, &str)]| {
+        let output = output_with(files);
+        output.lines().next().unwrap().strip_prefix("error: ").unwrap().to_owned()
+    };
+    let lib = ("lib.spc", "");
+    let cat = |script| ("cat/script.spc", script);
+    assert_eq!(
+        error(&[lib, cat("import \"lib.spc\";")]),
+        "cat/script.spc:1:8: `cat/lib.spc` does not exist; to import `lib.spc`, write `import \"../lib.spc\";`"
+    );
+    assert_eq!(
+        error(&[lib, ("script.spc", "import \"lib\";")]),
+        "script.spc:1:8: `lib` does not exist; to import `lib.spc`, write `import \"lib.spc\";`"
+    );
+    assert_eq!(
+        error(&[cat(""), ("script.spc", "import \"cat\";")]),
+        "script.spc:1:8: `cat` is a folder, and not a file"
+    );
+    assert_eq!(
+        error(&[cat("import \"../script.spc\";")]),
+        "cat/script.spc:1:8: sprites can use what the stage's script declares without importing it"
+    );
+    assert!(error(&[("script.spc", "import \"a\\\\b.spc\";")]).contains("write `/` between folders"));
+    for path in ["", "/a.spc"] {
+        let script = format!("import \"{path}\";");
+        assert!(error(&[("script.spc", &script)]).contains("the path of a file from the folder of this one"));
+    }
+}
+
+/// A file for several scripts has more than each of them needs.
+#[test]
+fn unused_parts_of_imported_files_are_fine() {
+    let file = "struct S { num x; }\nfn a() { send(\"m\"); switch_backdrop(\"no\"); }\nfn b() { }";
+    let script = ("script.spc", "import \"a.spc\";\non started { b(); }");
+    assert_eq!(output_with(&[script, ("a.spc", file)]), "");
+    // Two sprites that import the same file only need one warning.
+    let script = "import \"../a.spc\";\non started { a(); }";
+    let output = output_with(&[("cat/script.spc", script), ("dog/script.spc", script), ("a.spc", file)]);
+    assert_eq!(output.matches("warning:").count(), 2, "{output}");
+}
+
+#[test]
+fn switches_without_a_case_for_every_value_are_reported() {
+    let stage = |cases: &str| {
+        format!(
+            "enum K {{ A, B, C }}\nfn f(K k) {{ switch (k) {{ case K.A {{ }} {cases} }} }}\non started {{ f(K.A); }}"
+        )
+    };
+    let warning = "warning: script.spc:2:21: this `switch` has no `case` for ";
+    let hint = "; add what is missing, or `else { }` if nothing should happen then";
+    // Sprites check the function again.
+    let sprite = "on started { f(K.B); }";
+    assert_eq!(problems(&stage(""), sprite, sprite), [format!("{warning}`K.B` and `K.C`{hint}")]);
+    assert_eq!(problems(&stage("case K.C { }"), sprite, ""), [format!("{warning}`K.B`{hint}")]);
+    assert!(problems(&stage("case K.B, K.C { }"), sprite, "").is_empty());
+    assert!(problems(&stage("else { }"), sprite, "").is_empty());
+}
+
+#[test]
+fn items_that_a_list_never_has_are_reported() {
+    let places = |stage: &str, cat: &str| -> Vec<String> {
+        let found = problems(stage, cat, "");
+        found.iter().map(|line| line.split(": ").nth(1).unwrap().to_owned()).collect()
+    };
+    let start = |body: &str| format!("on started {{ {body} }}");
+    assert_eq!(
+        problems(&start("let a = [1, 2]; let b = a[9];"), "", ""),
+        [
+            "warning: script.spc:1:40: `a` never has more than 2 items, and the first one is `a[0]`, so there is no `a[9]`"
+        ]
+    );
+    assert_eq!(
+        problems(&start("num[] a = []; let b = a[0];"), "", ""),
+        ["warning: script.spc:1:38: `a` never has any items, so there is no `a[0]`"]
+    );
+    // Also what changes or removes one, and lists in lists.
+    assert_eq!(places(&start("let a = [1, 2]; a[2] = 1; remove(a, 3); a[1] += 1; a[2] += 1;"), "").len(), 3);
+    assert_eq!(places(&start("let a = [[1], [2]]; let b = a[2][0] + a[1][0];"), "").len(), 1);
+    // One that something adds to, or that becomes a longer one.
+    for body in [
+        "let a = [1]; add(a, 2); let b = a[1];",
+        "let a = [1]; insert(a, 0, 2); let b = a[1];",
+        "let a = [1]; let c = [1, 2]; let b = a[1]; a = c;",
+        "let a = [1]; more(a); let b = a[1];",
+        "let a = made(); let b = a[1];",
+        "let a = split(\"a b\", \" \"); let b = a[1];",
+    ] {
+        let functions =
+            "fn more(num[] a) { add(a, 1); } fn made() -> num[] { num[] a = []; more(a); return a; }";
+        let used = "on clicked { let a = made(); more(a); }";
+        assert!(places(&format!("{functions} {used} {}", start(body)), "").is_empty(), "{body}");
+    }
+    // Every script can add to the lists of the stage.
+    let stage = "let a = [1];\non started { let b = a[1]; }";
+    assert_eq!(places(stage, "on started { let c = a[3]; }"), ["script.spc:2:24", "cat/script.spc:1:24"]);
+    assert!(places(stage, "on started { add(a, 1); }").is_empty());
 }

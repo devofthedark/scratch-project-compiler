@@ -397,6 +397,8 @@ impl Checker<'_> {
                 "contains" => one(Type::Bool),
                 _ => self.shape(expr),
             },
+            ExprKind::Choose { yes, no, .. } => self.guess(yes).or_else(|| self.guess(no)),
+            ExprKind::Default(value) => self.guess(value),
             ExprKind::Variable(_) => self.shape(expr),
         }
     }

@@ -1,3 +1,3 @@
 on started {
-    say(true);
+    say(true, 1);
 }

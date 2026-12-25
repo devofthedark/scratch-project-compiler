@@ -1,1 +1,1 @@
-2:20: only structs take names in front of their values
+2:20: `sleep` has no parameter `time`; there is `sleep(secs: ...)`

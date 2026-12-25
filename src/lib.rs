@@ -6,7 +6,9 @@ pub mod codegen;
 pub mod diagnostics;
 mod fold;
 pub mod hints;
+pub mod imports;
 mod instances;
+pub mod lengths;
 pub mod letters;
 pub mod lost;
 pub mod lower;
@@ -17,6 +19,8 @@ pub mod project;
 pub mod sb3;
 pub mod sema;
 pub mod syntax;
+
+use syntax::ast::Item;
 
 /// Functions that every script can use.
 pub const LIBRARY: &str = include_str!("library.spc");
@@ -31,23 +35,27 @@ pub fn compile_script(
     stage: Option<&lower::Stage>,
     sprites: &sema::Sprites,
 ) -> diagnostics::Result<(lower::Program, sema::Shared)> {
-    let items = syntax::parser::parse(source)?;
+    compile_items(&syntax::parser::parse(source)?, name, stage, sprites)
+}
+
+/// The same for a script that was read before, with what it imports.
+pub fn compile_items(
+    items: &[Item],
+    name: &str,
+    stage: Option<&lower::Stage>,
+    sprites: &sema::Sprites,
+) -> diagnostics::Result<(lower::Program, sema::Shared)> {
     let library = syntax::parser::parse(LIBRARY).expect("the library is valid");
-    let script = sema::check(&items, &library, stage.map(|stage| &stage.shared), sprites)?;
+    let script = sema::check(items, &library, stage.map(|stage| &stage.shared), sprites)?;
     let nothing = lower::Stage::default();
     Ok((lower::lower(&script, name, stage.unwrap_or(&nothing))?, script.shared))
 }
 
 /// What the script of a target declares outside every function and `on` block. Finds the errors in that, but in nothing
 /// else.
-pub fn declarations(source: &str, stage: Option<&sema::Shared>) -> diagnostics::Result<sema::Shared> {
-    let mut items = syntax::parser::parse(source)?;
-    items.retain(|item| {
-        matches!(
-            item,
-            syntax::ast::Item::Struct(_) | syntax::ast::Item::Enum(_) | syntax::ast::Item::Statement(_)
-        )
-    });
+pub fn declarations(items: &[Item], stage: Option<&sema::Shared>) -> diagnostics::Result<sema::Shared> {
+    let declares = |item: &&Item| matches!(item, Item::Struct(_) | Item::Enum(_) | Item::Statement(_));
+    let items: Vec<Item> = items.iter().filter(declares).cloned().collect();
     let library = syntax::parser::parse(LIBRARY).expect("the library is valid");
     Ok(sema::check(&items, &library, stage, &sema::Sprites::default())?.shared)
 }

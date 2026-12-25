@@ -1,1 +1,1 @@
-fn f(num a) { a++; }
+fn f(str a) { a++; }

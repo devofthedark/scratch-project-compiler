@@ -1,23 +1,16 @@
 use unicode_ident::{is_xid_continue, is_xid_start};
 
-use super::token::{KEYWORDS, SYMBOLS, Token, TokenKind};
+use super::token::{KEYWORDS, Piece, SYMBOLS, Token, TokenKind};
 use crate::diagnostics::{Result, Span, fail};
 
 /// Splits source text into tokens. The last token is always `EndOfFile`.
 pub fn tokenize(source: &str) -> Result<Vec<Token>> {
-    let mut lexer = Lexer { source, pos: 0 };
+    let mut lexer = Lexer { source, pos: 0, nesting: 0 };
     let mut tokens = Vec::new();
     lexer.accept("\u{feff}");
     loop {
-        let previous_end = lexer.pos;
-        lexer.skip_blank()?;
-        let start = lexer.pos;
-        let on_new_line = source[previous_end..start].contains('\n');
-        let kind = lexer.next_kind()?;
-        let done = kind == TokenKind::EndOfFile;
-        let has_point = matches!(kind, TokenKind::Number(_)) && source[start..lexer.pos].contains('.');
-        tokens.push(Token { kind, span: lexer.span_from(start), on_new_line, has_point });
-        if done {
+        tokens.push(lexer.token()?);
+        if tokens.last().is_some_and(|token| token.kind == TokenKind::EndOfFile) {
             return Ok(tokens);
         }
     }
@@ -26,6 +19,8 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>> {
 struct Lexer<'a> {
     source: &'a str,
     pos: usize,
+    /// How many texts with values in them this is inside of.
+    nesting: usize,
 }
 
 impl<'a> Lexer<'a> {
@@ -68,6 +63,16 @@ impl<'a> Lexer<'a> {
                 return Ok(());
             }
         }
+    }
+
+    fn token(&mut self) -> Result<Token> {
+        let previous_end = self.pos;
+        self.skip_blank()?;
+        let start = self.pos;
+        let on_new_line = self.source[previous_end..start].contains('\n');
+        let kind = self.next_kind()?;
+        let has_point = matches!(kind, TokenKind::Number(_)) && self.source[start..self.pos].contains('.');
+        Ok(Token { kind, span: self.span_from(start), on_new_line, has_point })
     }
 
     fn next_kind(&mut self) -> Result<TokenKind> {
@@ -139,12 +144,26 @@ impl<'a> Lexer<'a> {
         let open = self.pos;
         self.pos += 1;
         let mut value = String::new();
+        let mut pieces = Vec::new();
         loop {
-            value += self.take_while(|c| !matches!(c, '"' | '\\' | '\n') && is_allowed_in_text(c));
+            value += self.take_while(|c| !matches!(c, '"' | '\\' | '\n' | '$') && is_allowed_in_text(c));
             if self.accept("\"") {
-                return Ok(TokenKind::Text(value));
+                if pieces.is_empty() {
+                    return Ok(TokenKind::Text(value));
+                }
+                pieces.push(Piece::Text(value));
+                return Ok(TokenKind::Template(pieces));
             }
             let start = self.pos;
+            if self.accept("${") {
+                pieces.push(Piece::Text(std::mem::take(&mut value)));
+                pieces.push(Piece::Value(self.value_in_text(self.span_from(start))?));
+                continue;
+            }
+            if self.accept("$") {
+                value.push('$');
+                continue;
+            }
             if let Some(c) = self.rest().chars().next().filter(|c| !is_allowed_in_text(*c)) {
                 self.pos += c.len_utf8();
                 let message = if c == NOT_UTF8 { NOT_UTF8_MESSAGE } else { CONTROL_CHARACTER_MESSAGE };
@@ -154,10 +173,41 @@ impl<'a> Lexer<'a> {
                 value.push(self.escape()?);
             } else {
                 let line = self.source[open..self.pos].trim_end();
-                return fail(
-                    Span { start: open, end: open + line.len() },
-                    "string is missing its closing `\"`",
-                );
+                return fail(Span { start: open, end: open + line.len() }, MISSING_QUOTE);
+            }
+        }
+    }
+
+    /// The tokens after `${`, which is at `open`, up to its `}`.
+    fn value_in_text(&mut self, open: Span) -> Result<Vec<Token>> {
+        let unclosed = || {
+            fail(open, "this `${` is missing its closing `}`; for the characters themselves, write `\\${`")
+        };
+        if self.nesting == MAX_NESTED_TEXTS {
+            return fail(open, "this is nested too deeply");
+        }
+        self.nesting += 1;
+        let mut tokens = Vec::new();
+        let mut inside = 0;
+        loop {
+            let token = match self.token() {
+                // The quote of the text itself looks like the start of another one.
+                Err(error) if error.message == MISSING_QUOTE => return unclosed(),
+                token => token?,
+            };
+            if token.on_new_line || token.kind == TokenKind::EndOfFile {
+                return unclosed();
+            }
+            let is_end = token.kind == TokenKind::Symbol("}") && inside == 0;
+            match token.kind {
+                TokenKind::Symbol("{") => inside += 1,
+                TokenKind::Symbol("}") if !is_end => inside -= 1,
+                _ => {}
+            }
+            tokens.push(token);
+            if is_end {
+                self.nesting -= 1;
+                return Ok(tokens);
             }
         }
     }
@@ -168,7 +218,7 @@ impl<'a> Lexer<'a> {
         let letter = self.rest().chars().next().expect("the caller checked for a character");
         self.pos += letter.len_utf8();
         let value = match letter {
-            '"' | '\\' | '/' => Some(letter),
+            '"' | '\\' | '/' | '$' => Some(letter),
             'n' => Some('\n'),
             'r' => Some('\r'),
             't' => Some('\t'),
@@ -214,6 +264,8 @@ fn is_accent(c: char) -> bool {
     matches!(c, '\u{300}'..='\u{36f}')
 }
 
+const MAX_NESTED_TEXTS: usize = 20;
+const MISSING_QUOTE: &str = "string is missing its closing `\"`";
 const CONTROL_CHARACTER_MESSAGE: &str = "text cannot contain this control character";
 const NOT_UTF8_MESSAGE: &str = "this character cannot be read; save the file as UTF-8";
 
@@ -294,7 +346,7 @@ mod tests {
         assert!(message("1e999").contains("too large"));
         assert!(message("1.2.3").contains("more than one"));
         assert!(message(&"9".repeat(400)).contains("too large"));
-        assert!(message("a ? b").contains("unknown character `?`"));
+        assert!(message("a @ b").contains("unknown character `@`"));
         let name = || TokenKind::Identifier("a".into());
         assert_eq!(kinds("a.a"), [name(), TokenKind::Symbol("."), name(), TokenKind::EndOfFile]);
         assert_eq!(kinds(&decode(b"1 // caf\xe9\n")), [TokenKind::Number(1.0), TokenKind::EndOfFile]);
@@ -306,11 +358,29 @@ mod tests {
     }
 
     #[test]
+    fn values_in_texts() {
+        let TokenKind::Template(pieces) = &kinds(r#""a${b + "}${c}"}$""#)[0] else {
+            panic!("it has a value")
+        };
+        let [Piece::Text(before), Piece::Value(value), Piece::Text(after)] = &pieces[..] else {
+            panic!("{pieces:?}")
+        };
+        assert_eq!((before.as_str(), after.as_str()), ("a", "$"));
+        assert_eq!(value.len(), 4);
+        assert_eq!(value[0].span, Span { start: 4, end: 5 });
+        for bad in [r#""${a""#, r#""${a"#, "\"${a\n}\"", r#""${{a}""#, r#""${a // }""#] {
+            assert!(message(bad).contains("missing its closing `}`"), "{bad}: {}", message(bad));
+        }
+        assert!(message(&"\"${".repeat(100)).contains("nested too deeply"));
+    }
+
+    #[test]
     fn text_escapes() {
         assert_eq!(
             kinds(r#""a\"\\\/\n\u00e9\ud83d\ude00 é""#)[0],
             TokenKind::Text("a\"\\/\né\u{1f600} é".into())
         );
+        assert_eq!(kinds(r#""$5 \${a}""#)[0], TokenKind::Text("$5 ${a}".into()));
         for bad in [r#""\q""#, r#""\u12""#, r#""\ud83d""#, r#""\ud83dA""#, r#""\u12é4""#, "\"\\é\""] {
             assert_eq!(message(bad), "unknown escape sequence", "{bad}");
         }

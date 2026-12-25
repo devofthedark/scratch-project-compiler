@@ -255,7 +255,7 @@ fn copied(
         // Missing for the function itself, which returns the same as its other calls.
         StructValue::Call(call) => known.get(call.function.0).copied().flatten(),
         StructValue::Part(value, _) => copied(script, function, value, known, copies),
-        StructValue::New(..) | StructValue::After(..) => None,
+        StructValue::New(..) | StructValue::After(..) | StructValue::Choose(..) => None,
     }
 }
 
@@ -527,7 +527,7 @@ impl Finder<'_> {
                 original @ Original::Function(..) => Some(original),
                 _ => None,
             },
-            StructValue::New(..) | StructValue::After(..) => None,
+            StructValue::New(..) | StructValue::After(..) | StructValue::Choose(..) => None,
         }
     }
 

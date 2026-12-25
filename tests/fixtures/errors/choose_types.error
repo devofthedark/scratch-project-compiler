@@ -1,0 +1,1 @@
+1:34: both values around the `:` need the same type, and this is a str, but the first one is a num

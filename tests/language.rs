@@ -224,9 +224,17 @@ fn the_readme_compiles() {
     let readme = include_str!("../README.md");
     let programs: Vec<&str> = readme.split("```").skip(1).step_by(2).filter(|b| b.contains(';')).collect();
     assert!(programs.len() >= 3);
-    for program in programs {
-        let blocks = compile(program.trim_start_matches("spc").trim_start())
-            .unwrap_or_else(|e| panic!("{program}: {e}"));
+    for program in &programs {
+        // An imported file is the block that starts with its name.
+        let mut source = program.trim_start_matches("spc").trim_start().to_owned();
+        while let Some((before, rest)) = source.split_once("import \"../") {
+            let (name, after) = rest.split_once("\";").unwrap();
+            let start = format!("\n// {name}\n");
+            let file =
+                programs.iter().find(|program| program.starts_with(&start)).expect("it is in the README");
+            source = format!("{before}{file}{after}");
+        }
+        let blocks = compile(&source).unwrap_or_else(|e| panic!("{program}: {e}"));
         common::dump(&blocks);
     }
 }

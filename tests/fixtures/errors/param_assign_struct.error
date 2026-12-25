@@ -1,1 +1,1 @@
-2:17: cannot assign to parameter `q`; to change what the function is given, take it as `ref Point q`, and to change a copy, start with `let copy = q;`
+2:23: expected num, found str

@@ -1,0 +1,1 @@
+1:39: variable `x` only exists inside the `{ }` that declares it; to use it here, declare it before the `{`

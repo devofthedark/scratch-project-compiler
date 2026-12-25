@@ -11,6 +11,11 @@ impl Span {
     pub fn to(self, end: Span) -> Span {
         Span { start: self.start, end: end.end }
     }
+
+    /// The same length, this far away from the start.
+    pub fn shifted(self, distance: usize) -> Span {
+        Span { start: self.start + distance, end: self.end + distance }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

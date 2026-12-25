@@ -13,6 +13,8 @@ use zip::{CompressionMethod, ZipWriter};
 use crate::blocks;
 use crate::codegen::{self, AssetNames, BlockIds, DEFAULT_MESSAGE, Start, message_id};
 use crate::diagnostics::{Diagnostic, Span};
+use crate::imports::{self, Files, Loaded};
+use crate::lengths::{self, ItemUse};
 use crate::letters;
 use crate::lost::{LostChange, Original, Returned};
 use crate::lower::{Literal, Program, Stage, VarRef};
@@ -23,8 +25,9 @@ use crate::project::{
     CONFIG_FILE, COSTUMES_DIR, OUTPUT_FILE, SCRIPT_FILE, SOUNDS_DIR, is_own_folder, is_reserved_name,
     require_project,
 };
-use crate::sema::{MessageUse, MessageValue, NameKind, NameUse, STARTED_MESSAGE, Shared, Sprites, Type};
-use crate::syntax::lexer::decode;
+use crate::sema::{
+    MessageUse, MessageValue, NameKind, NameUse, STARTED_MESSAGE, Shared, Sprites, Type, Warning,
+};
 
 /// The pictures that Scratch can show.
 const PICTURE_FORMATS: [&str; 4] = ["svg", "png", "jpg", "jpeg"];
@@ -97,17 +100,18 @@ pub fn build(dir: &Path) -> Result<(), String> {
     });
     let archive = builder.assets.archive(&json).map_err(|e| format!("cannot create {OUTPUT_FILE}: {e}"))?;
     write_atomic(&dir.join(OUTPUT_FILE), &archive)?;
-    warn_about_functions(&scripts);
-    warn_about_structs(&scripts);
-    warn_about_discarded_structs(&scripts);
-    warn_about_lost_changes(&scripts);
-    warn_about_messages(&scripts);
-    suggest_no_refresh(&scripts);
-    // Several scripts can have versions of the same function.
-    let mut shown = BTreeSet::new();
+    let mut reporter = Reporter::default();
+    print_warnings(&scripts, &mut reporter);
+    warn_about_items(&scripts, &mut reporter);
+    warn_about_functions(&scripts, &mut reporter);
+    warn_about_structs(&scripts, &mut reporter);
+    warn_about_discarded_structs(&scripts, &mut reporter);
+    warn_about_lost_changes(&scripts, &mut reporter);
+    warn_about_messages(&scripts, &mut reporter);
+    suggest_no_refresh(&scripts, &mut reporter);
     for (index, script) in scripts.iter().enumerate() {
         // Without the sprite for comparing letters.
-        warn_about_names(&scripts, script, &targets[..scripts.len()], index, &mut shown);
+        warn_about_names(&scripts, script, &targets[..scripts.len()], index, &mut reporter);
     }
     Ok(())
 }
@@ -152,8 +156,32 @@ fn monitors<'a>(programs: impl Iterator<Item = (Option<&'a str>, &'a Program)>) 
 /// A script and what is needed to show problems in it.
 struct Compiled {
     program: Program,
-    shown_path: String,
-    source: String,
+    files: Files,
+}
+
+/// Prints problems that do not stop the compiler, each one once. Several scripts can have the same function, from the
+/// stage or from a file that they import.
+#[derive(Default)]
+struct Reporter {
+    shown: BTreeSet<String>,
+}
+
+impl Reporter {
+    fn warn(&mut self, files: &Files, span: Span, message: impl Into<String>) {
+        self.print("warning", files, Diagnostic { span, message: message.into() });
+    }
+
+    fn hint(&mut self, files: &Files, span: Span, message: impl Into<String>) {
+        self.print("hint", files, Diagnostic { span, message: message.into() });
+    }
+
+    fn print(&mut self, kind: &str, files: &Files, problem: Diagnostic) {
+        let text = format!("{kind}: {}", files.render(&problem));
+        if !self.shown.contains(&text) {
+            eprintln!("{text}");
+            self.shown.insert(text);
+        }
+    }
 }
 
 /// Every message of the project, by identifier. If spellings differ, Scratch shows the first one everywhere.
@@ -215,8 +243,7 @@ fn check_messages(scripts: &[Compiled]) -> Result<(), String> {
             continue;
         }
         let other = if first.from_stage { &scripts[0] } else { other };
-        let place = Diagnostic { span: first.span, message: String::new() };
-        let place = format!("{}:{}", other.shown_path, place.position(&other.source).0);
+        let place = other.files.line(first.span);
         let (found, wanted) = (types(&message.values), types(&first.values));
         let message_text = if found == wanted {
             format!("the structs that come with \"{name}\" have other fields than in {place}")
@@ -227,7 +254,7 @@ fn check_messages(scripts: &[Compiled]) -> Result<(), String> {
         };
         let error = Diagnostic { span: message.span, message: message_text };
         let file = if message.from_stage { &scripts[0] } else { script };
-        return Err(error.render(&file.shown_path, &file.source));
+        return Err(file.files.render(&error));
     }
     Ok(())
 }
@@ -251,23 +278,71 @@ fn check_clones(scripts: &[Compiled], sprites: &[&str]) -> Result<(), String> {
                 types.join(" and ")
             );
             let file = if *from_stage { &scripts[0] } else { script };
-            return Err(Diagnostic { span: *span, message }.render(&file.shown_path, &file.source));
+            return Err(file.files.render(&Diagnostic { span: *span, message }));
         }
     }
     Ok(())
 }
 
+/// What the compiler has found while it checked the scripts.
+fn print_warnings(scripts: &[Compiled], reporter: &mut Reporter) {
+    for script in scripts {
+        for Warning { message, span, from_stage } in &script.program.warnings {
+            let file = if *from_stage { &scripts[0] } else { script };
+            reporter.warn(&file.files, *span, message);
+        }
+    }
+}
+
+/// Scratch does nothing if a list has no item with a number.
+fn warn_about_items(scripts: &[Compiled], reporter: &mut Reporter) {
+    let all: Vec<&lengths::Items> = scripts.iter().map(|script| &script.program.items).collect();
+    for script in scripts {
+        for item in &script.program.items.uses {
+            let Some(most) = lengths::most(item, &all).filter(|most| item.index >= *most) else { continue };
+            let ItemUse { list, index, span, from_stage, .. } = item;
+            // One that is written out has no name.
+            let is_named = !list.starts_with('[');
+            let shown_list = if is_named { format!("`{list}`") } else { "this list".into() };
+            let number = |index: usize| match is_named {
+                true => format!("`{list}[{index}]`"),
+                false => format!("item number {index}"),
+            };
+            let (first, missing) = (number(0), number(*index));
+            let has = match most {
+                0 => "any items".into(),
+                1 => format!("more than one item, and that is {first}"),
+                _ => format!("more than {most} items, and the first one is {first}"),
+            };
+            let message = format!("{shown_list} never has {has}, so there is no {missing}");
+            let file = if *from_stage { &scripts[0] } else { script };
+            reporter.warn(&file.files, *span, message);
+        }
+    }
+}
+
 /// A function that is missing in the editor is confusing, unless `spc` says so. Most likely, the call was forgotten.
-fn warn_about_functions(scripts: &[Compiled]) {
-    for Compiled { program, shown_path, source } in scripts {
+fn warn_about_functions(scripts: &[Compiled], reporter: &mut Reporter) {
+    for Compiled { program, files } in scripts {
         for (name, span) in &program.unused {
-            if program.is_stage && is_used_by_sprite(scripts, *span) {
+            // Not every script needs all of a file that several can import.
+            if files.is_imported(*span) || program.is_stage && is_used_by_sprite(scripts, *span) {
                 continue;
             }
             let message = format!("no `on` block uses `{name}`, so it is left out of the project");
-            eprintln!("warning: {}", Diagnostic { span: *span, message }.render(shown_path, source));
+            reporter.warn(files, *span, message);
         }
     }
+}
+
+/// Whether this function is from an imported file, and nothing uses it. What such a function does is not a problem for
+/// this project.
+fn is_spare(scripts: &[Compiled], script: &Compiled, function: Option<Span>) -> bool {
+    function.is_some_and(|span| {
+        script.files.is_imported(span)
+            && script.program.unused.iter().any(|(_, other)| *other == span)
+            && !(script.program.is_stage && is_used_by_sprite(scripts, span))
+    })
 }
 
 /// Whether a sprite uses the function of the stage whose name is here.
@@ -276,36 +351,36 @@ fn is_used_by_sprite(scripts: &[Compiled], function: Span) -> bool {
 }
 
 /// The same for structs. Sprites can use the ones of the stage.
-fn warn_about_structs(scripts: &[Compiled]) {
-    for Compiled { program, shown_path, source } in scripts {
+fn warn_about_structs(scripts: &[Compiled], reporter: &mut Reporter) {
+    for Compiled { program, files } in scripts {
         for (name, span) in &program.unused_structs {
             let is_used = |script: &Compiled| script.program.structs_from_stage.contains(name);
-            if program.is_stage && scripts.iter().any(is_used) {
+            if files.is_imported(*span) || program.is_stage && scripts.iter().any(is_used) {
                 continue;
             }
             let message = format!("nothing uses the struct `{name}`");
-            eprintln!("warning: {}", Diagnostic { span: *span, message }.render(shown_path, source));
+            reporter.warn(files, *span, message);
         }
     }
 }
 
 /// Changing a struct in a function only changes the copy that it returns.
-fn warn_about_discarded_structs(scripts: &[Compiled]) {
-    for Compiled { program, shown_path, source } in scripts {
+fn warn_about_discarded_structs(scripts: &[Compiled], reporter: &mut Reporter) {
+    for Compiled { program, files } in scripts {
         for (name, span, has_lists) in &program.discarded {
             let what = if *has_lists { "value" } else { "struct" };
             let message = format!(
                 "`{name}` only works out a {what}, which is not used here; store it in a variable, as in \
                  `p = {name}(...)`"
             );
-            eprintln!("warning: {}", Diagnostic { span: *span, message }.render(shown_path, source));
+            reporter.warn(files, *span, message);
         }
     }
 }
 
 /// Changing a copy of a struct does not change the original.
-fn warn_about_lost_changes(scripts: &[Compiled]) {
-    for Compiled { program, shown_path, source } in scripts {
+fn warn_about_lost_changes(scripts: &[Compiled], reporter: &mut Reporter) {
+    for Compiled { program, files } in scripts {
         for LostChange { copy, original, span, read } in &program.lost {
             let changes_original =
                 |name: &String| scripts.iter().any(|script| script.program.changes_of_shared.contains(name));
@@ -315,6 +390,14 @@ fn warn_about_lost_changes(scripts: &[Compiled]) {
             let (original, hint) = match original {
                 Original::Place(place) => {
                     (format!("of `{place}`"), format!("to keep the change, add `{place} = {copy};` after it"))
+                }
+                Original::Param(param) if param == copy => {
+                    let message = format!(
+                        "a function gets a copy of a struct, and nothing uses this change to `{copy}`; to keep the \
+                         change, return `{copy}` from the function, or write `ref` in front of its type"
+                    );
+                    reporter.warn(files, *span, message);
+                    continue;
                 }
                 Original::Param(param) => (
                     format!("of `{param}`"),
@@ -334,13 +417,13 @@ fn warn_about_lost_changes(scripts: &[Compiled]) {
                 None => "and nothing uses this change to it",
             };
             let message = format!("`{copy}` is a copy {original}, {problem}; {hint}");
-            eprintln!("warning: {}", Diagnostic { span: *span, message }.render(shown_path, source));
+            reporter.warn(files, *span, message);
         }
     }
 }
 
 /// Calculations wait for the screen, but only while another script moves something.
-fn suggest_no_refresh(scripts: &[Compiled]) {
+fn suggest_no_refresh(scripts: &[Compiled], reporter: &mut Reporter) {
     let timings = || scripts.iter().map(|script| &script.program.timing).enumerate();
     let mut suggested = BTreeSet::new();
     for (own, Compiled { program, .. }) in scripts.iter().enumerate() {
@@ -359,27 +442,25 @@ fn suggest_no_refresh(scripts: &[Compiled]) {
             if !suggested.insert((file, calculation.span.start)) {
                 continue;
             }
-            let Compiled { shown_path, source, .. } = &scripts[file];
             let message = format!(
                 "`{}` only calculates, but waits for the screen in every round while something moves; write \
                  `[no_refresh]` before its `{{` to make it faster",
                 calculation.name
             );
-            let hint = Diagnostic { span: calculation.span, message };
-            eprintln!("hint: {}", hint.render(shown_path, source));
+            reporter.hint(&scripts[file].files, calculation.span, message);
         }
     }
 }
 
 /// A message that is only sent or only received does nothing, which is most likely a spelling mistake.
-fn warn_about_messages(scripts: &[Compiled]) {
+fn warn_about_messages(scripts: &[Compiled], reporter: &mut Reporter) {
     let sent = || scripts.iter().flat_map(|script| &script.program.sent);
     let received = || scripts.iter().flat_map(|script| &script.program.received);
-    // Several sprites can use the same function of the stage, and there can be several versions of a function.
-    let mut shown = BTreeSet::new();
-    for (own, Compiled { program, .. }) in scripts.iter().enumerate() {
+    for (own, script) in scripts.iter().enumerate() {
+        let program = &script.program;
         let mut warnings = Vec::new();
-        for message in &program.sent {
+        let is_used = |message: &&MessageUse| !is_spare(scripts, script, message.function);
+        for message in program.sent.iter().filter(is_used) {
             let mut receivers =
                 received().filter(|other| other.text().is_some_and(|name| fits(message, name))).peekable();
             let problem = match message.text() {
@@ -414,11 +495,7 @@ fn warn_about_messages(scripts: &[Compiled]) {
         }
         warnings.sort_by_key(|(file, warning)| (*file, warning.span.start));
         for (file, warning) in warnings {
-            let Compiled { shown_path, source, .. } = &scripts[file];
-            let warning = warning.render(shown_path, source);
-            if shown.insert(warning.clone()) {
-                eprintln!("warning: {warning}");
-            }
+            reporter.warn(&scripts[file].files, warning.span, warning.message);
         }
     }
 }
@@ -430,16 +507,19 @@ fn warn_about_names(
     script: &Compiled,
     targets: &[Json],
     own: usize,
-    shown: &mut BTreeSet<String>,
+    reporter: &mut Reporter,
 ) {
     let names = |list: &[Json]| -> Vec<String> {
         list.iter().filter_map(|entry| entry["name"].as_str()).map(str::to_owned).collect()
     };
     let assets =
         |target: usize, kind: &str| names(targets[target][kind].as_array().map_or(&[], Vec::as_slice));
-    let folder = |name: &str| Path::new(&script.shown_path).with_file_name(name).display().to_string();
+    let folder = |name: &str| Path::new(script.files.script()).with_file_name(name).display().to_string();
     for NameUse { kind, name, span, function, from_stage, .. } in &script.program.names {
         let is_left_out = |span: &Span| script.program.unused.iter().any(|(_, other)| other == span);
+        if is_spare(scripts, script, *function) {
+            continue;
+        }
         // The stage has no costumes of its own, so this is in a function for sprites, which are the ones to check.
         if own == 0 && *kind == NameKind::Costume {
             continue;
@@ -476,44 +556,34 @@ fn warn_about_names(
             (true, _) => format!("no {what}s"),
         };
         let message = format!("there is no {what} \"{name}\"; {place} has {known}");
-        let warning = Diagnostic { span: *span, message };
         let file = if *from_stage { &scripts[0] } else { script };
-        let warning = warning.render(&file.shown_path, &file.source);
-        if shown.insert(warning.clone()) {
-            eprintln!("warning: {warning}");
-        }
+        reporter.warn(&file.files, *span, message);
     }
 }
 
 /// Compiles the script of the stage, and the ones of the sprites with these names, in this order.
 fn compile_all(dir: &Path, sprites: &[&str]) -> Result<Vec<Compiled>, String> {
-    let read = |folder: &Path, shown_path: &str| match fs::read(folder.join(SCRIPT_FILE)) {
-        Ok(source) => Ok(decode(&source)),
-        Err(e) => Err(format!("cannot read {shown_path}: {e}")),
-    };
-    let stage_source = read(dir, SCRIPT_FILE)?;
-    let mut sources = Vec::new();
-    for name in sprites {
-        let shown_path = format!("{name}/{SCRIPT_FILE}");
-        sources.push((*name, read(&dir.join(name), &shown_path)?, shown_path));
-    }
-    let mut known = known_sprites(&stage_source, &sources);
+    let stage_script = imports::load(dir, SCRIPT_FILE, None)?;
+    // The errors of the stage come first.
+    let load = |name: &&str| imports::load(dir, &format!("{name}/{SCRIPT_FILE}"), Some(&stage_script));
+    let sprite_scripts: Vec<Result<Loaded, String>> = sprites.iter().map(load).collect();
+    let mut known = known_sprites(&stage_script, sprites, &sprite_scripts);
     loop {
-        let compile = |name: &str, source: &str, shown_path: &str, stage: Option<&Stage>| {
-            crate::compile_script(source, name, stage, &known).map_err(|e| e.render(shown_path, source))
+        let compile = |script: &Loaded, name: &str, stage: Option<&Stage>| {
+            crate::compile_items(&script.items, name, stage, &known).map_err(|e| script.files.render(&e))
         };
-        let (program, shared) = compile(".", &stage_source, SCRIPT_FILE, None)?;
+        let (program, shared) = compile(&stage_script, ".", None)?;
         let taken = program.variables.iter().chain(&program.lists).map(|variable| variable.name.clone());
         let stage = Stage { shared, taken: taken.collect() };
-        let source = stage_source.clone();
-        let mut scripts = vec![Compiled { program, shown_path: SCRIPT_FILE.into(), source }];
+        let mut scripts = vec![Compiled { program, files: stage_script.files.clone() }];
         let mut renamed = BTreeMap::new();
-        for (name, source, shown_path) in &sources {
-            let (program, _) = compile(name, source, shown_path, Some(&stage))?;
+        for (name, script) in sprites.iter().zip(&sprite_scripts) {
+            let script = script.as_ref().map_err(String::clone)?;
+            let (program, _) = compile(script, name, Some(&stage))?;
             if !program.renamed.is_empty() {
                 renamed.insert((*name).to_owned(), program.renamed.clone());
             }
-            scripts.push(Compiled { program, shown_path: shown_path.clone(), source: source.clone() });
+            scripts.push(Compiled { program, files: script.files.clone() });
         }
         // What the others read does not change these names, so the second time is right.
         if !known.has_sprites() || known.renamed == renamed {
@@ -523,24 +593,29 @@ fn compile_all(dir: &Path, sprites: &[&str]) -> Result<Vec<Compiled>, String> {
     }
 }
 
-/// The variables of the sprites that some script could read. `sources` has their names and scripts.
-fn known_sprites(stage: &str, sources: &[(&str, String, String)]) -> Sprites {
+/// The variables of the sprites with these names that some script could read.
+fn known_sprites(stage: &Loaded, names: &[&str], scripts: &[Result<Loaded, String>]) -> Sprites {
     let mut known = Sprites::default();
     // Working these out takes time, and most projects do not need them.
     let is_named = |name: &str| {
-        std::iter::once(stage).chain(sources.iter().map(|(_, source, _)| source.as_str())).any(|source| {
-            source
-                .match_indices(name)
-                .any(|(start, _)| source[start + name.len()..].trim_start().starts_with('.'))
-        })
+        std::iter::once(stage).chain(scripts.iter().flatten()).flat_map(|script| script.files.sources()).any(
+            |source| {
+                source
+                    .match_indices(name)
+                    .any(|(start, _)| source[start + name.len()..].trim_start().starts_with('.'))
+            },
+        )
     };
     let mut shared = None;
-    for (name, source, _) in sources.iter().filter(|(name, ..)| is_named(name)) {
-        let shared = shared.get_or_insert_with(|| crate::declarations(stage, None));
+    for (name, script) in names.iter().zip(scripts).filter(|(name, _)| is_named(name)) {
+        let shared = shared.get_or_insert_with(|| crate::declarations(&stage.items, None));
         // If the stage has an error in its declarations, that is the one to show.
-        match shared {
-            Ok(shared) => known.add(name, crate::declarations(source, Some(shared)).ok().as_ref(), shared),
-            Err(_) => known.add(name, None, &Shared::default()),
+        match (shared, script) {
+            (Ok(shared), Ok(script)) => {
+                known.add(name, crate::declarations(&script.items, Some(shared)).ok().as_ref(), shared);
+            }
+            (Ok(shared), Err(_)) => known.add(name, None, shared),
+            (Err(_), _) => known.add(name, None, &Shared::default()),
         }
     }
     known

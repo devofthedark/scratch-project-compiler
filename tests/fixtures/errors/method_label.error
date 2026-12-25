@@ -1,1 +1,1 @@
-2:43: only structs take names in front of their values
+2:43: `f` has no parameter `m`; there is `f(q: ..., n: ...)`

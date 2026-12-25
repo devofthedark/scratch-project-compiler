@@ -1,6 +1,7 @@
 //! Checks names and types, and resolves every name to the thing it refers to.
 
 mod generics;
+mod labels;
 mod tables;
 
 use std::borrow::Cow;
@@ -255,6 +256,8 @@ pub struct Variable {
     pub kept: Option<Kept>,
     /// Whether it belongs to a constant, so that nothing changes it.
     pub is_constant: bool,
+    /// Whether it has the values of an enum, so that it is only there if something needs them.
+    pub is_enum: bool,
 }
 
 /// A checked script.
@@ -274,14 +277,36 @@ pub struct Script {
     pub clone_values: Vec<String>,
     /// What other targets can see if this is the stage's script.
     pub shared: Shared,
-    /// The structs that it declares, but does not use, and where.
     /// The functions for every type that nothing calls.
     pub uncalled: Vec<(String, Span)>,
+    /// The structs that it declares, but does not use, and where.
     pub unused_structs: Vec<(String, Span)>,
+    pub warnings: Vec<Warning>,
+    pub item_uses: Vec<ItemUse>,
     /// The structs of the stage that it uses, if this is the script of a sprite.
     pub structs_from_stage: BTreeSet<String>,
     /// Where the calls are that are statements in the script. The others leave something that it uses.
     pub statement_calls: BTreeSet<usize>,
+}
+
+/// Something in a script that is allowed, but most likely a mistake.
+#[derive(Debug, Clone)]
+pub struct Warning {
+    pub message: String,
+    pub span: Span,
+    /// Whether it is in a function of the stage, though this is the script of a sprite.
+    pub from_stage: bool,
+}
+
+/// A place in a script with an item whose number is known.
+#[derive(Debug, Clone)]
+pub struct ItemUse {
+    pub list: VarId,
+    /// How the script writes the list.
+    pub name: String,
+    pub index: usize,
+    pub span: Span,
+    pub from_stage: bool,
 }
 
 /// A place where a script names something that is not part of it. If there is no such thing, Scratch does nothing.
@@ -445,6 +470,8 @@ pub struct MessageUse {
     /// What comes with it.
     pub values: Vec<MessageValue>,
     pub span: Span,
+    /// The name of the function that this is in, if any.
+    pub function: Option<Span>,
     /// Whether it is in a function of the stage, though this is the script of a sprite.
     pub from_stage: bool,
 }
@@ -499,6 +526,8 @@ pub struct Function {
     pub params: Vec<(String, Type)>,
     /// What it takes in the script.
     types: Vec<Taken>,
+    /// The names of these.
+    names: Vec<String>,
     /// For each of these, what it is if a call leaves it out. Always written out.
     defaults: Vec<Option<Operand>>,
     /// The lists and `ref` parameters. These are placeholders, unless `instances` has filled them in.
@@ -669,6 +698,8 @@ pub enum StructValue {
     Part(Box<StructValue>, Range<usize>),
     /// A value that needs these statements to run first. They only call functions and fill lists.
     After(Vec<Stmt>, Box<StructValue>),
+    /// The first one if the condition holds, or else the second one. Only that one is worked out.
+    Choose(Box<Expr>, Box<StructValue>, Box<StructValue>),
 }
 
 /// Something with a value, to look into expressions and structs the same way.
@@ -727,6 +758,9 @@ impl<'a> Piece<'a> {
                 Expr::After(statements, value) => {
                     pieces_before(statements).chain([Piece::One(value)]).collect()
                 }
+                Expr::Choose(condition, yes, no) => {
+                    vec![Piece::One(condition), Piece::One(yes), Piece::One(no)]
+                }
             },
             Piece::Struct(value) => match value {
                 StructValue::Variables(_) | StructValue::Params(_) => Vec::new(),
@@ -736,6 +770,9 @@ impl<'a> Piece<'a> {
                 StructValue::Part(value, _) => vec![Piece::Struct(value)],
                 StructValue::After(statements, value) => {
                     pieces_before(statements).chain([Piece::Struct(value)]).collect()
+                }
+                StructValue::Choose(condition, yes, no) => {
+                    vec![Piece::One(condition), Piece::Struct(yes), Piece::Struct(no)]
                 }
             },
             Piece::Call(call) => call.pieces(),
@@ -833,6 +870,8 @@ pub enum Expr {
     RowLength(VarId, Box<Expr>),
     /// A value that needs these statements to run first. They only call functions and fill lists.
     After(Vec<Stmt>, Box<Expr>),
+    /// The first value if the condition holds, or else the second one. Only that one is worked out.
+    Choose(Box<Expr>, Box<Expr>, Box<Expr>),
     /// If the items are structs, there is a Scratch list for each part of them.
     Contains(Vec<VarId>, Box<Operand>, Search),
     /// The index of the first equal item, or -1.
@@ -877,6 +916,10 @@ pub fn check(
     stage: Option<&Shared>,
     sprites: &Sprites,
 ) -> Result<Script> {
+    if let Some(ast::Item::Import(path)) = items.iter().find(|item| matches!(item, ast::Item::Import(_))) {
+        return fail(path.span, "only the scripts of a project can import files");
+    }
+    let items = &labels::in_order(items, library, stage)?;
     let declared = items.iter().filter_map(|item| match item {
         ast::Item::Function(function) => Some(function.name.text.as_str()),
         _ => None,
@@ -934,6 +977,9 @@ pub fn check(
         clone_values: Vec::new(),
         kept_clone_values: Vec::new(),
         plain_clones: BTreeSet::new(),
+        enum_lists: BTreeMap::new(),
+        warnings: Vec::new(),
+        item_uses: Vec::new(),
     };
     for item in library {
         match item {
@@ -1073,7 +1119,17 @@ pub fn check(
     let uncalled = checker.uncalled_generics();
     let clone_values = checker.clone_values.iter().map(|(ty, _)| checker.type_name(*ty)).collect();
     let Checker {
-        structs, enums, mut variables, mut functions, sent, received, names, statement_calls, ..
+        structs,
+        enums,
+        mut variables,
+        mut functions,
+        sent,
+        received,
+        names,
+        statement_calls,
+        warnings,
+        item_uses,
+        ..
     } = checker;
     order::arrange(&mut functions, &mut variables, &mut events);
     let shared = Shared { structs, enums, items: shared };
@@ -1089,6 +1145,8 @@ pub fn check(
         shared,
         uncalled,
         unused_structs,
+        warnings,
+        item_uses,
         structs_from_stage,
         statement_calls,
     })
@@ -1164,6 +1222,10 @@ struct Checker<'a> {
     kept_clone_values: Vec<Vec<VarId>>,
     /// The functions of the stage that create a clone without values.
     plain_clones: BTreeSet<usize>,
+    /// The lists with the values of enums that something goes through or looks into, by position.
+    enum_lists: BTreeMap<usize, VarId>,
+    warnings: Vec<Warning>,
+    item_uses: Vec<ItemUse>,
     sprites: &'a Sprites,
 }
 
@@ -1612,6 +1674,9 @@ impl Checker<'_> {
                 if let Some(index) = self.find_struct(&call.name.text) {
                     return Some((Ty::Struct(index), false));
                 }
+                if let Some(index) = self.enum_called(call) {
+                    return Some((Ty::Enum(index), false));
+                }
                 if self.is_list_call(call) {
                     return None;
                 }
@@ -1639,6 +1704,9 @@ impl Checker<'_> {
                 let returned: Vec<(Ty, bool)> = returned.collect();
                 let with_lists = returned.iter().find(|(ty, is_list)| *is_list || self.has_lists(*ty));
                 with_lists.or(returned.first()).copied()
+            }
+            ast::ExprKind::Choose { yes, .. } => {
+                self.shape(yes).filter(|(ty, is_list)| !is_list && !self.has_lists(*ty))
             }
             _ => None,
         }
@@ -1831,6 +1899,7 @@ impl Checker<'_> {
             signature,
             params: parts,
             types,
+            names: function.params.iter().map(|param| param.name.text.clone()).collect(),
             defaults,
             places,
             instance: String::new(),
@@ -1902,10 +1971,13 @@ impl Checker<'_> {
         let outside = self.visible.len();
         let Signature { params, places, .. } = &self.signatures[id.0];
         self.visible.extend(places);
+        // Scratch cannot change what a block is given, so these parameters are only where a variable starts from.
+        let (changed, params): (Vec<Param>, Vec<Param>) =
+            params.iter().cloned().partition(|param| function.changed.contains(&param.name));
         self.current = Some(Current {
             id,
             name: name.text.clone(),
-            params: params.clone(),
+            params,
             returns: self.functions[id.0].returns,
             returns_list: self.functions[id.0].returns_list,
             is_binding: function.stdcall,
@@ -1915,14 +1987,19 @@ impl Checker<'_> {
         self.calls.clear();
         self.pauses = false;
         self.needs_refresh = None;
-        let names = self.names.len();
+        let (names, sent) = (self.names.len(), self.sent.len());
         let body = if function.stdcall {
             let hook = self.binding(function)?;
             // Scripts know the function, and not the block behind it.
             self.needs_refresh = self.needs_refresh.take().map(|_| name.text.clone());
             FunctionBody::Binding(hook)
         } else {
-            let statements = self.block(&function.body)?;
+            let mut statements = Vec::new();
+            for Param { name, ty, start } in changed {
+                let value = param_value(ty, start..start + self.types(ty).len());
+                statements.push(Stmt::Set(self.declare(&name, ty, false, Scope::Function(id)), value, None));
+            }
+            statements.append(&mut self.block(&function.body)?);
             if let Some(ty) = self.functions[id.0].returns
                 && !always_returns(&statements)
             {
@@ -1937,6 +2014,9 @@ impl Checker<'_> {
         // Versions of functions for every type have set theirs already.
         for name in self.names[names..].iter_mut().filter(|name| name.function.is_none()) {
             (name.function, name.from_stage) = (Some(function.name.span), self.from_stage);
+        }
+        for message in self.sent[sent..].iter_mut().filter(|message| message.function.is_none()) {
+            message.function = Some(function.name.span);
         }
         let Current { mut sprite_only, .. } = self.current.take().expect("it was set above");
         if function.stdcall {
@@ -2443,6 +2523,7 @@ impl Checker<'_> {
                     name,
                     values: Vec::new(),
                     span: arg.span,
+                    function: None,
                     from_stage: false,
                 });
                 Event::Received(text.clone())
@@ -2678,19 +2759,6 @@ impl Checker<'_> {
             }
             StmtKind::Assign { place: ast::Place { path, index: None, .. }, op, value } => {
                 let ast::Path { name, fields } = path;
-                if self.find_param(&name.text).is_some() {
-                    let ty = self.find_param(&name.text).map(|param| self.type_name(param.ty));
-                    let hint = format!(
-                        "to change what the function is given, take it as `ref {} {}`",
-                        ty.unwrap_or_default(),
-                        name.text
-                    );
-                    let mut message = format!("cannot assign to parameter `{}`; {hint}", name.text);
-                    if !fields.is_empty() {
-                        message += &format!(", and to change a copy, start with `let copy = {};`", name.text);
-                    }
-                    return fail(name.span, message);
-                }
                 self.check_can_change(name)?;
                 self.check_item_first(&path.expr())?;
                 if self.sprite_named(&name.text).is_some() {
@@ -2776,7 +2844,9 @@ impl Checker<'_> {
             StmtKind::Call(call) if self.is_show(call) => self.show(call)?,
             StmtKind::Call(call) if self.is_send(call) => self.send(call)?,
             StmtKind::Call(call)
-                if self.find_struct(&call.name.text).is_some() || self.built_in(call)?.is_some() =>
+                if self.find_struct(&call.name.text).is_some()
+                    || self.enum_called(call).is_some()
+                    || self.built_in(call)?.is_some() =>
             {
                 return fail(call.name.span, format!("the value of `{}` is not used", call.name.text));
             }
@@ -2820,6 +2890,25 @@ impl Checker<'_> {
                 self.pauses = true;
                 Stmt::While(self.expect(condition, Type::Bool)?, self.block(body)?)
             }
+            StmtKind::DoWhile { body, condition } => {
+                self.pauses = true;
+                let outside = self.visible.len();
+                let again = self.declare("again", Ty::One(Type::Bool), false, self.scope());
+                let body = self.block(body)?;
+                let set = |value| Box::new(Stmt::Set(again.clone(), Operand::One(value), None));
+                let condition = self.apart_value(|checker| {
+                    checker.expect(&checker.moved(condition), Type::Bool).map(Operand::One)
+                })?;
+                let checked = Stmt::For {
+                    start: set(Expr::Bool(true)),
+                    condition: Expr::Variable(again[0]),
+                    step: set(condition.one()),
+                    body,
+                    is_own: true,
+                };
+                self.visible.truncate(outside);
+                checked
+            }
             StmtKind::For { start, condition, step, body } => {
                 self.pauses = true;
                 // The variable is there for the whole loop, but not after it.
@@ -2861,7 +2950,7 @@ impl Checker<'_> {
             }
             StmtKind::Switch { value, cases, otherwise } => {
                 let outside = self.visible.len();
-                self.switch(value, cases, otherwise, out)?;
+                self.switch(value, cases, otherwise.as_deref(), out)?;
                 self.visible.truncate(outside);
                 return Ok(());
             }
@@ -2893,7 +2982,11 @@ impl Checker<'_> {
         body: &[ast::Stmt],
         out: &mut Vec<Stmt>,
     ) -> Result<()> {
-        if !self.looks_like_list(list) {
+        let values = match &list.kind {
+            ast::ExprKind::Variable(name) => self.enum_named(name),
+            _ => None,
+        };
+        if !self.looks_like_list(list) && values.is_none() {
             return match self.value(list)? {
                 (Operand::One(text), Ty::One(Type::Str)) => self.for_each_letter(name, ty, text, body, out),
                 (_, found) => {
@@ -2904,13 +2997,15 @@ impl Checker<'_> {
         }
         let scope = self.new_name(name)?;
         let path = list.path();
-        let known = path.as_ref().and_then(|path| match self.list_at(path) {
+        let values = values.map(|index| (vec![self.enum_list(index)], Ty::Enum(index), true));
+        let known = path.as_ref().filter(|_| values.is_none()).and_then(|path| match self.list_at(path) {
             Some(ListAt { lists, ty, .. }) => Some((lists, ty, true)),
             None => match self.value(list) {
                 Ok((Operand::Struct(StructValue::Variables(ids)), ty)) => Some((ids, ty, false)),
                 _ => None,
             },
         });
+        let known = values.or(known);
         // `item` is the type of its items, which are lists if it is not a list of plain values.
         let (ids, ty_of_list, is_flat) = match known {
             Some(known) => known,
@@ -2959,6 +3054,89 @@ impl Checker<'_> {
             is_own: true,
         });
         Ok(())
+    }
+
+    /// A list with all values of this enum.
+    fn enum_list(&mut self, index: usize) -> VarId {
+        if let Some(id) = self.enum_lists.get(&index) {
+            return *id;
+        }
+        let Enum { name, values } = &self.enums[index];
+        let (name, values) = (format!("{name} values"), values.iter().cloned().map(Expr::Text).collect());
+        let id = self.scratch_variable(&name, Type::Str, true, Scope::TopLevel);
+        self.variables[id.0].is_constant = true;
+        self.variables[id.0].is_enum = true;
+        self.initial.push((id, Initial::List(values)));
+        self.enum_lists.insert(index, id);
+        id
+    }
+
+    /// `Name(text, other)`, which is the value of an enum with this name, or `other` if there is none. Like Scratch, this
+    /// ignores upper and lower case.
+    fn enum_value(&mut self, call: &ast::Call, index: usize) -> Result<Operand> {
+        let Enum { name, values } = &self.enums[index];
+        let (name, values) = (name.clone(), values.clone());
+        let (text, other) = match &call.args[..] {
+            [text] => (text, None),
+            [text, other] => (text, Some(other)),
+            _ => {
+                let message =
+                    format!("`{name}` needs a text here, as in `{name}(text, {name}.{})`", values[0]);
+                return fail(call.name.span, message);
+            }
+        };
+        let value = self.value(text)?;
+        if value.1 == Ty::Enum(index) {
+            return fail(text.span, format!("this is a {name} already"));
+        }
+        let value = self.expected(text, value, Type::Str)?;
+        let other = match other {
+            Some(other) => Some(self.apart_value(|checker| checker.expect_any(other, Ty::Enum(index)))?),
+            None => None,
+        };
+        if let Some(Expr::Text(known)) = known(&value) {
+            let found = values.iter().find(|value| value.to_lowercase() == known.to_lowercase());
+            return match (found, other) {
+                (Some(found), _) => Ok(Operand::One(Expr::Text(found.clone()))),
+                (None, Some(other)) => Ok(other),
+                (None, None) => {
+                    let values: Vec<String> = values.iter().map(|value| format!("`{value}`")).collect();
+                    let message =
+                        format!("`{name}` has no value with this name; it has {}", values.join(" and "));
+                    fail(text.span, message)
+                }
+            };
+        }
+        let Some(other) = other else {
+            let message = format!(
+                "this text may not be the name of any value, so `{name}` also needs what to use then, as in \
+                 `{name}({}, {name}.{})`",
+                if text.path().is_some() { text_of(text) } else { "text".into() },
+                values[0]
+            );
+            return fail(call.name.span, message);
+        };
+        let list = self.enum_list(index);
+        // It is needed twice.
+        let (before, value) = if matches!(value, Expr::Variable(_) | Expr::Param(_)) {
+            (Vec::new(), value)
+        } else {
+            let ids = self.temporary(Ty::One(Type::Str), false);
+            let stored = store_in(&ids, vec![(0..1, Source::Value(Operand::One(value)))]);
+            (vec![stored], Expr::Variable(ids[0]))
+        };
+        let search = || Box::new(Operand::One(value.clone()));
+        let is_there = Expr::Contains(vec![list], search(), Search::Scratch);
+        let place = Expr::IndexOf(vec![list], search(), Search::Scratch);
+        let found = Expr::Item(list, Box::new(place));
+        let chosen = Expr::Choose(Box::new(is_there), Box::new(found), Box::new(other.one()));
+        Ok(after(before, Operand::One(chosen)))
+    }
+
+    /// Whether this turns a text into a value of an enum, and of which one.
+    fn enum_called(&self, call: &ast::Call) -> Option<usize> {
+        let name = &call.name.text;
+        self.find_enum(name).filter(|_| !self.declared.contains(name.as_str()) && !self.is_replaced(name))
     }
 
     /// Fails if the type in front of the name in a `for` loop is not the one of the `items`.
@@ -3023,7 +3201,7 @@ impl Checker<'_> {
         &mut self,
         value: &ast::Expr,
         cases: &[ast::Case],
-        otherwise: &[ast::Stmt],
+        otherwise: Option<&[ast::Stmt]>,
         out: &mut Vec<Stmt>,
     ) -> Result<()> {
         let value = &*self.moved(value);
@@ -3077,14 +3255,28 @@ impl Checker<'_> {
             }
             branches.push((condition.expect("the parser wants a value"), self.block(&case.body)?));
         }
-        let mut rest = self.block(otherwise)?;
+        let mut rest = self.block(otherwise.unwrap_or_default())?;
         // If there is a `case` for each value of an enum, it has to be one of them.
         if let Ty::Enum(index) = ty
-            && otherwise.is_empty()
-            && known.len() == self.enums[index].values.len()
+            && otherwise.is_none_or(<[ast::Stmt]>::is_empty)
             && are_known
         {
-            (_, rest) = branches.pop().expect("there is one for each value");
+            let has_case = |value: &String| {
+                known.iter().any(|case| matches!(&case[..], [Expr::Text(text)] if text == value))
+            };
+            let name = &self.enums[index].name;
+            let missing = self.enums[index].values.iter().filter(|value| !has_case(value));
+            let missing: Vec<String> = missing.map(|value| format!("`{name}.{value}`")).collect();
+            if missing.is_empty() {
+                (_, rest) = branches.pop().expect("there is one for each value");
+            } else if otherwise.is_none() {
+                let message = format!(
+                    "this `switch` has no `case` for {}; add what is missing, or `else {{ }}` if nothing should \
+                     happen then",
+                    missing.join(" and ")
+                );
+                self.warnings.push(Warning { message, span: value.span, from_stage: self.from_stage });
+            }
         }
         for (condition, body) in branches.into_iter().rev() {
             rest = vec![Stmt::If(condition, body, rest)];
@@ -3120,7 +3312,7 @@ impl Checker<'_> {
                     );
                     return fail(list.span(), message);
                 }
-                let index = self.list_index(&name, index)?;
+                let index = self.item_index(grid.ends, &name, index)?;
                 let row = self.held_list(value, grid.item)?;
                 let args = vec![RowArg::Value(Operand::One(index)), RowArg::List(row.ids)];
                 return Ok(self.row_call("replace_row", &grid, args, list.span()));
@@ -3134,7 +3326,8 @@ impl Checker<'_> {
                 if let Some(column) = column {
                     return fail(list.span().to(column.span), self.no_list(&format!("{name}[...]"), ty));
                 }
-                (lists, ty, self.list_index(&name, index)?)
+                let index = self.item_index(lists[0], &name, index)?;
+                (lists, ty, index)
             }
         };
         let (range, ty) = self.fields(ty, fields)?;
@@ -3154,7 +3347,7 @@ impl Checker<'_> {
 
     /// The index of an item among the ones of all rows. `name` is the list of lists.
     fn cell(&mut self, grid: &Grid, name: &str, row: &ast::Expr, column: &ast::Expr) -> Result<Expr> {
-        let row = self.list_index(name, row)?;
+        let row = self.item_index(grid.ends, name, row)?;
         let column = self.list_index(&format!("{name}[...]"), column)?;
         Ok(Expr::Cell(grid.ends, Box::new(row), Box::new(column)))
     }
@@ -3257,7 +3450,7 @@ impl Checker<'_> {
             }
             ast::ExprKind::Item { list, index } if self.looks_like_grid(list) => {
                 let grid = self.grid(list, &[index])?;
-                let index = self.list_index(&text_of(list), index)?;
+                let index = self.item_index(grid.ends, &text_of(list), index)?;
                 let ids = self.temporary(grid.item, true);
                 let args = vec![RowArg::Value(Operand::One(index)), RowArg::List(ids.clone())];
                 let copy = self.row_call("copy_row", &grid, args, expr.span);
@@ -3421,6 +3614,59 @@ impl Checker<'_> {
     /// What each part of a variable becomes if it gets a whole list, or a struct with lists in it. Also returns its
     /// type, and whether it is a list of these. Nothing if this is another value. `ty` and `is_list` are the ones that
     /// are written in front of its name.
+    /// Checks a value that may not be worked out, or more than once, together with what has to run before it.
+    fn apart_value(&mut self, check: impl FnOnce(&mut Self) -> Result<Operand>) -> Result<Operand> {
+        let (before, value) = self.capture(check)?;
+        Ok(after(before, value))
+    }
+
+    /// `condition ? yes : no`. The span is the one of all of it.
+    fn choose(
+        &mut self,
+        condition: &ast::Expr,
+        [yes, no]: [&ast::Expr; 2],
+        span: Span,
+    ) -> Result<(Operand, Ty)> {
+        const NO_LISTS: &str = "`? :` cannot choose a list, or anything with a list in it; use an `if`";
+        if self.looks_like_list(yes) || self.looks_like_list(no) {
+            return fail(span, NO_LISTS);
+        }
+        let condition = self.expect(condition, Type::Bool)?;
+        let mut check = |side: &ast::Expr| {
+            let mut ty = Ty::One(Type::Num);
+            let value = self.apart_value(|checker| {
+                let (value, found) = checker.value(side)?;
+                ty = found;
+                Ok(value)
+            })?;
+            Ok((value, ty))
+        };
+        let (checked_yes, checked_no) = (check(yes)?, check(no)?);
+        let ty = if is_raw_block(yes) { checked_no.1 } else { checked_yes.1 };
+        if checked_no.1 != ty && !is_raw_block(no) {
+            let (expected, found) = (self.type_name(ty), self.type_name(checked_no.1));
+            let message = format!(
+                "both values around the `:` need the same type, and this is a {found}, but the first one is a \
+                 {expected}"
+            );
+            return fail(no.span, message);
+        }
+        if self.has_lists(ty) {
+            return fail(span, NO_LISTS);
+        }
+        if let Some(Expr::Bool(is_yes)) = known(&condition) {
+            return Ok((if is_yes { checked_yes.0 } else { checked_no.0 }, ty));
+        }
+        let condition = Box::new(condition);
+        let value = match (checked_yes.0, checked_no.0) {
+            (Operand::Struct(yes), Operand::Struct(no)) => {
+                Operand::Struct(StructValue::Choose(condition, Box::new(yes), Box::new(no)))
+            }
+            (yes, no) => Operand::One(Expr::Choose(condition, Box::new(yes.one()), Box::new(no.one()))),
+        };
+        Ok((value, ty))
+    }
+
     fn whole(
         &mut self,
         name: &ast::Name,
@@ -3691,6 +3937,23 @@ impl Checker<'_> {
         Ok(checked)
     }
 
+    /// The same, and remembers it if it is known. `counted` is the Scratch list with as many items.
+    fn item_index(&mut self, counted: VarId, name: &str, index: &ast::Expr) -> Result<Expr> {
+        let checked = self.list_index(name, index)?;
+        if let Some(Expr::Number(number)) = known(&checked).filter(|_| !self.in_library) {
+            self.item_uses.push(ItemUse {
+                list: counted,
+                // Without the field of its items, if this is only about one.
+                name: name.split(". ").next().unwrap_or(name).into(),
+                // As Scratch does.
+                index: number.floor() as usize,
+                span: index.span,
+                from_stage: self.from_stage,
+            });
+        }
+        Ok(checked)
+    }
+
     /// Whether the script or the stage has a function with this name, which is then used instead of a built-in one that
     /// is not in the library.
     fn is_replaced(&self, name: &str) -> bool {
@@ -3866,7 +4129,10 @@ impl Checker<'_> {
                     ("insert", [index, value]) => {
                         Stmt::Insert(lists, self.list_index(&name, index)?, self.expect_any(value, ty)?)
                     }
-                    ("remove", [index]) => Stmt::Remove(lists, self.list_index(&name, index)?),
+                    ("remove", [index]) => {
+                        let index = self.item_index(lists[0], &name, index)?;
+                        Stmt::Remove(lists, index)
+                    }
                     _ => Stmt::Fill(lists, Vec::new()),
                 });
             };
@@ -3876,7 +4142,9 @@ impl Checker<'_> {
                     let index = self.list_index(&name, index)?;
                     ("insert_row", vec![number(index), RowArg::List(self.held_list(row, grid.item)?.ids)])
                 }
-                ("remove", [index]) => ("remove_row", vec![number(self.list_index(&name, index)?)]),
+                ("remove", [index]) => {
+                    ("remove_row", vec![number(self.item_index(grid.ends, &name, index)?)])
+                }
                 _ => {
                     let empty = |ids| Stored { ids, value: Source::Items(Vec::new()) };
                     return Ok(Stmt::Store(vec![empty(grid.items), empty(vec![grid.ends])]));
@@ -4181,6 +4449,9 @@ impl Checker<'_> {
                     return Ok((self.new_struct(call, index)?, Ty::Struct(index)));
                 }
                 self.check_labels(call)?;
+                if let Some(index) = self.enum_called(call) {
+                    return Ok((self.enum_value(call, index)?, Ty::Enum(index)));
+                }
                 if self.is_list_call(call) {
                     let (value, ty) = self.list_value(call)?;
                     return Ok((Operand::One(value), Ty::One(ty)));
@@ -4221,7 +4492,9 @@ impl Checker<'_> {
             ExprKind::Negate(operand) => {
                 (Expr::Negate(Box::new(self.expect(operand, Type::Num)?)), Type::Num)
             }
+            ExprKind::Default(value) => return self.seeing_constants(|checker| checker.value(value)),
             ExprKind::Not(operand) => (Expr::Not(Box::new(self.expect(operand, Type::Bool)?)), Type::Bool),
+            ExprKind::Choose { condition, yes, no } => return self.choose(condition, [yes, no], expr.span),
             ExprKind::Binary { op, left, right } => {
                 if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
                     (self.equality(*op, left, right)?, Type::Bool)
@@ -4379,7 +4652,7 @@ impl Checker<'_> {
             && self.list_at(&path).is_some()
         {
             let (lists, ty) = self.list_variable(&path)?;
-            let index = Box::new(self.list_index(&text_of(list), index)?);
+            let index = Box::new(self.item_index(lists[0], &text_of(list), index)?);
             return Ok((item_of(&lists, index, ty), ty));
         }
         if !self.looks_like_list(list) {
@@ -4396,7 +4669,7 @@ impl Checker<'_> {
             let held = checker.held(list, None)?;
             Ok(if has_call(index) { checker.keep(held) } else { held })
         })?;
-        let index = Box::new(self.list_index(&text_of(list), index)?);
+        let index = Box::new(self.item_index(held.ids[0], &text_of(list), index)?);
         Ok((after(before, item_of(&held.ids, index, held.ty)), held.ty))
     }
 
@@ -4416,11 +4689,7 @@ impl Checker<'_> {
     /// The value of a parameter or variable.
     fn named_value(&self, name: &str, span: Span) -> Result<(Operand, Ty)> {
         if let Some(&Param { ty, start, .. }) = self.find_param(name) {
-            let value = match ty {
-                Ty::Struct(_) => Operand::Struct(StructValue::Params(start..start + self.types(ty).len())),
-                _ => Operand::One(Expr::Param(start)),
-            };
-            return Ok((value, ty));
+            return Ok((param_value(ty, start..start + self.types(ty).len()), ty));
         }
         let Some(binding) = self.find_variable(name) else {
             return fail(span, self.missing_variable(name));
@@ -4641,15 +4910,21 @@ impl Checker<'_> {
         }
     }
 
-    /// Fails if a call to a function has the names of fields in it.
+    /// Fails if a call to something that has no parameters has names in it.
     fn check_labels(&self, call: &ast::Call) -> Result<()> {
-        match call.labels.iter().flatten().next() {
-            Some(label) if !self.declared_structs.contains_key(call.name.text.as_str()) => {
-                let message = "only structs take names in front of their values, as in `Point(x: 1, y: 2)`";
-                fail(label.span, message)
-            }
-            _ => Ok(()),
+        let Some(label) = call.labels.iter().flatten().next() else { return Ok(()) };
+        let name = call.name.text.as_str();
+        let is_built_in = self.is_list_call(call)
+            || self.enum_called(call).is_some()
+            || self.is_wait(call)
+            || self.is_show(call)
+            || self.is_send(call)
+            || self.is_create_clone(call)
+            || ["num", "str", "is_num", HOOK_VOID, HOOK_RETURN].contains(&name);
+        if !is_built_in {
+            return Ok(());
         }
+        fail(label.span, format!("`{name}` is a part of the language, which takes its values without names"))
     }
 
     /// `==` or `!=`. Two texts are only equal if they are exactly the same, though Scratch would say that "07" is "7"
@@ -4954,8 +5229,9 @@ impl Checker<'_> {
         }
         if SHOW_FUNCTIONS.contains(&name.text.as_str())
             && self.find_function(&name.text, &types).is_none()
-            && let [Taken { ty: ty @ (Ty::Struct(_) | Ty::Enum(_)), kind: TakenKind::Value }, rest @ ..] =
-                &types[..]
+            && let [taken, rest @ ..] = &types[..]
+            && let Taken { ty: ty @ (Ty::Struct(_) | Ty::Enum(_) | Ty::One(Type::Bool)), .. } = taken
+            && taken.kind == TakenKind::Value
         {
             let text = Taken { ty: Ty::One(Type::Str), kind: TakenKind::Value };
             let as_text: Vec<Taken> = std::iter::once(&text).chain(rest).copied().collect();
@@ -5036,6 +5312,15 @@ impl Checker<'_> {
             }
             return fail(name.span, message);
         };
+        for (label, param) in call.labels.iter().zip(&self.functions[id.0].names) {
+            if let Some(label) = label.as_ref().filter(|label| label.text != *param) {
+                let message = format!(
+                    "the values fit `{}`, but its parameter here is `{param}`, and not `{}`",
+                    self.functions[id.0].signature, label.text
+                );
+                return fail(label.span, message);
+            }
+        }
         if self.functions[id.0].is_text_search()
             && let [Operand::One(text), Operand::One(part)] = &args[..]
             && (has_no_case(text) || has_no_case(part))
@@ -5377,6 +5662,7 @@ impl Checker<'_> {
                 scope,
                 kept: None,
                 is_constant: false,
+                is_enum: false,
             });
         }
         VarId(ended.unwrap_or(self.variables.len() - 1))
@@ -5398,7 +5684,8 @@ impl Checker<'_> {
         }
         if let Some(index) = self.find_enum(name) {
             return format!(
-                "`{name}` is an enum; use one of its values, as in `{}`",
+                "`{name}` is an enum; use one of its values, as in `{}`, or go through all of them with \
+                 `for (let value in {name}) {{ }}`",
                 self.enum_example(index)
             );
         }
@@ -5553,6 +5840,14 @@ fn after(statements: Vec<Stmt>, value: Operand) -> Operand {
     }
 }
 
+/// The value of a parameter that takes up these in Scratch.
+fn param_value(ty: Ty, range: Range<usize>) -> Operand {
+    match ty {
+        Ty::Struct(_) => Operand::Struct(StructValue::Params(range)),
+        _ => Operand::One(Expr::Param(range.start)),
+    }
+}
+
 /// The value of a variable that these hold.
 fn variables(ids: &[VarId], ty: Ty) -> Operand {
     match ty {
@@ -5616,6 +5911,8 @@ fn has_call(expr: &ast::Expr) -> bool {
         ast::ExprKind::Call(_) => true,
         ast::ExprKind::Negate(value) | ast::ExprKind::Not(value) => has_call(value),
         ast::ExprKind::Binary { left, right, .. } => has_call(left) || has_call(right),
+        ast::ExprKind::Default(value) => has_call(value),
+        ast::ExprKind::Choose { condition, yes, no } => [condition, yes, no].into_iter().any(|e| has_call(e)),
     }
 }
 
@@ -5813,7 +6110,13 @@ fn note_name(
     span: Span,
 ) {
     if let SlotKind::Message = slot {
-        sent.push(MessageUse { name: written_parts(value), values: Vec::new(), span, from_stage: false });
+        sent.push(MessageUse {
+            name: written_parts(value),
+            values: Vec::new(),
+            span,
+            function: None,
+            from_stage: false,
+        });
     }
     let Expr::Text(name) = value else { return };
     if let SlotKind::Menu(menu, _) = slot

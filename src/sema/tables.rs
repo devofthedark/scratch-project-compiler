@@ -282,8 +282,8 @@ impl Checker<'_> {
     }
 
     /// The number of an item, for several uses.
-    fn kept_index(&mut self, list: &str, index: &ast::Expr) -> Result<Expr> {
-        let index = self.list_index(list, index)?;
+    fn kept_index(&mut self, (ty, ids): (Ty, &[VarId]), list: &str, index: &ast::Expr) -> Result<Expr> {
+        let index = self.item_index(self.counted(ty, ids), list, index)?;
         Ok(self.fixed(index))
     }
 
@@ -306,7 +306,7 @@ impl Checker<'_> {
         let item = self.table_item(ty).expect("it is a list of structs");
         let held = self.held(list, None)?;
         let held = if has_call(index) { self.keep(held) } else { held };
-        let index = self.kept_index(&text_of(list), index)?;
+        let index = self.kept_index((ty, &held.ids), &text_of(list), index)?;
         let ids = self.temporary(item, false);
         let mut statements = self.read_item(ty, &held.ids, &index, &ids, expr.span);
         self.before.append(&mut statements);
@@ -345,10 +345,11 @@ impl Checker<'_> {
         let change = match (call.name.text.as_str(), args) {
             ("add", [value]) => Change::Add(self.new_item(value, item)?),
             ("insert", [index, value]) => {
-                let index = self.kept_index(&name, index)?;
+                let index = self.list_index(&name, index)?;
+                let index = self.fixed(index);
                 Change::Insert(index, self.new_item(value, item)?)
             }
-            ("remove", [index]) => Change::Remove(self.kept_index(&name, index)?),
+            ("remove", [index]) => Change::Remove(self.kept_index((ty, &list), &name, index)?),
             _ => Change::Clear,
         };
         Ok(Some(self.change(ty, &list, change, call.name.span)))
@@ -373,7 +374,7 @@ impl Checker<'_> {
             self.check_changes_number(item, path.span(), &format!("{name}[...]"))?;
         }
         let ids = self.held(&list, None)?.ids;
-        let index = self.kept_index(&name, index)?;
+        let index = self.kept_index((ty, &ids), &name, index)?;
         let parts = self.new_item(value, item)?;
         Ok(Some(self.change(ty, &ids, Change::Replace(index, parts), path.span())))
     }
@@ -489,7 +490,7 @@ impl Checker<'_> {
     }
 
     fn move_index(&self, expr: &ast::Expr) -> ast::Expr {
-        use ast::ExprKind::{Binary, Call, Field, Item, List, Negate, Not};
+        use ast::ExprKind::{Binary, Call, Choose, Field, Item, List, Negate, Not};
         let mut expr = expr.clone();
         match &mut expr.kind {
             List(items) => items.iter_mut().for_each(|item| *item = self.move_index(item)),
@@ -498,6 +499,11 @@ impl Checker<'_> {
             Binary { left, right, .. } => {
                 **left = self.move_index(left);
                 **right = self.move_index(right);
+            }
+            Choose { condition, yes, no } => {
+                for value in [condition, yes, no] {
+                    **value = self.move_index(value);
+                }
             }
             Item { list, index } => {
                 **list = self.move_index(list);
