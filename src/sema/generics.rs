@@ -7,7 +7,7 @@ use super::{
     BUILT_IN, Checker, FunctionId, LIST_FUNCTIONS, SHARED_BY_STAGE, Taken, Ty, Type, check_reserved,
 };
 use crate::diagnostics::{Diagnostic, Result, Span, fail};
-use crate::syntax::ast::{self, BinaryOp, ExprKind, TypeName};
+use crate::syntax::ast::{self, BinaryOp, ExprKind, Home, TypeName};
 
 /// What goes in front of the types in a message about the code of a version.
 const HERE: &str = "; here, ";
@@ -15,11 +15,17 @@ const HERE: &str = "; here, ";
 /// A function for every type.
 pub(super) struct Generic {
     function: ast::Function,
-    from_stage: bool,
+    pub from_stage: bool,
     /// The variables that it can use.
     visible: Vec<usize>,
     /// By the types that it is for.
     versions: Vec<(Vec<Ty>, FunctionId)>,
+}
+
+impl Generic {
+    pub(super) fn home(&self) -> Home {
+        self.function.home
+    }
 }
 
 /// What the types of a function stand for, as far as that is known.
@@ -34,7 +40,7 @@ impl Checker<'_> {
             let message = format!("`{}` is built in, so a function cannot have that name", name.text);
             return fail(name.span, message);
         }
-        if self.find_struct(&name.text).is_some() {
+        if self.structs.iter().any(|other| other.name == name.text && other.home.clashes(self.home)) {
             return fail(name.span, format!("there is a struct `{}`{SHARED_BY_STAGE}", name.text));
         }
         if function.stdcall {
@@ -75,15 +81,20 @@ impl Checker<'_> {
         let is_same = |other: &&Generic| {
             other.function.name.text == name.text
                 && other.from_stage == self.from_stage
+                && other.home().clashes(self.home)
                 && other.function.params.len() == function.params.len()
         };
-        if self.generics.iter().any(|other| is_same(&other)) {
-            let message =
-                format!("there is a function `{}` for every type with as many parameters already", name.text);
+        if let Some(other) = self.generics.iter().find(is_same) {
+            let message = format!(
+                "there is a function `{}` for every type with as many parameters already{}",
+                name.text,
+                self.other_file_hint(other.home())
+            );
             return fail(name.span, message);
         }
         self.create_list_types();
-        let (function, visible) = (function.clone(), self.visible.clone());
+        let (mut function, visible) = (function.clone(), self.visible.clone());
+        function.home = self.home;
         self.generics.push(Generic { function, from_stage: self.from_stage, visible, versions: Vec::new() });
         Ok(())
     }
@@ -109,10 +120,16 @@ impl Checker<'_> {
         let named = (0..self.generics.len()).filter(|index| {
             let generic = &self.generics[*index];
             // What comes from the stage does not know the ones of a sprite.
-            generic.function.name.text == name && !self.in_library && (generic.from_stage || !self.from_stage)
+            generic.function.name.text == name
+                && generic.home().is_for(self.file())
+                && !self.in_library
+                && (generic.from_stage || !self.from_stage)
         });
         let mut named: Vec<usize> = named.collect();
-        named.sort_by_key(|index| self.generics[*index].from_stage);
+        named.sort_by_key(|index| {
+            let generic = &self.generics[*index];
+            (!generic.home().is_private, generic.from_stage)
+        });
         named
     }
 
@@ -181,18 +198,19 @@ impl Checker<'_> {
         true
     }
 
-    /// The version of a function for every type that fits a call with these types.
+    /// The version of a function for every type that fits a call with these types, if that comes before a function that
+    /// is only for these.
     pub(super) fn generic_version(
         &mut self,
         name: &str,
         args: &[Taken],
         call: Span,
-        own_only: bool,
+        comes_first: impl Fn(&Generic) -> bool,
     ) -> Result<Option<FunctionId>> {
         for index in self.generics_named(name) {
-            let Generic { function, from_stage, .. } = &self.generics[index];
-            let (params, from_stage) = (&function.params, *from_stage);
-            if from_stage && own_only
+            let Generic { function, .. } = &self.generics[index];
+            let params = &function.params;
+            if !comes_first(&self.generics[index])
                 || params.len() < args.len()
                 || params[args.len()..].iter().any(|param| param.default.is_none())
             {
@@ -233,6 +251,7 @@ impl Checker<'_> {
         let (function, from_stage, visible) = (function.clone(), *from_stage, visible.clone());
         let names = function.types.iter().map(|name| name.text.clone()).zip(types.iter().copied()).collect();
         let sent = self.sent.len();
+        let home = std::mem::replace(&mut self.home, function.home);
         let made = self.apart(names, visible, (false, from_stage), |checker| {
             for (param, arg) in function.params.iter().zip(args) {
                 let (ty, is_list) = checker.written_type(&param.ty, param.is_list, param.name.span)?;
@@ -247,6 +266,7 @@ impl Checker<'_> {
             checker.body(&function, id)?;
             Ok(Some(id))
         });
+        self.home = home;
         self.sent[sent..].iter_mut().for_each(|message| message.from_stage |= from_stage);
         made
     }
@@ -331,9 +351,9 @@ impl Checker<'_> {
             let stands_for = name.and_then(|name| function.types.iter().position(|ty| ty.text == name.text));
             let item = match (stands_for, name) {
                 (Some(index), _) => known[index]?,
-                (None, Some(name)) => match self.find_struct(&name.text) {
+                (None, Some(name)) => match self.find_struct_for(function.home.file, &name.text) {
                     Some(index) => Ty::Struct(index),
-                    None => Ty::Enum(self.find_enum(&name.text)?),
+                    None => Ty::Enum(self.find_enum_for(function.home.file, &name.text)?),
                 },
                 (None, None) => match returns {
                     TypeName::Plain(ty) => Ty::One(*ty),
@@ -398,7 +418,7 @@ impl Checker<'_> {
                 _ => self.shape(expr),
             },
             ExprKind::Choose { yes, no, .. } => self.guess(yes).or_else(|| self.guess(no)),
-            ExprKind::Default(value) => self.guess(value),
+            ExprKind::Default(value, _) => self.guess(value),
             ExprKind::Variable(_) => self.shape(expr),
         }
     }

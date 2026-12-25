@@ -173,28 +173,20 @@ impl Loader<'_> {
     }
 }
 
-/// Files that are imported can only have what works the same everywhere.
+/// Only scripts can have code that runs by itself.
 fn check_can_import(item: &Item) -> Result<(), Diagnostic> {
-    let (span, message) = match item {
-        Item::Event(event) => (
+    match item {
+        Item::Event(event) => fail(
             event.name.span,
-            "a file that is imported cannot have `on` blocks; put a function here, and call it from the script"
-                .to_owned(),
+            "a file that is imported cannot have `on` blocks; put a function here, and call it from the script",
         ),
-        Item::Statement(statement) => match &statement.kind {
-            StmtKind::Declare { name, .. } => (
-                name.span,
-                format!(
-                    "a file that is imported cannot have variables; declare `{}` in the script, or make it a `const` \
-                     if it never changes",
-                    name.text
-                ),
-            ),
-            _ => return Ok(()),
-        },
-        _ => return Ok(()),
-    };
-    fail(span, message)
+        Item::Statement(statement, _)
+            if !matches!(statement.kind, StmtKind::Declare { .. } | StmtKind::Constant { .. }) =>
+        {
+            fail(statement.span, "this has to go inside a function, which the script can call")
+        }
+        _ => Ok(()),
+    }
 }
 
 fn join_from(importer: &Path, text: &str) -> PathBuf {

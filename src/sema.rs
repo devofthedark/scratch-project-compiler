@@ -1,6 +1,7 @@
 //! Checks names and types, and resolves every name to the thing it refers to.
 
 mod generics;
+mod homes;
 mod labels;
 mod tables;
 
@@ -9,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use self::generics::Generic;
+use self::homes::{Declaration, Kind, only_elsewhere};
 use self::tables::CopiedItem;
 use crate::blocks::{self, SlotShape};
 use crate::diagnostics::{Result, Span, fail};
@@ -18,7 +20,7 @@ use crate::lost;
 use crate::lower::Operator;
 use crate::order;
 pub use crate::syntax::ast::Type;
-use crate::syntax::ast::{self, BinaryOp, Kept, number_text};
+use crate::syntax::ast::{self, BinaryOp, File, Home, Kept, number_text};
 use crate::syntax::parser::parse;
 
 const HOOK_VOID: &str = "__scratch_stdcall_hook_void";
@@ -164,6 +166,7 @@ enum Ty {
 #[derive(Debug, Clone)]
 struct Struct {
     name: String,
+    home: Home,
     /// Where its name is, in the script that declares it.
     span: Span,
     fields: Vec<Field>,
@@ -179,6 +182,7 @@ struct Struct {
 #[derive(Debug, Clone)]
 struct Enum {
     name: String,
+    home: Home,
     values: Vec<String>,
 }
 
@@ -283,6 +287,10 @@ pub enum Scope {
 #[derive(Debug, Clone)]
 struct Binding {
     name: String,
+    /// What it is called in Scratch. For a struct, this is what the names of its values start with.
+    shown: String,
+    /// Only for what is outside every function and `on` block.
+    home: Option<Home>,
     /// For a list, the type of its items.
     ty: Ty,
     is_list: bool,
@@ -455,13 +463,33 @@ pub struct Shared {
 
 #[derive(Debug)]
 enum SharedItem {
-    /// The name and type of a top-level variable, whether it is a list, and whether it outlasts the green flag.
-    Variable(String, Ty, bool, Option<Kept>),
-    Constant(String, Ty, Operand),
-    /// The same for one with a list in it, and whether it is a list of these.
-    ConstantLists(String, Ty, bool),
+    Variable(SharedVariable),
+    Constant(String, Ty, Operand, Home),
     /// Checked again for every sprite. The blocks of a function have to be in the sprite that uses it.
     Function(ast::Function),
+}
+
+/// A top-level variable, or a constant with a list in it.
+#[derive(Debug)]
+struct SharedVariable {
+    name: String,
+    /// See `Binding::shown`.
+    shown: String,
+    ty: Ty,
+    is_list: bool,
+    kept: Option<Kept>,
+    is_constant: bool,
+    home: Home,
+}
+
+impl SharedItem {
+    fn home(&self) -> Home {
+        match self {
+            SharedItem::Variable(variable) => variable.home,
+            SharedItem::Constant(_, _, _, home) => *home,
+            SharedItem::Function(function) => function.home,
+        }
+    }
 }
 
 /// What scripts can read of the variables of sprites, as in `cat.hp`.
@@ -487,6 +515,8 @@ enum Readable {
     /// The name of an enum that only this sprite knows.
     OwnEnum(String),
     List,
+    /// Something that only one file of the sprite can use.
+    Private,
 }
 
 impl Sprites {
@@ -497,11 +527,19 @@ impl Sprites {
     /// Adds a sprite with what it declares. `stage` has the structs and enums that every script knows.
     pub fn add(&mut self, name: &str, declared: Option<&Shared>, stage: &Shared) {
         let variables = declared.map(|declared| {
-            let variables = declared.items.iter().filter_map(|item| match item {
-                SharedItem::Variable(name, ty, is_list, _) | SharedItem::ConstantLists(name, ty, is_list) => {
+            // Ones for all files come last, so that they replace private ones with the same name.
+            let (private, others): (Vec<_>, Vec<_>) =
+                declared.items.iter().partition(|item| item.home().is_private);
+            let variables = private.into_iter().chain(others).filter_map(|item| match item {
+                SharedItem::Variable(SharedVariable { name, .. }) | SharedItem::Constant(name, ..)
+                    if item.home().is_private =>
+                {
+                    Some((name.clone(), Readable::Private))
+                }
+                SharedItem::Variable(SharedVariable { name, ty, is_list, .. }) => {
                     Some((name.clone(), declared.readable(*ty, *is_list, stage)))
                 }
-                SharedItem::Constant(name, ty, value) => {
+                SharedItem::Constant(name, ty, value, _) => {
                     let readable = match declared.readable(*ty, false, stage) {
                         Readable::Value(ty) => Readable::Constant(ty, value.clone()),
                         Readable::Struct { index: Some(_), .. } => Readable::Constant(*ty, value.clone()),
@@ -624,6 +662,7 @@ pub enum HatInput {
 #[derive(Debug, Clone)]
 pub struct Function {
     pub name: String,
+    home: Home,
     /// Its name and the types it takes, as in `say(str)`.
     pub signature: String,
     /// What it takes in Scratch. A struct is a parameter for each value in it. `places` are not here.
@@ -1024,22 +1063,16 @@ pub fn check(
         return fail(path.span, "only the scripts of a project can import files");
     }
     let items = &labels::in_order(items, library, stage)?;
-    let declared = items.iter().filter_map(|item| match item {
-        ast::Item::Function(function) => Some(function.name.text.as_str()),
-        _ => None,
-    });
-    let declared_variables = items.iter().filter_map(|item| match item {
-        ast::Item::Statement(statement) => match &statement.kind {
-            ast::StmtKind::Declare { name, .. } => Some((name.text.as_str(), false)),
-            ast::StmtKind::Constant { name, .. } => Some((name.text.as_str(), true)),
-            _ => None,
-        },
-        _ => None,
-    });
-    let declared_structs = items.iter().filter_map(|item| match item {
-        ast::Item::Struct(structure) => Some((structure.name.text.as_str(), structure)),
-        _ => None,
-    });
+    let mut declared: BTreeMap<String, Vec<Declaration>> = BTreeMap::new();
+    let mut top_level_names = BTreeSet::new();
+    for declaration in
+        items.iter().filter_map(homes::own).chain(stage.map(homes::private_of_stage).unwrap_or_default())
+    {
+        if declaration.is_shared_variable() {
+            top_level_names.insert(declaration.name.clone());
+        }
+        declared.entry(declaration.name.clone()).or_default().push(declaration);
+    }
     let mut checker = Checker {
         structs: Vec::new(),
         shared_structs: 0,
@@ -1060,9 +1093,9 @@ pub fn check(
         statement_calls: BTreeSet::new(),
         current: None,
         event: None,
-        declared: declared.collect(),
-        declared_variables: declared_variables.collect(),
-        declared_structs: declared_structs.collect(),
+        declared,
+        home: Home::default(),
+        top_level_names,
         is_hoisting: false,
         in_library: true,
         from_stage: false,
@@ -1099,23 +1132,27 @@ pub fn check(
     // After the library, which must not see them.
     if let Some(stage) = stage {
         checker.structs = stage.structs.clone();
+        checker.structs.iter_mut().for_each(|structure| structure.home = structure.home.of_stage());
         checker.shared_structs = stage.structs.len();
         checker.enums = stage.enums.clone();
+        checker.enums.iter_mut().for_each(|enumeration| enumeration.home = enumeration.home.of_stage());
         checker.shared_enums = stage.enums.len();
         checker.from_stage = true;
         let mut functions = Vec::new();
         for item in &stage.items {
+            checker.home = item.home().of_stage();
             match item {
-                SharedItem::Variable(name, ty, is_list, kept) => {
-                    let parts = checker.declare(name, *ty, *is_list, Scope::Stage);
+                SharedItem::Variable(SharedVariable {
+                    name, shown, ty, is_list, kept, is_constant, ..
+                }) => {
+                    let parts = checker.declare_as(name, shown, *ty, *is_list, Scope::Stage);
                     parts.iter().for_each(|id| checker.variables[id.0].kept = *kept);
+                    if *is_constant {
+                        checker.mark_constant();
+                    }
                 }
-                SharedItem::Constant(name, ty, value) => {
+                SharedItem::Constant(name, ty, value, _) => {
                     checker.declare_constant(name, *ty, value.clone(), Scope::Stage);
-                }
-                SharedItem::ConstantLists(name, ty, is_list) => {
-                    checker.declare(name, *ty, *is_list, Scope::Stage);
-                    checker.mark_constant();
                 }
                 SharedItem::Function(function) if !function.types.is_empty() => {
                     checker.declare_generic(function).expect("it is valid in the stage's script");
@@ -1127,6 +1164,7 @@ pub fn check(
             }
         }
         for (function, id, visible) in functions {
+            checker.home = function.home.of_stage();
             checker
                 .seeing(visible, |checker| checker.define_function(function, id))
                 .expect("it is valid in the stage's script");
@@ -1140,19 +1178,27 @@ pub fn check(
     checker.is_hoisting = true;
     for item in items {
         if let ast::Item::Enum(enumeration) = item {
+            checker.home = enumeration.home;
             checker.enumeration(enumeration)?;
         }
     }
     for item in items {
         match item {
-            ast::Item::Struct(structure) => checker.structure(structure)?,
-            ast::Item::Statement(statement) if matches!(statement.kind, ast::StmtKind::Constant { .. }) => {
+            ast::Item::Struct(structure) => {
+                checker.home = structure.home;
+                checker.structure(structure)?;
+            }
+            ast::Item::Statement(statement, home)
+                if matches!(statement.kind, ast::StmtKind::Constant { .. }) =>
+            {
+                checker.home = *home;
                 checker.statement(statement, &mut Vec::new())?;
-                let Binding { name, ty, is_list, constant, .. } =
-                    checker.bindings.last().expect("it was just declared");
-                shared.push(match constant {
-                    Some(value) => SharedItem::Constant(name.clone(), *ty, value.clone()),
-                    None => SharedItem::ConstantLists(name.clone(), *ty, *is_list),
+                let binding = checker.bindings.last().expect("it was just declared");
+                shared.push(match &binding.constant {
+                    Some(value) => {
+                        SharedItem::Constant(binding.name.clone(), binding.ty, value.clone(), *home)
+                    }
+                    None => SharedItem::Variable(checker.shared_variable()),
                 });
             }
             _ => {}
@@ -1165,6 +1211,7 @@ pub fn check(
         _ => None,
     });
     if let Some(event) = cloned.next().filter(|_| !checker.is_stage) {
+        checker.home = event.home;
         checker.declare_clone_values(event, cloned.next().is_some())?;
     }
     let mut initial = Vec::new();
@@ -1173,21 +1220,23 @@ pub fn check(
     for item in items {
         match item {
             ast::Item::Function(function) if !function.types.is_empty() => {
+                checker.home = function.home;
                 checker.declare_generic(function)?;
                 shared.push(SharedItem::Function(function.clone()));
             }
             ast::Item::Function(function) => {
+                checker.home = function.home;
                 functions.push(checker.declare_function(function)?);
                 scripts.push((item, checker.visible.len()));
                 shared.push(SharedItem::Function(function.clone()));
             }
             ast::Item::Event(_) => scripts.push((item, checker.visible.len())),
-            ast::Item::Statement(statement) if !matches!(statement.kind, ast::StmtKind::Constant { .. }) => {
+            ast::Item::Statement(statement, home)
+                if !matches!(statement.kind, ast::StmtKind::Constant { .. }) =>
+            {
+                checker.home = *home;
                 initial.extend(checker.top_level(statement)?);
-                let Binding { name, ty, is_list, parts, .. } =
-                    checker.bindings.last().expect("it was just declared");
-                let kept = checker.variables[parts[0].0].kept;
-                shared.push(SharedItem::Variable(name.clone(), *ty, *is_list, kept));
+                shared.push(SharedItem::Variable(checker.shared_variable()));
             }
             _ => {}
         }
@@ -1200,9 +1249,13 @@ pub fn check(
         checker.seeing(visible, |checker| {
             match item {
                 ast::Item::Function(function) => {
+                    checker.home = function.home;
                     checker.define_function(function, functions.next().expect("it was declared"))?;
                 }
-                ast::Item::Event(event) => events.push(checker.event(event, events.len())?),
+                ast::Item::Event(event) => {
+                    checker.home = event.home;
+                    events.push(checker.event(event, events.len())?);
+                }
                 _ => unreachable!("only these have statements"),
             }
             Ok(())
@@ -1291,12 +1344,13 @@ struct Checker<'a> {
     current: Option<Current>,
     /// The position of the `on` block being checked.
     event: Option<usize>,
-    /// Every function name in the script, including the ones that have not been checked yet.
-    declared: BTreeSet<&'a str>,
-    /// The same for top-level variables, and whether they are constants.
-    declared_variables: BTreeMap<&'a str, bool>,
-    /// The same for structs, with what they are.
-    declared_structs: BTreeMap<&'a str, &'a ast::Struct>,
+    /// Everything outside every function and `on` block by name, also if it comes further down. For a sprite, also what
+    /// is private in the files of the stage.
+    declared: BTreeMap<String, Vec<Declaration<'a>>>,
+    /// The one of the item being checked.
+    home: Home,
+    /// The names in Scratch of the variables outside every function and `on` block, and what these cannot use.
+    top_level_names: BTreeSet<String>,
     /// Whether the structs and constants are being checked, which come before everything else.
     is_hoisting: bool,
     /// Whether the functions being checked are the ones of the library.
@@ -1411,20 +1465,22 @@ impl Checker<'_> {
                 format!("`{}` is built in, so a struct cannot have that name", name.text),
             );
         }
-        if let Some(other) = self.find_struct(&name.text) {
-            let mut message = format!("struct `{}` already exists", name.text);
-            if other < self.shared_structs {
-                message += SHARED_BY_STAGE;
-            }
-            return fail(name.span, message);
+        let mut structs = self.structs.iter().enumerate();
+        if let Some((index, other)) =
+            structs.find(|(_, other)| other.name == name.text && other.home.clashes(self.home))
+        {
+            let is_shared = index < self.shared_structs;
+            let hint = if is_shared { SHARED_BY_STAGE } else { self.other_file_hint(other.home) };
+            return fail(name.span, format!("struct `{}` already exists{hint}", name.text));
         }
-        if self.find_enum(&name.text).is_some() {
+        if self.enums.iter().any(|other| other.name == name.text && other.home.clashes(self.home)) {
             return fail(name.span, format!("there is an enum `{}` already", name.text));
         }
-        if self.functions.iter().any(|function| function.from_stage && function.name == name.text) {
+        let from_stage = self.functions.iter().filter(|function| function.from_stage);
+        if from_stage.into_iter().any(|other| other.name == name.text && other.home.clashes(self.home)) {
             return fail(name.span, format!("there is a function `{}`{SHARED_BY_STAGE}", name.text));
         }
-        if self.declared.contains(name.text.as_str()) {
+        if self.clashes(&name.text, Kind::Function) {
             let message =
                 format!("there is a function `{0}`, but `{0}(...)` also has to create the struct", name.text);
             return fail(name.span, message);
@@ -1487,18 +1543,22 @@ impl Checker<'_> {
         // What the defaults create is only needed if something uses this struct.
         self.created = created;
         let (name, span) = (name.text.clone(), name.span);
-        self.structs.push(Struct { name, span, fields, parts, grid: None, table: None });
+        self.structs.push(Struct { name, home: self.home, span, fields, parts, grid: None, table: None });
         Ok(())
     }
 
     fn enumeration(&mut self, enumeration: &ast::Enum) -> Result<()> {
-        let ast::Enum { name, values } = enumeration;
+        let ast::Enum { name, values, .. } = enumeration;
         check_reserved(name, &["__"])?;
-        if let Some(other) = self.find_enum(&name.text) {
-            let shared = if other < self.shared_enums { SHARED_BY_STAGE } else { "" };
-            return fail(name.span, format!("enum `{}` already exists{shared}", name.text));
+        let mut enums = self.enums.iter().enumerate();
+        if let Some((index, other)) =
+            enums.find(|(_, other)| other.name == name.text && other.home.clashes(self.home))
+        {
+            let is_shared = index < self.shared_enums;
+            let hint = if is_shared { SHARED_BY_STAGE } else { self.other_file_hint(other.home) };
+            return fail(name.span, format!("enum `{}` already exists{hint}", name.text));
         }
-        if self.find_struct(&name.text).is_some() {
+        if self.structs.iter().any(|other| other.name == name.text && other.home.clashes(self.home)) {
             return fail(name.span, format!("there is a struct `{}`{SHARED_BY_STAGE}", name.text));
         }
         for (index, value) in values.iter().enumerate() {
@@ -1518,31 +1578,27 @@ impl Checker<'_> {
             }
         }
         let values = values.iter().map(|value| value.text.clone()).collect();
-        self.enums.push(Enum { name: name.text.clone(), values });
+        self.enums.push(Enum { name: name.text.clone(), home: self.home, values });
         Ok(())
-    }
-
-    fn find_enum(&self, name: &str) -> Option<usize> {
-        self.enums.iter().position(|enumeration| enumeration.name == name)
-    }
-
-    fn find_struct(&self, name: &str) -> Option<usize> {
-        self.structs.iter().position(|structure| structure.name == name)
     }
 
     /// Whether a struct that is declared further down has `other` in it, directly or in one of its structs.
     fn will_contain(&self, name: &str, other: &str) -> bool {
-        let mut waiting = vec![name];
+        let find = |file, name| {
+            let declaration = self.declaration_for(file, name, Kind::Struct)?;
+            declaration.structure
+        };
+        // The current one, which is the only one that is not known yet and that these can lead back to.
+        let Some(other) = find(self.file(), other) else { return false };
+        let mut waiting: Vec<&ast::Struct> = find(self.file(), name).into_iter().collect();
         let mut seen = BTreeSet::new();
-        while let Some(name) = waiting.pop() {
-            if name == other {
+        while let Some(structure) = waiting.pop() {
+            if structure.name.span == other.name.span {
                 return true;
             }
-            if let Some(structure) = self.declared_structs.get(name)
-                && seen.insert(name)
-            {
+            if seen.insert(structure.name.span.start) {
                 let types = structure.fields.iter().filter_map(|field| field.ty.name());
-                waiting.extend(types.map(|ty| ty.text.as_str()));
+                waiting.extend(types.filter_map(|ty| find(structure.home.file, &ty.text)));
             }
         }
         false
@@ -1567,9 +1623,14 @@ impl Checker<'_> {
         }
         match self.find_struct(&name.text) {
             Some(index) => Ok(Ty::Struct(index)),
-            None if self.declared_structs.contains_key(name.text.as_str()) => {
-                fail(name.span, declared_later(&name.text))
+            None if self.declares(&name.text, Kind::Struct) => fail(name.span, declared_later(&name.text)),
+            None if self.is_private_elsewhere(&name.text, &[Kind::Struct, Kind::Enum]) => {
+                fail(name.span, only_elsewhere(&name.text))
             }
+            None if name.text == "private" => fail(
+                name.span,
+                "`private` needs a declaration after it, as in `private num best = 0;` or `private fn f() { }`",
+            ),
             // Without a type behind it, the word itself looks like one.
             None if [Kept::Keep, Kept::Cloud].iter().any(|kept| kept.to_string() == name.text) => fail(
                 name.span,
@@ -1594,6 +1655,7 @@ impl Checker<'_> {
             parts.push(Part { path: " row ends".into(), ty: Type::Num, is_list: true });
             self.structs.push(Struct {
                 name: format!("{}[][]", self.type_name(item)),
+                home: Home::default(),
                 span: Span { start: 0, end: 0 },
                 fields: vec![field("items", item), field("row ends", Ty::One(Type::Num))],
                 parts,
@@ -1814,6 +1876,9 @@ impl Checker<'_> {
                 let is_hidden = self.functions.iter().filter(fits).any(|function| !function.in_library);
                 let functions = self.functions.iter().rev().filter(fits);
                 let functions = functions.filter(|function| !is_hidden || !function.in_library);
+                // A private one comes before the ones of other files.
+                let has_private = self.functions.iter().filter(fits).any(|function| function.home.is_private);
+                let functions = functions.filter(|function| !has_private || function.home.is_private);
                 let returned =
                     functions.filter_map(|function| function.returns.map(|ty| (ty, function.returns_list)));
                 let returned: Vec<(Ty, bool)> = returned.collect();
@@ -1927,7 +1992,8 @@ impl Checker<'_> {
                 format!("`{}` is built in, so a function cannot have that name", name.text),
             );
         }
-        if !self.in_library && self.find_struct(&name.text).is_some() {
+        let is_struct = |other: &Struct| other.name == name.text && other.home.clashes(self.home);
+        if !self.in_library && self.structs.iter().any(is_struct) {
             let message = format!("there is a struct `{}`{SHARED_BY_STAGE}", name.text);
             return fail(name.span, message);
         }
@@ -2015,14 +2081,24 @@ impl Checker<'_> {
         let signature = self.signature(&name.text, &types);
         // A script can hide functions of the library, so that it keeps working when the library gets new ones. That of a
         // sprite can also hide the ones of the stage.
-        let other = self.find_function(&name.text, &types).map(|other| &self.functions[other.0]);
-        let origin = (self.in_library, self.from_stage);
-        if other.is_some_and(|other| (other.in_library, other.from_stage) == origin) {
-            return fail(name.span, format!("function `{signature}` already exists"));
+        // Every file can use what is in the library.
+        let home = if self.in_library { Home::default() } else { self.home };
+        let is_same = |other: &&Function| {
+            !other.is_version
+                && other.name == name.text
+                && (other.in_library, other.from_stage) == (self.in_library, self.from_stage)
+                && other.types.len() == types.len()
+                && other.types.iter().zip(&types).all(|(taken, arg)| taken.fits(*arg))
+                && other.home.clashes(home)
+        };
+        if let Some(other) = self.functions.iter().find(is_same) {
+            let hint = self.other_file_hint(other.home);
+            return fail(name.span, format!("function `{signature}` already exists{hint}"));
         }
         let leaves_lists = returns_list || returns.is_some_and(|ty| self.has_lists(ty));
         self.functions.push(Function {
             name: name.text.clone(),
+            home,
             signature,
             params: parts,
             types,
@@ -2876,6 +2952,9 @@ impl Checker<'_> {
             return fail(name.span, format!("variable `{}` already exists", name.text));
         }
         let scope = self.scope();
+        if scope == Scope::TopLevel {
+            return self.check_top_level_name(name).map(|()| scope);
+        }
         let is_taken = |other: &Scope| *other == scope || matches!(other, Scope::Placeholder(_));
         // A function can hide variables from outside it, so that it does not have to know about them.
         let other = self.find_variable(&name.text).map(|binding| binding.scope);
@@ -3256,7 +3335,7 @@ impl Checker<'_> {
         if let Some(id) = self.enum_lists.get(&index) {
             return *id;
         }
-        let Enum { name, values } = &self.enums[index];
+        let Enum { name, values, .. } = &self.enums[index];
         let (name, values) = (format!("{name} values"), values.iter().cloned().map(Expr::Text).collect());
         let id = self.scratch_variable(&name, Type::Str, true, Scope::TopLevel);
         self.variables[id.0].is_constant = true;
@@ -3269,7 +3348,7 @@ impl Checker<'_> {
     /// `Name(text, other)`, which is the value of an enum with this name, or `other` if there is none. Like Scratch, this
     /// ignores upper and lower case.
     fn enum_value(&mut self, call: &ast::Call, index: usize) -> Result<Operand> {
-        let Enum { name, values } = &self.enums[index];
+        let Enum { name, values, .. } = &self.enums[index];
         let (name, values) = (name.clone(), values.clone());
         let (text, other) = match &call.args[..] {
             [text] => (text, None),
@@ -3331,7 +3410,11 @@ impl Checker<'_> {
     /// Whether this turns a text into a value of an enum, and of which one.
     fn enum_called(&self, call: &ast::Call) -> Option<usize> {
         let name = &call.name.text;
-        self.find_enum(name).filter(|_| !self.declared.contains(name.as_str()) && !self.is_replaced(name))
+        self.find_enum(name).filter(|index| match self.enums[*index].home.is_private {
+            // It hides functions of other files.
+            true => !self.has_private(name, Kind::Function),
+            false => !self.declares(name, Kind::Function) && !self.is_replaced(name),
+        })
     }
 
     /// Fails if the type in front of the name in a `for` loop is not the one of the `items`.
@@ -4159,7 +4242,7 @@ impl Checker<'_> {
             .iter()
             .any(|function| !function.in_library && function.name == name && self.can_see(function))
             || self.is_generic(name)
-            || !self.from_stage && !self.in_library && self.declared.contains(name)
+            || !self.from_stage && !self.in_library && self.declares(name, Kind::Function)
     }
 
     /// Whether this sends a message with values.
@@ -4603,7 +4686,7 @@ impl Checker<'_> {
     }
 
     fn enum_example(&self, index: usize) -> String {
-        let Enum { name, values } = &self.enums[index];
+        let Enum { name, values, .. } = &self.enums[index];
         format!("{name}.{}", values[0])
     }
 
@@ -4710,7 +4793,7 @@ impl Checker<'_> {
                 if let ExprKind::Variable(name) = &object.kind
                     && let Some(index) = self.enum_named(name)
                 {
-                    let Enum { name, values } = &self.enums[index];
+                    let Enum { name, values, .. } = &self.enums[index];
                     if !values.contains(&field.text) {
                         let values: Vec<String> = values.iter().map(|value| format!("`{value}`")).collect();
                         let message = format!(
@@ -4799,7 +4882,12 @@ impl Checker<'_> {
             ExprKind::Negate(operand) => {
                 (Expr::Negate(Box::new(self.expect(operand, Type::Num)?)), Type::Num)
             }
-            ExprKind::Default(value) => return self.seeing_constants(|checker| checker.value(value)),
+            ExprKind::Default(value, file) => {
+                // In a function of the stage, all of it is from there.
+                let file = File { from_stage: file.from_stage || self.file().from_stage, ..*file };
+                return self
+                    .in_file(file, |checker| checker.seeing_constants(|checker| checker.value(value)));
+            }
             ExprKind::Not(operand) => (Expr::Not(Box::new(self.expect(operand, Type::Bool)?)), Type::Bool),
             ExprKind::Choose { condition, yes, no } => return self.choose(condition, [yes, no], expr.span),
             ExprKind::Binary { op, left, right } => {
@@ -4824,7 +4912,8 @@ impl Checker<'_> {
             || self.find_variable(name).is_some()
             || self.find_enum(name).is_some()
             || self.find_struct(name).is_some()
-            || self.declared_variables.contains_key(name);
+            || self.declares(name, Kind::Variable)
+            || self.declares(name, Kind::Constant);
         self.sprites.known.get(name).filter(|_| !is_taken)
     }
 
@@ -4842,7 +4931,8 @@ impl Checker<'_> {
         };
         let (variable, fields) = path.fields.split_first().expect("the parser wants a field");
         let Some(mut found) = variables.get(&variable.text) else {
-            let known: Vec<String> = variables.keys().map(|name| format!("`{name}`")).collect();
+            let known = variables.iter().filter(|(_, readable)| !matches!(readable, Readable::Private));
+            let known: Vec<String> = known.map(|(name, _)| format!("`{name}`")).collect();
             let known = if known.is_empty() { "nothing".into() } else { known.join(" and ") };
             let message = format!(
                 "`{sprite}` has no variable `{}`; outside every `{{ }}`, it declares {known}",
@@ -4850,6 +4940,9 @@ impl Checker<'_> {
             );
             return fail(variable.span, message);
         };
+        if matches!(found, Readable::Private) {
+            return fail(variable.span, only_elsewhere(&variable.text));
+        }
         if let Readable::Constant(ty, value) = found {
             let (range, field) = self.fields(*ty, fields)?;
             let value = match value.clone() {
@@ -4885,7 +4978,7 @@ impl Checker<'_> {
         let sprite = &path.name.text;
         let ty = match readable {
             Readable::Value(ty) => *ty,
-            Readable::Constant(..) => unreachable!("fields are never constants"),
+            Readable::Constant(..) | Readable::Private => unreachable!("fields are never one of these"),
             Readable::List => return fail(path.span(), only_single_values(shown)),
             Readable::OwnEnum(name) => {
                 let message = format!(
@@ -5016,11 +5109,14 @@ impl Checker<'_> {
     fn new_struct(&mut self, call: &ast::Call, index: usize) -> Result<Operand> {
         let mut values: Vec<Option<Operand>> = self.structs[index].fields.iter().map(|_| None).collect();
         let mut order = Vec::new();
+        let file = self.structs[index].home.file;
         for (field, value) in self.new_fields(call, index)? {
             let ty = self.structs[index].fields[field].ty;
             values[field] = Some(match &value {
                 Cow::Borrowed(value) => self.expect_any(value, ty)?,
-                Cow::Owned(default) => self.seeing_constants(|checker| checker.expect_any(default, ty))?,
+                Cow::Owned(default) => self.in_file(file, |checker| {
+                    checker.seeing_constants(|checker| checker.expect_any(default, ty))
+                })?,
             });
             order.push(field);
         }
@@ -5130,7 +5226,10 @@ impl Checker<'_> {
                 };
                 match &value {
                     Cow::Borrowed(_) => store(self)?,
-                    Cow::Owned(_) => self.seeing_constants(store)?,
+                    Cow::Owned(_) => {
+                        let file = self.structs[index].home.file;
+                        self.in_file(file, |checker| checker.seeing_constants(store))?;
+                    }
                 }
                 self.keep_parts(&mut out[first..], ty, is_list);
             }
@@ -5455,11 +5554,12 @@ impl Checker<'_> {
             Err(fitting) => fitting.first().copied(),
         };
         let first = first.map(|id| &self.functions[id.0]);
-        if !self.is_generic(&name.text) || first.is_some_and(Function::is_own) {
-            return Ok(found);
-        }
-        let is_from_stage = first.is_some_and(|first| first.from_stage);
-        let version = self.generic_version(&name.text, types, name.span, is_from_stage)?;
+        // Private ones come before the others, then the ones of this script, and then the ones of the stage.
+        let rank = |home: Home, from_stage: bool| (home.is_private, !from_stage);
+        let least = first.filter(|first| !first.in_library).map(|first| rank(first.home, first.from_stage));
+        let comes_first =
+            |generic: &Generic| least.is_none_or(|least| rank(generic.home(), generic.from_stage) > least);
+        let version = self.generic_version(&name.text, types, name.span, comes_first)?;
         Ok(if version.is_some() { Ok(version) } else { found })
     }
 
@@ -5711,15 +5811,17 @@ impl Checker<'_> {
                 if self.is_generic(&name.text) && types.iter().any(|taken| self.is_list_type(taken.ty)) {
                     message += "; a type such as `T` cannot stand for a list, or for one that has lists in its items";
                 }
-            } else if self.is_hoisting && self.declared.contains(name.text.as_str()) {
+            } else if self.is_hoisting && self.declares(&name.text, Kind::Function) {
                 message = format!(
                     "`{}` only works while the project runs, and this has to be known before",
                     name.text
                 );
-            } else if self.declared.contains(name.text.as_str()) && !self.from_stage {
+            } else if self.declares(&name.text, Kind::Function) && !self.from_stage {
                 message = format!("`{0}` is declared further down; move `fn {0}` above this line", name.text);
-            } else if self.declared_structs.contains_key(name.text.as_str()) {
+            } else if self.declares(&name.text, Kind::Struct) {
                 message = declared_later(&name.text);
+            } else if self.is_private_elsewhere(&name.text, &[Kind::Function, Kind::Struct, Kind::Enum]) {
+                message = only_elsewhere(&name.text);
             } else if GENERIC_FUNCTIONS.iter().any(|(other, _)| *other == name.text)
                 && types.first().is_some_and(|taken| self.is_list_type(taken.ty))
             {
@@ -5987,13 +6089,17 @@ impl Checker<'_> {
         self.current.as_ref()?.params.iter().find(|param| param.name == name)
     }
 
-    fn find_variable(&self, name: &str) -> Option<&Binding> {
-        self.visible.iter().rev().map(|index| &self.bindings[*index]).find(|binding| binding.name == name)
-    }
-
     /// Makes a variable visible until the end of the current block. Returns the Scratch variables that hold it.
     fn declare(&mut self, name: &str, ty: Ty, is_list: bool, scope: Scope) -> Vec<VarId> {
-        let parts = self.parts(name, ty, is_list);
+        // Lists of constants in a function belong to the whole script too.
+        let is_top_level = scope == Scope::TopLevel && self.scope() == Scope::TopLevel;
+        let shown = if is_top_level { self.name_in_scratch(name) } else { name.into() };
+        self.declare_as(name, &shown, ty, is_list, scope)
+    }
+
+    /// The same for a variable that is called `shown` in Scratch.
+    fn declare_as(&mut self, name: &str, shown: &str, ty: Ty, is_list: bool, scope: Scope) -> Vec<VarId> {
+        let parts = self.parts(shown, ty, is_list);
         let parts: Vec<VarId> = parts
             .into_iter()
             .map(|part| self.scratch_variable(&part.path, part.ty, part.is_list, scope))
@@ -6001,6 +6107,8 @@ impl Checker<'_> {
         self.visible.push(self.bindings.len());
         self.bindings.push(Binding {
             name: name.into(),
+            shown: shown.into(),
+            home: self.home_in(scope),
             ty,
             is_list,
             scope,
@@ -6011,11 +6119,33 @@ impl Checker<'_> {
         parts
     }
 
+    /// The home of a variable that is declared here.
+    fn home_in(&self, scope: Scope) -> Option<Home> {
+        let is_outside = matches!(scope, Scope::Stage | Scope::TopLevel) && self.scope() == Scope::TopLevel;
+        is_outside.then_some(self.home)
+    }
+
+    /// What sprites need to know about the last variable if it is one of the stage.
+    fn shared_variable(&self) -> SharedVariable {
+        let binding = self.bindings.last().expect("it was just declared");
+        SharedVariable {
+            name: binding.name.clone(),
+            shown: binding.shown.clone(),
+            ty: binding.ty,
+            is_list: binding.is_list,
+            kept: binding.parts.first().and_then(|id| self.variables[id.0].kept),
+            is_constant: binding.is_constant,
+            home: self.home,
+        }
+    }
+
     /// The same for a constant, which needs no Scratch variable.
     fn declare_constant(&mut self, name: &str, ty: Ty, value: Operand, scope: Scope) {
         self.visible.push(self.bindings.len());
         self.bindings.push(Binding {
             name: name.into(),
+            shown: name.into(),
+            home: self.home_in(scope),
             ty,
             is_list: false,
             scope,
@@ -6121,26 +6251,28 @@ impl Checker<'_> {
                 self.enum_example(index)
             );
         }
-        if self.declared_structs.contains_key(name) {
+        if self.declares(name, Kind::Struct) {
             return declared_later(name);
         }
-        match self.declared_variables.get(name) {
-            Some(true) if self.is_hoisting => {
-                return format!("constant `{name}` is declared further down; move it above this line");
-            }
-            Some(false) if self.is_hoisting => {
-                return format!("`{name}` is a variable, and this has to be known before anything runs");
-            }
-            _ => {}
+        if self.is_hoisting && self.declares(name, Kind::Constant) {
+            return format!("constant `{name}` is declared further down; move it above this line");
         }
+        if self.is_hoisting && self.declares(name, Kind::Variable) {
+            return format!("`{name}` is a variable, and this has to be known before anything runs");
+        }
+        let is_private =
+            self.is_private_elsewhere(name, &[Kind::Variable, Kind::Constant, Kind::Struct, Kind::Enum]);
         let here = self.scope();
         let in_event = |scope| matches!(scope, Scope::Event(_));
-        if self.bindings.iter().any(|binding| binding.name == name && binding.scope == here) {
+        let is_ended = |binding: &&Binding| binding.name == name && binding.home.is_none();
+        if self.bindings.iter().filter(is_ended).any(|binding| binding.scope == here) {
             format!(
                 "variable `{name}` only exists inside the `{{ }}` that declares it; to use it here, declare it before the `{{`"
             )
-        } else if self.declared_variables.contains_key(name) {
+        } else if self.declares(name, Kind::Variable) || self.declares(name, Kind::Constant) {
             format!("variable `{name}` is declared further down; move it above this line")
+        } else if is_private {
+            only_elsewhere(name)
         } else if self.bindings.iter().any(|binding| binding.name == name && in_event(binding.scope)) {
             format!(
                 "variable `{name}` only exists inside the `on` block that declares it; to share it, declare it above every `on` block"
@@ -6159,19 +6291,20 @@ impl Checker<'_> {
     /// a function for every type, can come from the library or the stage, and those do not know the functions here.
     fn can_see(&self, function: &Function) -> bool {
         !function.is_version
+            && function.home.is_for(self.file())
             && (function.in_library || !self.in_library && (function.from_stage || !self.from_stage))
     }
 
     fn find_function(&self, name: &str, args: &[Taken]) -> Option<FunctionId> {
-        self.functions
-            .iter()
-            .rposition(|function| {
-                function.name == name
-                    && self.can_see(function)
-                    && function.types.len() == args.len()
-                    && function.types.iter().zip(args).all(|(taken, arg)| taken.fits(*arg))
-            })
-            .map(FunctionId)
+        let fits = |function: &Function| {
+            function.name == name
+                && self.can_see(function)
+                && function.types.len() == args.len()
+                && function.types.iter().zip(args).all(|(taken, arg)| taken.fits(*arg))
+        };
+        let fitting = self.functions.iter().enumerate().filter(|(_, function)| fits(function));
+        let best = fitting.max_by_key(|(id, function)| (function.home.is_private, *id));
+        best.map(|(id, _)| FunctionId(id))
     }
 
     /// The function for a call with these arguments, which can leave out the ones that have a default. If several
@@ -6190,7 +6323,8 @@ impl Checker<'_> {
         };
         // Functions of the script hide the others, and one that takes exactly this is better.
         let rank = |function: &Function| {
-            (!function.in_library, !function.from_stage, function.types.len() == args.len())
+            let is_exact = function.types.len() == args.len();
+            (function.home.is_private, !function.in_library, !function.from_stage, is_exact)
         };
         let fitting = self.functions.iter().enumerate().filter(|(_, function)| fits(function));
         let fitting: Vec<_> = fitting.map(|(id, function)| (rank(function), FunctionId(id))).collect();
@@ -6343,7 +6477,7 @@ fn has_call(expr: &ast::Expr) -> bool {
         ast::ExprKind::Call(_) => true,
         ast::ExprKind::Negate(value) | ast::ExprKind::Not(value) => has_call(value),
         ast::ExprKind::Binary { left, right, .. } => has_call(left) || has_call(right),
-        ast::ExprKind::Default(value) => has_call(value),
+        ast::ExprKind::Default(value, _) => has_call(value),
         ast::ExprKind::Choose { condition, yes, no } => [condition, yes, no].into_iter().any(|e| has_call(e)),
     }
 }

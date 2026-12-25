@@ -3,11 +3,9 @@
 //! Before anything else is checked, their values move to where they are without names. The names stay, so that the call
 //! still only means a function that has them there.
 
-use std::collections::BTreeSet;
-
 use super::{Shared, SharedItem};
 use crate::diagnostics::{Result, fail};
-use crate::syntax::ast::{Call, Expr, ExprKind, Item, Name, Param, Stmt, StmtKind};
+use crate::syntax::ast::{Call, Expr, ExprKind, File, Function, Home, Item, Name, Param, Stmt, StmtKind};
 
 /// What each parameter gets: the position of a value in the call, or nothing if it is left out.
 type Order = Vec<Option<usize>>;
@@ -15,53 +13,76 @@ type Order = Vec<Option<usize>>;
 /// The same script, with the values of all calls in the order of the parameters.
 pub(super) fn in_order(items: &[Item], library: &[Item], stage: Option<&Shared>) -> Result<Vec<Item>> {
     let function = |item: &'_ Item| match item {
-        Item::Function(function) => Some((function.name.text.clone(), function.params.clone())),
+        Item::Function(function) => Some(Callable::new(function, function.home)),
         _ => None,
     };
     let shared = stage.iter().flat_map(|stage| &stage.items).filter_map(|item| match item {
-        SharedItem::Function(function) => Some((function.name.text.clone(), function.params.clone())),
+        SharedItem::Function(function) => Some(Callable::new(function, function.home.of_stage())),
         _ => None,
     });
-    // Functions of the script hide the ones of the stage, which hide the ones of the library.
-    let functions = [
-        items.iter().filter_map(function).collect(),
-        shared.collect(),
-        library.iter().filter_map(function).collect(),
-    ];
+    let (private, own) =
+        items.iter().filter_map(function).partition(|function: &Callable| function.home.is_private);
+    // Private functions hide the ones of other files. Functions of the script hide the ones of the stage, which hide the
+    // ones of the library.
+    let functions = [private, own, shared.collect(), library.iter().filter_map(function).collect()];
     let structs = items.iter().filter_map(|item| match item {
-        Item::Struct(structure) => Some(structure.name.text.clone()),
+        Item::Struct(structure) => Some((structure.name.text.clone(), structure.home)),
         _ => None,
     });
-    let from_stage = stage.iter().flat_map(|stage| &stage.structs).map(|structure| structure.name.clone());
-    let functions = Functions { functions, structs: structs.chain(from_stage).collect() };
+    let from_stage = stage.iter().flat_map(|stage| &stage.structs);
+    let from_stage = from_stage.map(|structure| (structure.name.clone(), structure.home.of_stage()));
+    let mut functions =
+        Functions { functions, structs: structs.chain(from_stage).collect(), file: File::default() };
     let mut items = items.to_vec();
     for item in &mut items {
         match item {
             Item::Struct(structure) => {
+                functions.file = structure.home.file;
                 let defaults = structure.fields.iter_mut().filter_map(|field| field.default.as_mut());
                 defaults.into_iter().try_for_each(|value| functions.value(value))?;
             }
             Item::Enum(_) | Item::Import(_) => {}
             Item::Function(function) => {
+                functions.file = function.home.file;
                 let defaults = function.params.iter_mut().filter_map(|param| param.default.as_mut());
                 defaults.into_iter().try_for_each(|value| functions.value(value))?;
                 functions.block(&mut function.body)?;
             }
             Item::Event(event) => {
+                functions.file = event.home.file;
                 event.args.iter_mut().try_for_each(|value| functions.value(value))?;
                 functions.block(&mut event.body)?;
             }
-            Item::Statement(statement) => functions.statement(statement)?,
+            Item::Statement(statement, home) => {
+                functions.file = home.file;
+                functions.statement(statement)?;
+            }
         }
     }
     Ok(items)
 }
 
+/// What calls need to know about a function.
+#[derive(Clone)]
+struct Callable {
+    name: String,
+    params: Vec<Param>,
+    home: Home,
+}
+
+impl Callable {
+    fn new(function: &Function, home: Home) -> Self {
+        Callable { name: function.name.text.clone(), params: function.params.clone(), home }
+    }
+}
+
 struct Functions {
-    /// The names and parameters of all functions: the ones of the script, of the stage and of the library.
-    functions: [Vec<(String, Vec<Param>)>; 3],
+    /// All functions: the private ones of the script, its other ones, and those of the stage and of the library.
+    functions: [Vec<Callable>; 4],
     /// The names of all structs, whose fields can have names in front of their values too.
-    structs: BTreeSet<String>,
+    structs: Vec<(String, Home)>,
+    /// The file with the code that this is about.
+    file: File,
 }
 
 impl Functions {
@@ -125,7 +146,7 @@ impl Functions {
             ExprKind::Field { object: value, .. }
             | ExprKind::Negate(value)
             | ExprKind::Not(value)
-            | ExprKind::Default(value) => self.value(value),
+            | ExprKind::Default(value, _) => self.value(value),
             ExprKind::Call(call) => self.call(call),
             ExprKind::Choose { condition, yes, no } => {
                 self.value(condition)?;
@@ -137,18 +158,23 @@ impl Functions {
 
     fn call(&self, call: &mut Call) -> Result<()> {
         call.args.iter_mut().try_for_each(|arg| self.value(arg))?;
-        if call.labels.iter().all(Option::is_none) || self.structs.contains(&call.name.text) {
+        if call.labels.iter().all(Option::is_none) {
             return Ok(());
         }
-        let named = |functions: &'_ Vec<(String, Vec<Param>)>| -> Vec<Vec<Param>> {
-            let named = functions.iter().filter(|(name, _)| *name == call.name.text);
-            named.map(|(_, params)| params.clone()).collect()
+        let named = |functions: &Vec<Callable>| -> Vec<Callable> {
+            let named = functions.iter().filter(|other| other.name == call.name.text);
+            named.filter(|other| other.home.is_for(self.file)).cloned().collect()
         };
         let groups = self.functions.each_ref().map(named);
+        let is_struct =
+            self.structs.iter().any(|(name, home)| *name == call.name.text && home.is_for(self.file));
+        if is_struct && groups[0].is_empty() {
+            return Ok(());
+        }
         for functions in &groups {
-            let mut found: Option<(Order, &Vec<Param>)> = None;
-            for params in functions {
-                let Some(order) = order(call, params) else { continue };
+            let mut found: Option<(Order, &Callable)> = None;
+            for function in functions {
+                let Some(order) = order(call, &function.params) else { continue };
                 if found.as_ref().is_some_and(|(other, _)| *other != order) {
                     let message = format!(
                         "there are several functions `{0}` with these names, in different orders; write the values \
@@ -157,14 +183,14 @@ impl Functions {
                     );
                     return fail(call.name.span, message);
                 }
-                found = found.or(Some((order, params)));
+                found = found.or(Some((order, function)));
             }
-            if let Some((order, params)) = found {
-                arrange(call, order, params);
+            if let Some((order, function)) = found {
+                arrange(call, order, &function.params, function.home.file);
                 return Ok(());
             }
         }
-        let functions: Vec<&Vec<Param>> = groups.iter().flatten().collect();
+        let functions: Vec<&Vec<Param>> = groups.iter().flatten().map(|function| &function.params).collect();
         if functions.is_empty() {
             // The error for that comes later.
             return Ok(());
@@ -196,14 +222,15 @@ fn order(call: &Call, params: &[Param]) -> Option<Order> {
     Some(order)
 }
 
-fn arrange(call: &mut Call, order: Order, params: &[Param]) {
+/// `file` is the one with the function.
+fn arrange(call: &mut Call, order: Order, params: &[Param], file: File) {
     let mut args: Vec<Option<Expr>> = std::mem::take(&mut call.args).into_iter().map(Some).collect();
     let labels = std::mem::take(&mut call.labels);
     for (value, param) in order.into_iter().zip(params) {
         let default = || {
             let default = param.default.clone().expect("only these can be left out");
             let (span, depth) = (call.name.span, default.depth);
-            Expr { kind: ExprKind::Default(Box::new(default)), span, depth }
+            Expr { kind: ExprKind::Default(Box::new(default), file), span, depth }
         };
         call.args.push(
             value.map_or_else(default, |position| args[position].take().expect("it is only used once")),

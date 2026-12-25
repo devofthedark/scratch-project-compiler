@@ -1607,10 +1607,8 @@ fn problems_in_imported_files_are_reported_there() {
         ("fn f() { say(\"a ${1 + } b\"); }", "error: a.spc:1:23: expected a value, found `}`"),
         ("fn f() {", "error: a.spc:1:8: this `{` is never closed"),
         ("on started { }", "error: a.spc:1:4: a file that is imported cannot have `on` blocks"),
-        (
-            "num b = 1;",
-            "error: a.spc:1:5: a file that is imported cannot have variables; declare `b` in the script",
-        ),
+        ("go();", "error: a.spc:1:1: this has to go inside a function, which the script can call"),
+        ("num b = f();", "error: a.spc:1:9: function `f()` does not exist"),
         (
             "fn f() { send(\"m\"); }",
             "warning: a.spc:1:15: \"m\" is sent, but no `on received(...)` waits for it",
@@ -1627,6 +1625,72 @@ fn problems_in_imported_files_are_reported_there() {
     let sprite = ("cat/script.spc", "on started { f(); }");
     let found = place(&[stage, ("a.spc", "// é\nfn f() { play_sound(\"no\"); }"), sprite]);
     assert!(found.starts_with("warning: a.spc:2:21: there is no sound \"no\"; cat/sounds has"), "{found}");
+}
+
+#[test]
+fn imported_files_can_have_private_parts() {
+    let first = |files: &[(&str, &str)]| output_with(files).lines().next().unwrap_or_default().to_owned();
+    fn script(code: &str) -> (&str, &str) {
+        ("script.spc", code)
+    }
+    let elsewhere = |place: &str, name: &str| {
+        format!("error: {place}: `{name}` is `private`, so only the file that declares it can use it")
+    };
+    let file = "private num n = 1;\nprivate const C = 2;\nprivate struct S { num x; }\nprivate enum E { a }\n\
+                private fn f() { n++; }\nprivate fn g<T>(T x) { }\nfn go() { f(); g(S(C)); g(E.a); }";
+    for (code, name, column) in [
+        ("n = 2;", "n", 14),
+        ("let x = C;", "C", 22),
+        ("let x = S(1);", "S", 22),
+        ("let x = E.a;", "E", 22),
+        ("f();", "f", 14),
+        ("g(1);", "g", 14),
+    ] {
+        let source = format!("import \"a.spc\";\non started {{ {code} }}");
+        let place = format!("script.spc:2:{column}");
+        assert_eq!(first(&[script(&source), ("a.spc", file)]), elsewhere(&place, name));
+        // The same if the stage imports the file, and a sprite uses it.
+        let source = format!("on started {{ {code} }}");
+        let files = [script("import \"a.spc\";"), ("a.spc", file), ("cat/script.spc", source.as_str())];
+        assert_eq!(first(&files), elsewhere(&format!("cat/script.spc:1:{column}"), name));
+    }
+    // Others can have the same names, and the functions for everyone still work.
+    let own = "num n = 1;\nconst C = \"c\";\nstruct S { str y; str z; }\nenum E { b }\nfn f() { n = 5; }\n\
+               fn g(num a) { n = a; }\n\
+               on started { go(); f(); g(1); let s = S(C, z: \"\"); let e = E.b; if (s.y == C && e == E.b) { n = 2; } }";
+    let with_import = format!("import \"a.spc\";\n{own}");
+    assert_eq!(output_with(&[script(&with_import), ("a.spc", file)]), "");
+    assert_eq!(output_with(&[script("import \"a.spc\";"), ("a.spc", file), ("cat/script.spc", own)]), "");
+    // Other scripts cannot read private variables of a sprite.
+    let cat = ("cat/script.spc", "private num hp = 1;");
+    assert_eq!(first(&[script("on started { let x = cat.hp; }"), cat]), elsewhere("script.spc:1:26", "hp"));
+}
+
+/// Without `private`, two files cannot use the same name.
+#[test]
+fn names_in_imported_files_are_only_there_once() {
+    let hint =
+        "in another file; write `private` in front of one of them, so that only its own file can use it";
+    for (code, message) in [
+        ("num x = 1;", "1:5: variable `x` already exists"),
+        ("const x = 1;", "1:7: constant"),
+        ("fn x() { }", "1:4: function `x()` already exists"),
+        ("fn x<T>(T a) { }", "1:4: there is a function `x` for every type with as many parameters already"),
+        ("struct x { num a; }", "1:8: struct `x` already exists"),
+        ("enum x { a }", "1:6: enum `x` already exists"),
+    ] {
+        let message = message.replace("constant", "variable `x` already exists");
+        let files =
+            [("script.spc", "import \"a.spc\";\nimport \"b.spc\";"), ("a.spc", code), ("b.spc", code)];
+        let output = output_with(&files);
+        assert!(output.starts_with(&format!("error: b.spc:{message} {hint}\n")), "{output}");
+        let private = format!("private {code}");
+        // It does not matter which one it is, or if both are.
+        for (a, b) in [(code, private.as_str()), (&private, code), (&private, &private)] {
+            let output = output_with(&[files[0], ("a.spc", a), ("b.spc", b)]);
+            assert!(!output.contains("error"), "{output}");
+        }
+    }
 }
 
 #[test]

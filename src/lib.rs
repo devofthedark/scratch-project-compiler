@@ -54,7 +54,7 @@ pub fn compile_items(
 /// What the script of a target declares outside every function and `on` block. Finds the errors in that, but in nothing
 /// else.
 pub fn declarations(items: &[Item], stage: Option<&sema::Shared>) -> diagnostics::Result<sema::Shared> {
-    let declares = |item: &&Item| matches!(item, Item::Struct(_) | Item::Enum(_) | Item::Statement(_));
+    let declares = |item: &&Item| matches!(item, Item::Struct(_) | Item::Enum(_) | Item::Statement(..));
     let items: Vec<Item> = items.iter().filter(declares).cloned().collect();
     let library = syntax::parser::parse(LIBRARY).expect("the library is valid");
     Ok(sema::check(&items, &library, stage, &sema::Sprites::default())?.shared)

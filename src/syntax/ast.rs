@@ -22,6 +22,39 @@ impl fmt::Display for Type {
     }
 }
 
+/// A file with code.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct File {
+    /// Where its places start. See `imports::Files`.
+    pub start: usize,
+    /// Whether the stage has it, and this is about a sprite.
+    pub from_stage: bool,
+}
+
+/// Where something is declared, and which files can use it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Home {
+    pub file: File,
+    /// Whether only this file can use it.
+    pub is_private: bool,
+}
+
+impl Home {
+    /// The same for something of the stage, as sprites see it.
+    pub fn of_stage(self) -> Home {
+        Home { file: File { from_stage: true, ..self.file }, ..self }
+    }
+
+    pub fn is_for(self, file: File) -> bool {
+        !self.is_private || self.file == file
+    }
+
+    /// Whether two things with the same name cannot have these homes, because a file could mean both of them.
+    pub fn clashes(self, other: Home) -> bool {
+        self.file == other.file || !self.is_private && !other.is_private
+    }
+}
+
 /// A type as it is written.
 #[derive(Debug, Clone)]
 pub enum TypeName {
@@ -57,13 +90,14 @@ pub enum Item {
     Function(Function),
     Event(Event),
     /// Only declarations of variables and constants are allowed here, which is checked later to give a better error.
-    Statement(Box<Stmt>),
+    Statement(Box<Stmt>, Home),
 }
 
 /// `struct name { fields }`
 #[derive(Debug, Clone)]
 pub struct Struct {
     pub name: Name,
+    pub home: Home,
     pub fields: Vec<Field>,
 }
 
@@ -71,6 +105,7 @@ pub struct Struct {
 #[derive(Debug, Clone)]
 pub struct Enum {
     pub name: Name,
+    pub home: Home,
     pub values: Vec<Name>,
 }
 
@@ -88,6 +123,7 @@ pub struct Field {
 #[derive(Debug, Clone)]
 pub struct Event {
     pub name: Name,
+    pub home: Home,
     pub args: Vec<Expr>,
     /// The values that come with a message, which are behind all of `args`.
     pub params: Vec<Param>,
@@ -97,6 +133,7 @@ pub struct Event {
 #[derive(Debug, Clone)]
 pub struct Function {
     pub name: Name,
+    pub home: Home,
     /// The names that stand for any type, as in `fn first<T>(...)`.
     pub types: Vec<Name>,
     pub params: Vec<Param>,
@@ -361,8 +398,9 @@ pub enum ExprKind {
         yes: Box<Expr>,
         no: Box<Expr>,
     },
-    /// What a parameter is if a call leaves it out, but not the ones after it. The parser never makes these.
-    Default(Box<Expr>),
+    /// What a parameter is if a call leaves it out, but not the ones after it, and the file that says so. The parser
+    /// never makes these.
+    Default(Box<Expr>, File),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

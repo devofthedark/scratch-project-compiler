@@ -1,0 +1,1 @@
+1:1: `private` needs a declaration after it, as in `private num best = 0;` or `private fn f() { }`

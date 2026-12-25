@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use super::ast::{
-    BinaryOp, Call, Case, Enum, Event, Expr, ExprKind, Field, Function, Item, Kept, Name, Param, Path, Place,
-    Stmt, StmtKind, Struct, Type, TypeName,
+    BinaryOp, Call, Case, Enum, Event, Expr, ExprKind, Field, File, Function, Home, Item, Kept, Name, Param,
+    Path, Place, Stmt, StmtKind, Struct, Type, TypeName,
 };
 use super::lexer::tokenize;
 use super::token::{Piece, Token, TokenKind};
@@ -25,9 +25,11 @@ pub fn parse_from(source: &str, start: usize) -> Result<Vec<Item>> {
         tokenize(source).map_err(|error| Diagnostic { span: error.span.shifted(start), ..error })?;
     tokens.iter_mut().for_each(|token| token.shift(start));
     let changed = BTreeSet::new();
-    let mut parser = Parser { tokens, pos: 0, nesting: 0, jumps: None, breaks: 0, changed };
+    let home = Home { file: File { start, from_stage: false }, is_private: false };
+    let mut parser = Parser { tokens, pos: 0, nesting: 0, jumps: None, breaks: 0, changed, home };
     let mut items = Vec::new();
     while parser.peek().kind != TokenKind::EndOfFile {
+        parser.home.is_private = parser.accept_private()?;
         items.push(if parser.at("fn") {
             Item::Function(parser.function()?)
         } else if parser.at("on") {
@@ -39,7 +41,7 @@ pub fn parse_from(source: &str, start: usize) -> Result<Vec<Item>> {
         } else if parser.at_import() {
             Item::Import(parser.import()?)
         } else {
-            Item::Statement(Box::new(parser.statement()?))
+            Item::Statement(Box::new(parser.statement()?), parser.home)
         });
     }
     Ok(items)
@@ -55,6 +57,8 @@ struct Parser {
     breaks: usize,
     /// The variables that something in the current function sets.
     changed: BTreeSet<String>,
+    /// The one of the current declaration outside every function and `on` block.
+    home: Home,
 }
 
 impl Parser {
@@ -149,7 +153,7 @@ impl Parser {
         if self.at(";") {
             return fail(self.peek().span, "there is no `;` after the `}` of a struct");
         }
-        Ok(Struct { name, fields })
+        Ok(Struct { name, home: self.home, fields })
     }
 
     /// The `[]` or `[][]` behind a type. Also returns whether it is a list of that type.
@@ -168,6 +172,51 @@ impl Parser {
             return fail(self.peek().span, TOO_MANY_LEVELS);
         }
         Ok((TypeName::Grid(Box::new(ty)), false))
+    }
+
+    /// Whether this is `private` in front of a declaration. It is not a keyword either.
+    fn at_private(&self) -> bool {
+        let starts_type = |kind: Option<&TokenKind>| {
+            matches!(kind, Some(TokenKind::Symbol("let" | "num" | "str" | "bool")))
+        };
+        self.at_word("private")
+            && match self.kind(1) {
+                Some(TokenKind::Symbol("fn" | "struct" | "on")) => true,
+                Some(TokenKind::Identifier(word)) => match self.kind(2) {
+                    // A type and a name, or another word like this one.
+                    Some(TokenKind::Identifier(_)) => true,
+                    Some(TokenKind::Symbol("[")) => self.kind(3) == Some(&TokenKind::Symbol("]")),
+                    Some(TokenKind::Text(_)) => word == "import",
+                    next => starts_type(next),
+                },
+                next => starts_type(next),
+            }
+    }
+
+    /// `private` in front of something outside every function and `on` block.
+    fn accept_private(&mut self) -> Result<bool> {
+        if ["keep", "cloud", "const"].iter().any(|word| self.at_word(word))
+            && matches!(self.kind(1), Some(TokenKind::Identifier(word)) if word == "private")
+            && matches!(
+                self.kind(2),
+                Some(TokenKind::Identifier(_) | TokenKind::Symbol("let" | "num" | "str" | "bool"))
+            )
+        {
+            return fail(self.peek().span, "`private` comes first, as in `private keep num best = 0;`");
+        }
+        if !self.at_private() {
+            return Ok(false);
+        }
+        let span = self.advance().span;
+        if self.at("on") {
+            return fail(span, "an `on` block has no name that others could use, so it cannot be `private`");
+        }
+        if self.at_import() {
+            let message = "an `import` cannot be `private`; write that in the other file, in front of what only that \
+                           file needs";
+            return fail(span, message);
+        }
+        Ok(true)
     }
 
     fn at_enum(&self) -> bool {
@@ -223,7 +272,7 @@ impl Parser {
         if self.at(";") {
             return fail(self.peek().span, "there is no `;` after the `}` of an enum");
         }
-        Ok(Enum { name, values })
+        Ok(Enum { name, home: self.home, values })
     }
 
     fn function(&mut self) -> Result<Function> {
@@ -279,7 +328,8 @@ impl Parser {
         self.changed.clear();
         let body = self.block()?;
         let changed = std::mem::take(&mut self.changed);
-        Ok(Function { name, types, params, returns, returns_list, stdcall, no_refresh, body, changed })
+        let home = self.home;
+        Ok(Function { name, home, types, params, returns, returns_list, stdcall, no_refresh, body, changed })
     }
 
     /// One parameter of a function, or one value that comes with a message.
@@ -337,7 +387,7 @@ impl Parser {
                 self.accept(",").ok_or_else(|| self.expected("`,` or `)`"))?;
             }
         }
-        Ok(Event { name, args, params, body: self.block()? })
+        Ok(Event { name, home: self.home, args, params, body: self.block()? })
     }
 
     /// `ref` in front of the type of a parameter. Not a keyword, so that scripts can still use the name for something
@@ -429,6 +479,11 @@ impl Parser {
         let start = self.peek().span;
         if self.at_import() {
             return fail(start, "`import` goes outside every function and `on` block");
+        }
+        if self.at_private() {
+            let message =
+                "`private` only works outside every `{ }`; nothing else can use what is in here anyway";
+            return fail(start, message);
         }
         let kind = match self.peek().kind.clone() {
             TokenKind::Symbol("if") => {
@@ -1125,7 +1180,7 @@ mod tests {
             ExprKind::Negate(operand) => format!("(neg {})", show(operand)),
             ExprKind::Not(operand) => format!("(not {})", show(operand)),
             ExprKind::Binary { op, left, right } => format!("({op:?} {} {})", show(left), show(right)),
-            ExprKind::Default(value) => show(value),
+            ExprKind::Default(value, _) => show(value),
             ExprKind::Choose { condition, yes, no } => {
                 format!("({} ? {} : {})", show(condition), show(yes), show(no))
             }
@@ -1134,7 +1189,7 @@ mod tests {
 
     fn expr(source: &str) -> String {
         let items = parse(&format!("x = {source};")).unwrap_or_else(|e| panic!("{source}: {}", e.message));
-        let [Item::Statement(statement)] = &items[..] else { panic!("expected one statement") };
+        let [Item::Statement(statement, _)] = &items[..] else { panic!("expected one statement") };
         let StmtKind::Assign { value, .. } = &statement.kind else { panic!("{source}") };
         show(value)
     }

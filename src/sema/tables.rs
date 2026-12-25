@@ -72,6 +72,7 @@ impl Checker<'_> {
         }
         self.structs.push(Struct {
             name: format!("{}[]", self.type_name(item)),
+            home: ast::Home::default(),
             span: Span { start: 0, end: 0 },
             fields,
             parts,

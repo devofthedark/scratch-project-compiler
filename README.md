@@ -241,12 +241,51 @@ on started { draw_shape(50, sides: 3); }
 - The path starts at the folder of the file that has the `import`, so sprites need `../` to get to a file next to the
   script of the stage. Use `/` between folders, on every system.
 - `import` goes outside every `{ }`. Like constants, the ones of a file can only be used after its `import`.
-- Such a file can have functions, structs, enums, constants and other imports, but no variables and no `on` blocks. Give
-  its functions what they need, or let them [change it with `ref`](#functions-that-change-what-they-are-given).
+- Such a file can have everything that a script can, except for `on` blocks. Put a function there instead, and call it
+  from an `on` block of the script.
 - Files can import each other. If several files import the same one, it is only added once.
-- Sprites can use everything that the stage imports, as if it was in the stage's script. For sprites that share code,
-  that is often enough. If the stage does not import a file, each sprite that does has its own copy.
+- Sprites can use everything that the stage imports, as if it was in the stage's script, unless it is
+  [`private`](#private-parts-of-a-file). For sprites that share code, that is often enough. If the stage does not import a
+  file, each sprite that does has its own copy.
+- This is also true for variables: the ones in a file that the stage imports are there once, for the whole project, and
+  otherwise each sprite has its own. As in a script, a function can only use the variables above it.
 - `spc` does not warn about functions and structs in such a file that nothing uses, and leaves them out.
+
+#### Private parts of a file
+
+Write `private` in front of what only its own file needs. Other files cannot use it then, and can have something else with
+the same name. This could be `score.spc`:
+
+```
+// score.spc
+private num points = 0;
+private const MOST = 100;
+
+private fn limit(num value) -> num { return value > MOST ? MOST : value; }
+
+fn add_points(num more) { points = limit(points + more); }
+fn points_so_far() -> num { return points; }
+```
+
+A script that imports it can call `add_points(5)`, but only the functions in `score.spc` can change `points`:
+
+```
+import "../score.spc";
+
+num points = 3;
+
+on started { add_points(points); say(points_so_far()); }
+```
+
+- `private` works for variables, constants, functions, structs and enums outside every `{ }`. It comes first, as in
+  `private keep num best = 0;`.
+- In its own file, something private hides what other files call the same.
+- It works in scripts too. What is private in the script of the stage is not there for sprites, and no other script can read
+  a private variable of a sprite, as in `cat.hp`.
+- Functions for everyone can return a private struct. Other files can store it with `let` and use its fields, but not
+  create one.
+- In the editor, a private variable has a number behind its name if there is another one that is called the same, such as
+  `points 2`.
 
 ### Constants and enums
 

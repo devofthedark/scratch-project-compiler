@@ -14,6 +14,7 @@
 //   // answers: "a", "b"                            typed in when a sprite asks something
 //   // actions: flag, wait, key a                   what to do instead of only clicking the green flag (see vm.js)
 //   //// sprite NAME                                 the rest of the file is this sprite's script
+//   //// file PATH                                   the rest of the file is this one, for `import`
 'use strict';
 const {execFileSync} = require('child_process');
 const fs = require('fs');
@@ -28,14 +29,16 @@ const programs = path.join(__dirname, 'programs');
 function compile(source) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spc-vm-'));
     const run = (...args) => execFileSync(spc, args, {cwd: dir, stdio: 'pipe'});
-    const [stage, ...sprites] = source.split(/^\/\/\/\/ sprite /m);
+    const [stage, ...parts] = source.split(/^\/\/\/\/ (?=(?:sprite|file) )/m);
     run('new');
     fs.writeFileSync(path.join(dir, 'script.spc'), stage);
-    for (const sprite of sprites) {
-        const end = sprite.indexOf('\n');
-        const name = sprite.slice(0, end).trim();
-        run('sprite', 'new', name);
-        fs.writeFileSync(path.join(dir, name, 'script.spc'), sprite.slice(end));
+    for (const part of parts) {
+        const end = part.indexOf('\n');
+        const [, kind, name] = part.slice(0, end).trim().match(/^(\w+) (.*)$/);
+        if (kind === 'sprite') run('sprite', 'new', name);
+        const file = path.join(dir, kind === 'sprite' ? path.join(name, 'script.spc') : name);
+        fs.mkdirSync(path.dirname(file), {recursive: true});
+        fs.writeFileSync(file, part.slice(end));
     }
     const files = kind => (source.match(new RegExp(`^// ${kind}: (.*)$`, 'm')) || ['', ''])[1].split(',').map(s => s.trim()).filter(Boolean);
     for (const file of files('costumes')) {

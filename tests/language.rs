@@ -8,8 +8,11 @@ use std::path::PathBuf;
 
 use serde_json::{Map, Value};
 use spc::codegen::{self, AssetNames, BlockIds, Start};
+use spc::diagnostics::Diagnostic;
 use spc::lower::Stage;
 use spc::sema::Sprites;
+use spc::syntax::ast::Item;
+use spc::syntax::parser::{parse, parse_from};
 
 /// The `.spc` files of a fixture folder, with the text of the matching `.{expected}` file.
 fn fixtures(folder: &str, expected: &str) -> Vec<(String, String, String)> {
@@ -40,12 +43,21 @@ fn compile_with(source: &str, names: &AssetNames) -> Result<Map<String, Value>, 
 }
 
 fn compile_here(source: &str, names: &AssetNames) -> Result<Map<String, Value>, String> {
-    let nothing = Stage::default();
-    let stage = (!source.starts_with("// stage")).then_some(&nothing);
-    let (program, _) = spc::compile_script(source, ".", stage, &Sprites::default()).map_err(|e| {
+    let is_stage = source.starts_with("// stage");
+    parse(source).and_then(|items| compile_items(&items, is_stage, names)).map_err(|e| {
         let (line, column) = e.position(source);
         format!("{line}:{column}: {}", e.message)
-    })?;
+    })
+}
+
+fn compile_items(
+    items: &[Item],
+    is_stage: bool,
+    names: &AssetNames,
+) -> Result<Map<String, Value>, Diagnostic> {
+    let nothing = Stage::default();
+    let stage = (!is_stage).then_some(&nothing);
+    let (program, _) = spc::compile_items(items, ".", stage, &Sprites::default())?;
     let blocks = codegen::generate(&program, Start::choose(&[&program]), names, &mut BlockIds::default());
     let mut used = BTreeSet::new();
     common::references(&Value::Object(blocks.clone()), &mut used);
@@ -225,17 +237,25 @@ fn the_readme_compiles() {
     let programs: Vec<&str> = readme.split("```").skip(1).step_by(2).filter(|b| b.contains(';')).collect();
     assert!(programs.len() >= 3);
     for program in &programs {
+        let is_stage = program.trim_start_matches("spc").trim_start().starts_with("// stage");
         // An imported file is the block that starts with its name.
-        let mut source = program.trim_start_matches("spc").trim_start().to_owned();
-        while let Some((before, rest)) = source.split_once("import \"../") {
-            let (name, after) = rest.split_once("\";").unwrap();
-            let start = format!("\n// {name}\n");
+        let mut items = Vec::new();
+        let mut start = program.len() + 1;
+        for item in parse(program.trim_start_matches("spc")).unwrap() {
+            let Item::Import(path) = item else {
+                items.push(item);
+                continue;
+            };
+            let first = format!("\n// {}\n", path.text.strip_prefix("../").unwrap());
             let file =
-                programs.iter().find(|program| program.starts_with(&start)).expect("it is in the README");
-            source = format!("{before}{file}{after}");
+                programs.iter().find(|program| program.starts_with(&first)).expect("it is in the README");
+            items.extend(parse_from(file, start).unwrap());
+            start += file.len() + 1;
         }
-        let blocks = compile(&source).unwrap_or_else(|e| panic!("{program}: {e}"));
-        common::dump(&blocks);
+        let blocks = spc::with_large_stack(|| {
+            compile_items(&items, is_stage, &AssetNames::default()).map_err(|e| e.message)
+        });
+        common::dump(&blocks.unwrap_or_else(|e| panic!("{program}: {e}")));
     }
 }
 

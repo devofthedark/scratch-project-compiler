@@ -1,0 +1,6 @@
+event_whenflagclicked
+  data_setvariableto VALUE=1 VARIABLE=private
+  data_setvariableto VALUE=(operator_add NUM1=$best NUM2=1) VARIABLE=private
+  data_changevariableby VALUE=1 VARIABLE=private
+  data_setvariableto VALUE=$private VARIABLE=pet.private
+  data_setvariableto VALUE=$pet.private VARIABLE=best
