@@ -108,3 +108,38 @@ fn sort_by_text(T[] list, str[] keys) {
         gap = floor(gap / 2);
     }
 }
+
+// For a list of values of an enum, which come in the order that they have there.
+fn sort_enum(T[] list) {
+    let gap = floor(length(list) / 2);
+    while (gap > 0) {
+        for (let i = gap; i < length(list); i++) {
+            let item = list[i];
+            let place = i;
+            while (place >= gap && list[place - gap] > item) {
+                list[place] = list[place - gap];
+                place -= gap;
+            }
+            list[place] = item;
+        }
+        gap = floor(gap / 2);
+    }
+}
+
+// The keys are values of an enum.
+fn sort_by_place(T[] list, K[] keys) {
+    let gap = floor(length(list) / 2);
+    while (gap > 0) {
+        for (let i = gap; i < length(list); i++) {
+            let item = list[i];
+            let key = keys[i];
+            let place = i;
+            while (place >= gap && keys[place - gap] > key) {
+                list[place] = list[place - gap];
+                place -= gap;
+            }
+            list[place] = item;
+        }
+        gap = floor(gap / 2);
+    }
+}

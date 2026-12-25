@@ -1114,7 +1114,7 @@ pub fn check(
         clone_values: Vec::new(),
         kept_clone_values: Vec::new(),
         plain_clones: BTreeSet::new(),
-        enum_lists: BTreeMap::new(),
+        enum_lists: Vec::new(),
         warnings: Vec::new(),
         item_uses: Vec::new(),
         displays: Vec::new(),
@@ -1137,6 +1137,7 @@ pub fn check(
         checker.enums = stage.enums.clone();
         checker.enums.iter_mut().for_each(|enumeration| enumeration.home = enumeration.home.of_stage());
         checker.shared_enums = stage.enums.len();
+        (0..stage.enums.len()).for_each(|index| checker.create_enum_list(index));
         checker.from_stage = true;
         let mut functions = Vec::new();
         for item in &stage.items {
@@ -1384,7 +1385,7 @@ struct Checker<'a> {
     /// The functions of the stage that create a clone without values.
     plain_clones: BTreeSet<usize>,
     /// The lists with the values of enums that something goes through or looks into, by position.
-    enum_lists: BTreeMap<usize, VarId>,
+    enum_lists: Vec<VarId>,
     warnings: Vec<Warning>,
     item_uses: Vec<ItemUse>,
     displays: Vec<DisplayUse>,
@@ -1579,6 +1580,7 @@ impl Checker<'_> {
         }
         let values = values.iter().map(|value| value.text.clone()).collect();
         self.enums.push(Enum { name: name.text.clone(), home: self.home, values });
+        self.create_enum_list(self.enums.len() - 1);
         Ok(())
     }
 
@@ -1783,7 +1785,11 @@ impl Checker<'_> {
         if self.find_param(&path.name.text).is_some() {
             return None;
         }
-        let Binding { ty, is_list, parts, .. } = self.find_variable(&path.name.text)?;
+        let Some(Binding { ty, is_list, parts, .. }) = self.find_variable(&path.name.text) else {
+            // The name of an enum is the one of a list with all of its values.
+            let index = self.enum_named(&path.name.text).filter(|_| path.fields.is_empty())?;
+            return Some(ListAt { lists: vec![self.enum_lists[index]], ty: Ty::Enum(index), used: 0 });
+        };
         if *is_list {
             return Some(ListAt { lists: parts.clone(), ty: *ty, used: 0 });
         }
@@ -1827,7 +1833,10 @@ impl Checker<'_> {
         match &expr.kind {
             ast::ExprKind::Variable(name) => match self.find_param(name) {
                 Some(param) => Some((param.ty, false)),
-                None => self.find_variable(name).map(|binding| (binding.ty, binding.is_list)),
+                None => match self.find_variable(name) {
+                    Some(binding) => Some((binding.ty, binding.is_list)),
+                    None => self.enum_named(name).map(|index| (Ty::Enum(index), true)),
+                },
             },
             ast::ExprKind::Field { object, field } => {
                 let (ty, _) = self.shape(object).filter(|(_, is_list)| !is_list)?;
@@ -2355,6 +2364,14 @@ impl Checker<'_> {
                 };
                 if own.parts.iter().zip(&given.parts).any(is_changed) {
                     let part = given.parts[0];
+                    if let Some(index) = self.enum_lists.iter().position(|id| *id == part) {
+                        let message = format!(
+                            "`{name}` changes what it is given, but the values of the enum `{0}` cannot change; copy \
+                             them first, as in `{0}[] copy = {0};`",
+                            self.enums[index].name
+                        );
+                        return fail(*span, message);
+                    }
                     let constant = self.bindings.iter().find(|binding| binding.parts.contains(&part));
                     let constant = &constant.expect("something declares it").name;
                     let message = format!(
@@ -2422,12 +2439,16 @@ impl Checker<'_> {
                 Ok(initial)
             }
             Stmt::Fill(ids, items) => {
-                let ast::ExprKind::List(written) = &value.kind else { unreachable!("only a list fills one") };
+                let written: &[ast::Expr] = match &value.kind {
+                    ast::ExprKind::List(written) => written,
+                    // The values of an enum, which are all known.
+                    _ => &[],
+                };
                 let mut known = Vec::new();
-                for (item, written) in items.iter().zip(written) {
+                for (index, item) in items.iter().enumerate() {
                     let Some(item) = evaluate(item) else {
                         return fail(
-                            written.span,
+                            written.get(index).unwrap_or(value).span,
                             "the items of a list outside an `on` block have to be known before anything runs, such as \
                              0 or a constant; add this one in `on started { }`",
                         );
@@ -3256,11 +3277,7 @@ impl Checker<'_> {
         body: &[ast::Stmt],
         out: &mut Vec<Stmt>,
     ) -> Result<()> {
-        let values = match &list.kind {
-            ast::ExprKind::Variable(name) => self.enum_named(name),
-            _ => None,
-        };
-        if !self.looks_like_list(list) && values.is_none() {
+        if !self.looks_like_list(list) {
             return match self.value(list)? {
                 (Operand::One(text), Ty::One(Type::Str)) => self.for_each_letter(name, ty, text, body, out),
                 (_, found) => {
@@ -3271,15 +3288,13 @@ impl Checker<'_> {
         }
         let scope = self.new_name(name)?;
         let path = list.path();
-        let values = values.map(|index| (vec![self.enum_list(index)], Ty::Enum(index), true));
-        let known = path.as_ref().filter(|_| values.is_none()).and_then(|path| match self.list_at(path) {
+        let known = path.as_ref().and_then(|path| match self.list_at(path) {
             Some(ListAt { lists, ty, .. }) => Some((lists, ty, true)),
             None => match self.value(list) {
                 Ok((Operand::Struct(StructValue::Variables(ids)), ty)) => Some((ids, ty, false)),
                 _ => None,
             },
         });
-        let known = values.or(known);
         // `item` is the type of its items, which are lists if it is not a list of plain values.
         let (ids, ty_of_list, is_flat) = match known {
             Some(known) => known,
@@ -3330,19 +3345,34 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// A list with all values of this enum.
-    fn enum_list(&mut self, index: usize) -> VarId {
-        if let Some(id) = self.enum_lists.get(&index) {
-            return *id;
-        }
+    /// Creates the list with all values of an enum. The project only has it if something uses it.
+    fn create_enum_list(&mut self, index: usize) {
         let Enum { name, values, .. } = &self.enums[index];
         let (name, values) = (format!("{name} values"), values.iter().cloned().map(Expr::Text).collect());
         let id = self.scratch_variable(&name, Type::Str, true, Scope::TopLevel);
         self.variables[id.0].is_constant = true;
         self.variables[id.0].is_enum = true;
         self.initial.push((id, Initial::List(values)));
-        self.enum_lists.insert(index, id);
-        id
+        self.enum_lists.push(id);
+    }
+
+    /// If this is the list with all values of an enum, these values.
+    fn enum_values(&self, list: VarId) -> Option<&[String]> {
+        let index = self.enum_lists.iter().position(|id| *id == list)?;
+        Some(&self.enums[index].values)
+    }
+
+    /// The position of a value in its enum, to compare it with others.
+    fn enum_position(&self, index: usize, value: Expr) -> Expr {
+        let list = self.enum_lists[index];
+        let place = match &value {
+            Expr::Text(name) => self.enums[index].values.iter().position(|value| value == name),
+            _ => None,
+        };
+        match place {
+            Some(place) => Expr::Number(place as f64),
+            None => Expr::IndexOf(vec![list], Box::new(Operand::One(value)), Search::Scratch),
+        }
     }
 
     /// `Name(text, other)`, which is the value of an enum with this name, or `other` if there is none. Like Scratch, this
@@ -3390,7 +3420,7 @@ impl Checker<'_> {
             );
             return fail(call.name.span, message);
         };
-        let list = self.enum_list(index);
+        let list = self.enum_lists[index];
         // It is needed twice.
         let (before, value) = if matches!(value, Expr::Variable(_) | Expr::Param(_)) {
             (Vec::new(), value)
@@ -3410,7 +3440,7 @@ impl Checker<'_> {
     /// Whether this turns a text into a value of an enum, and of which one.
     fn enum_called(&self, call: &ast::Call) -> Option<usize> {
         let name = &call.name.text;
-        self.find_enum(name).filter(|index| match self.enums[*index].home.is_private {
+        self.enum_type(name).filter(|index| match self.enums[*index].home.is_private {
             // It hides functions of other files.
             true => !self.has_private(name, Kind::Function),
             false => !self.declares(name, Kind::Function) && !self.is_replaced(name),
@@ -3483,6 +3513,7 @@ impl Checker<'_> {
         out: &mut Vec<Stmt>,
     ) -> Result<()> {
         let value = &*self.moved(value);
+        self.check_not_enum(value)?;
         if self.looks_like_list(value) {
             return fail(value.span, "a list cannot be compared, so `switch` cannot take one");
         }
@@ -3817,7 +3848,11 @@ impl Checker<'_> {
 
     /// Adds what the parts of something become if it is a copy of this.
     fn copy_held(&mut self, held: &Held, start: usize, out: &mut Parts) {
-        if held.is_list {
+        if let Some(values) = self.enum_values(held.ids[0]) {
+            // These are known before anything runs.
+            let values = values.iter().map(|value| Operand::One(Expr::Text(value.clone()))).collect();
+            out.push((start..start + 1, Source::Items(values)));
+        } else if held.is_list {
             // This takes a loop.
             self.pauses = true;
             out.push((start..start + held.ids.len(), Source::List(held.ids.clone())));
@@ -3864,11 +3899,26 @@ impl Checker<'_> {
 
     /// The version of a function in `source` where `T` is this type. The editor and calls know it as `shown`.
     fn version(&mut self, source: &str, name: &str, shown: &str, item: Ty) -> FunctionId {
+        self.version_with(source, name, shown, item, None)
+    }
+
+    /// The same for a function that also takes a list of keys, which have the type `K`.
+    fn version_with(
+        &mut self,
+        source: &str,
+        name: &str,
+        shown: &str,
+        item: Ty,
+        key: Option<Ty>,
+    ) -> FunctionId {
         // A list with lists in it has a type of its own, and is not a list of something.
         let is_list = !self.is_list_type(item);
         let kind = if is_list { TakenKind::List } else { TakenKind::Ref };
         let known = self.functions.iter().position(|function| {
-            function.in_library && function.name == shown && function.types[0] == Taken { ty: item, kind }
+            function.in_library
+                && function.name == shown
+                && function.types[0] == Taken { ty: item, kind }
+                && key.is_none_or(|key| function.types[1].ty == key)
         });
         if let Some(id) = known {
             return FunctionId(id);
@@ -3884,7 +3934,8 @@ impl Checker<'_> {
         function.name.text = shown.into();
         function.params[0].is_list = is_list;
         // This can be in the middle of another function.
-        self.apart(vec![("T".into(), item)], Vec::new(), (true, false), |checker| {
+        let types = std::iter::once(("T".into(), item)).chain(key.map(|key| ("K".into(), key))).collect();
+        self.apart(types, Vec::new(), (true, false), |checker| {
             let id = checker.declare_function(&function).expect("it is valid");
             checker.body(&function, id).expect("it is valid");
             id
@@ -3908,6 +3959,8 @@ impl Checker<'_> {
         span: Span,
     ) -> Result<(Operand, Ty)> {
         const NO_LISTS: &str = "`? :` cannot choose a list, or anything with a list in it; use an `if`";
+        self.check_not_enum(yes)?;
+        self.check_not_enum(no)?;
         if self.looks_like_list(yes) || self.looks_like_list(no) {
             return fail(span, NO_LISTS);
         }
@@ -3982,6 +4035,21 @@ impl Checker<'_> {
         if let Some(ty) = ty.filter(|ty| self.has_lists(*ty)) {
             self.store(value, ty, 0, &mut stored)?;
             return Ok(Some((stored, ty, false)));
+        }
+        if let ast::ExprKind::Variable(name_of_enum) = &value.kind
+            && let Some(index) = self.enum_named(name_of_enum)
+        {
+            let mut message = format!(
+                "`{name_of_enum}` is an enum; use one of its values, as in `{}`",
+                self.enum_example(index)
+            );
+            if ty.is_none() && !name.text.is_empty() {
+                message += &format!(
+                    ", or write `{name_of_enum}[] {} = {name_of_enum};` for a list with all of them",
+                    name.text
+                );
+            }
+            return fail(value.span, message);
         }
         let shape = self.shape(value).filter(|(ty, is_list)| *is_list || self.has_lists(*ty));
         match (shape, ty) {
@@ -4139,6 +4207,7 @@ impl Checker<'_> {
         let mut checked = Vec::new();
         let mut ty = ty;
         for item in items {
+            self.check_not_enum(item)?;
             if self.looks_like_list(item) {
                 let message = "an item here cannot be a list; a list can only have lists in it if it is a `num[][]` \
                                (or `str[][]` and so on), and those cannot have any more in them";
@@ -4585,7 +4654,8 @@ impl Checker<'_> {
                 }
                 if let Some(path) = first.path().filter(|path| self.list_at(path).is_some()) {
                     let (lists, _) = self.list_of_call(call, path)?;
-                    return Ok((Expr::Length(lists[0]), Type::Num));
+                    let known = self.enum_values(lists[0]).map(|values| Expr::Number(values.len() as f64));
+                    return Ok((known.unwrap_or(Expr::Length(lists[0])), Type::Num));
                 }
                 let (before, held) = self.capture(|checker| checker.held(first, None))?;
                 let counted = match self.table_item(held.ty) {
@@ -4622,6 +4692,12 @@ impl Checker<'_> {
                     Ok((held.ids, held.ty))
                 })?;
                 let value = self.expect_any(value, ty)?;
+                if name == "index_of"
+                    && let (Ty::Enum(index), Operand::One(value)) = (ty, &value)
+                    && lists[0] == self.enum_lists[index]
+                {
+                    return Ok((self.enum_position(index, value.clone()), Type::Num));
+                }
                 let is_exact = match (&value, ty, &self.types(ty)[..]) {
                     (_, Ty::Enum(_), _) => false,
                     (Operand::One(value), _, [Type::Str]) => may_be_number(value) || !has_no_case(value),
@@ -5052,8 +5128,14 @@ impl Checker<'_> {
             && self.list_at(&path).is_some()
         {
             let (lists, ty) = self.list_variable(&path)?;
-            let index = Box::new(self.item_index(lists[0], &text_of(list), index)?);
-            return Ok((item_of(&lists, index, ty), ty));
+            let index = self.item_index(lists[0], &text_of(list), index)?;
+            if let Some(values) = self.enum_values(lists[0])
+                && let Some(Expr::Number(number)) = known(&index)
+                && let Some(value) = values.get(number.floor() as usize)
+            {
+                return Ok((Operand::One(Expr::Text(value.clone())), ty));
+            }
+            return Ok((item_of(&lists, Box::new(index), ty), ty));
         }
         if !self.looks_like_list(list) {
             let (text, ty) = match self.value(list)? {
@@ -5075,7 +5157,26 @@ impl Checker<'_> {
 
     /// The enum with this name, unless a variable hides it.
     fn enum_named(&self, name: &str) -> Option<usize> {
-        self.find_enum(name).filter(|_| self.find_param(name).is_none() && self.find_variable(name).is_none())
+        self.enum_type(name).filter(|_| self.find_param(name).is_none() && self.find_variable(name).is_none())
+    }
+
+    /// The enum that this name of a type means, which can be one like `T` in a function for every type.
+    fn enum_type(&self, name: &str) -> Option<usize> {
+        match self.type_names.iter().find(|(other, _)| other == name) {
+            Some((_, Ty::Enum(index))) => Some(*index),
+            Some(_) => None,
+            None => self.find_enum(name),
+        }
+    }
+
+    /// Fails if this is the name of an enum, where one of its values is meant.
+    fn check_not_enum(&self, expr: &ast::Expr) -> Result<()> {
+        match &expr.kind {
+            ast::ExprKind::Variable(name) if self.enum_named(name).is_some() => {
+                fail(expr.span, self.missing_variable(name))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Whether this calls a function that is not part of the language.
@@ -5339,6 +5440,7 @@ impl Checker<'_> {
     /// and "A" is "a". Two structs are equal if all of their values are.
     fn equality(&mut self, op: BinaryOp, left: &ast::Expr, right: &ast::Expr) -> Result<Expr> {
         for side in [left, right] {
+            self.check_not_enum(side)?;
             if self.looks_like_list(side) {
                 return fail(side.span, "a list cannot be compared; compare its items, one by one");
             }
@@ -5464,7 +5566,8 @@ impl Checker<'_> {
         fail(value.span, format!("`{name}` is a str, so only text can be added to it, not a {ty}{hint}"))
     }
 
-    /// `<`, `>`, `<=` or `>=`, which compares two numbers, or two texts by the alphabet.
+    /// `<`, `>`, `<=` or `>=`, which compares two numbers, two texts by the alphabet, or two values of an enum by their
+    /// places in it.
     fn order(&mut self, op: BinaryOp, left: &ast::Expr, right: &ast::Expr, span: Span) -> Result<Expr> {
         if matches!(left.kind, ast::ExprKind::Binary { op, .. } if op.is_order()) {
             let message = "comparisons cannot be chained; to check a range, write `a < x && x < b`";
@@ -5473,6 +5576,17 @@ impl Checker<'_> {
         let (checked_left, checked_right) = (self.value(left)?, self.value(right)?);
         let text = Ty::One(Type::Str);
         let (left, right) = match (checked_left, checked_right) {
+            ((Operand::One(left), Ty::Enum(index)), (Operand::One(right), Ty::Enum(other)))
+                if index == other =>
+            {
+                (self.enum_position(index, left), self.enum_position(index, right))
+            }
+            ((_, left_type), (_, right_type))
+                if [left_type, right_type].iter().any(|ty| matches!(ty, Ty::Enum(_))) =>
+            {
+                let (left_type, right_type) = (self.type_name(left_type), self.type_name(right_type));
+                return fail(span, format!("a {left_type} and a {right_type} cannot be compared"));
+            }
             ((Operand::One(left), left_type), (Operand::One(right), right_type))
                 if left_type == text && right_type == text =>
             {
@@ -5608,9 +5722,10 @@ impl Checker<'_> {
         let name = match ty {
             Ty::One(Type::Num) => "sort_by_number",
             Ty::One(Type::Str) => "sort_by_text",
+            Ty::Enum(_) => "sort_by_place",
             _ => {
                 let message = format!(
-                    "`{SORT}` needs a field that is a num or str, but `{}` is a {}{}",
+                    "`{SORT}` needs a field that is a num, str or enum, but `{}` is a {}{}",
                     text_of(expr),
                     self.type_name(ty),
                     self.sort_hint(expr, ty)
@@ -5618,7 +5733,7 @@ impl Checker<'_> {
                 return fail(expr.span, message);
             }
         };
-        let function = self.version(GENERIC, name, &name.replace('_', " "), item);
+        let function = self.version_with(GENERIC, name, &name.replace('_', " "), item, Some(ty));
         let places = [lists, keys].map(|parts| Place { parts, is_item: false, position: 0 }).to_vec();
         self.pauses = true;
         self.calls.insert(function.0);
@@ -5634,7 +5749,7 @@ impl Checker<'_> {
             let name = |text: &str| ast::Name { text: text.into(), span: list.span };
             let names: Vec<ast::Name> = path.split('.').skip(1).map(name).collect();
             let ty = self.fields(item, &names).map(|(_, ty)| ty);
-            matches!(ty, Ok(Ty::One(Type::Num | Type::Str)))
+            matches!(ty, Ok(Ty::One(Type::Num | Type::Str) | Ty::Enum(_)))
         };
         let mut parts = self.structs[index].parts.iter().filter(|part| !part.is_list);
         let field = parts.find(|part| can_sort(&part.path));
@@ -5707,7 +5822,10 @@ impl Checker<'_> {
                 lists = own;
             }
             lists.dedup();
-            let is_generic = index == 0 && GENERIC_FUNCTIONS.iter().any(|(other, _)| *other == name.text);
+            let sorts_enum =
+                index == 0 && name.text == SORT && matches!(self.guess(arg), Some((Ty::Enum(_), true)));
+            let is_generic =
+                sorts_enum || index == 0 && GENERIC_FUNCTIONS.iter().any(|(other, _)| *other == name.text);
             if index == 0
                 && self.reads_fields(&name.text)
                 && let Some((_, parts, ty)) = self.field_of_items(arg)?
@@ -5732,7 +5850,8 @@ impl Checker<'_> {
                 }
                 if held.is_list {
                     if is_generic {
-                        self.version(GENERIC, &name.text, &name.text, held.ty);
+                        let written = if sorts_enum { "sort_enum" } else { &name.text };
+                        self.version(GENERIC, written, &name.text, held.ty);
                     }
                     if matches!(arg.kind, ast::ExprKind::Item { .. }) {
                         rows.push((types.len(), arg.span));
@@ -5795,6 +5914,14 @@ impl Checker<'_> {
                 .collect();
             if name.text == "join" && matches!(types[..], [Taken { kind: TakenKind::Value, .. }, _]) {
                 message += "; use `+` to join text, as in `\"Hi \" + name`";
+            } else if name.text == "length"
+                && let [Taken { ty: ty @ Ty::Enum(_), .. }] = types[..]
+            {
+                message = format!(
+                    "this is one value of the enum `{0}`, which has no length; `length({0})` is how many values there are, \
+                     and `length(str(...))` how many letters this one has",
+                    self.type_name(ty)
+                );
             } else if name.text == CREATE_CLONE_OF && call.args.len() > 1 {
                 message = format!(
                     "only `{CREATE_CLONE}(...)` can give values to a clone, in the script of the sprite itself; send \
@@ -6204,6 +6331,13 @@ impl Checker<'_> {
                 format!("`{0}` is a constant, so it cannot change; declare it with `let {0}`", name.text);
             return fail(name.span, message);
         }
+        if let Some(index) = self.enum_named(&name.text) {
+            let message = format!(
+                "`{0}` is an enum, so its values cannot change; for a list to change, write `{1}[] list = {0};`",
+                name.text, self.enums[index].name
+            );
+            return fail(name.span, message);
+        }
         Ok(())
     }
 
@@ -6244,12 +6378,15 @@ impl Checker<'_> {
         if let Some(index) = self.find_struct(name) {
             return format!("`{name}` is a struct; create one with `{}`", self.example(index));
         }
-        if let Some(index) = self.find_enum(name) {
+        if let Some(index) = self.enum_type(name) {
             return format!(
                 "`{name}` is an enum; use one of its values, as in `{}`, or go through all of them with \
                  `for (let value in {name}) {{ }}`",
                 self.enum_example(index)
             );
+        }
+        if self.type_names.iter().any(|(other, _)| other == name) {
+            return format!("`{name}` is a type, and only an enum is also a list of its values");
         }
         if self.declares(name, Kind::Struct) {
             return declared_later(name);

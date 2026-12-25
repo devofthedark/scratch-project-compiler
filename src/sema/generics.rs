@@ -405,7 +405,7 @@ impl Checker<'_> {
             }
             ExprKind::Field { object, field } => self.shape(expr).or_else(|| {
                 let ExprKind::Variable(name) = &object.kind else { return None };
-                let index = self.find_enum(name)?;
+                let index = self.enum_type(name)?;
                 self.enums[index].values.contains(&field.text).then_some((Ty::Enum(index), false))
             }),
             ExprKind::Item { list, .. } => self

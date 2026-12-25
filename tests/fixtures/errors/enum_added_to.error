@@ -1,0 +1,1 @@
+2:18: `State` is an enum, so its values cannot change; for a list to change, write `State[] list = State;`

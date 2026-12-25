@@ -1,0 +1,1 @@
+2:44: this is one value of the enum `State`, which has no length; `length(State)` is how many values there are, and `length(str(...))` how many letters this one has

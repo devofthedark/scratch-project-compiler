@@ -1,1 +1,1 @@
-3:14: function `sort(State[])` does not exist; there is `sort(num[])` and `sort(str[])`
+2:14: `sort` changes what it is given, but the values of the enum `State` cannot change; copy them first, as in `State[] copy = State;`

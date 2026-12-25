@@ -107,7 +107,8 @@ flag is clicked. Events of other extensions work as [raw blocks](#other-blocks).
   `4 == num("4")`.
 - Two texts are equal if they have exactly the same characters, so `"07" == "7"` and `"A" == "a"` are `false`.
   Scratch's own blocks ignore upper and lower case, so this takes [more than one block](#comparing-texts).
-- `<`, `>`, `<=` and `>=` compare two numbers, or two texts by alphabetical order. For these, `"A"` and `"a"` count as
+- `<`, `>`, `<=` and `>=` compare two numbers, two values of an [enum](#the-values-of-an-enum), or two texts by
+  alphabetical order. For these, `"A"` and `"a"` count as
   the same, and digits come first, so `"10" < "9"` is `true`.
 - `word[0]` is the first letter of a text, and `word[length(word) - 1]` the last one. A letter that does not exist is
   empty. The letters cannot be changed one by one. The functions for text, such as `letter_of` and `substring`,
@@ -324,7 +325,8 @@ on received(GAME_OVER) { say("Bye!"); }
 - Constants can be outside every `{ }` or in a block. One that uses another constant or a struct comes after it.
 - Enums have to be outside every `{ }`. Each one is a type of its own, so `State.menu` can only be compared with another
   `State`, and a typing mistake such as `State.meun` is an error. `str(state)` gives its name as text, and `say` shows it.
-- `for (let state in State) { }` goes through all values, in the order in which the enum has them.
+- The name of an enum is also a [list](#lists) with all of its values, in the order in which the enum has them. See
+  [below](#the-values-of-an-enum).
 - `State(answer(), State.menu)` is the value with the name that a text has, here `State.menu` if there is none. Upper
   and lower case do not matter. If the text is [known in advance](#constants-and-enums), one value is enough, as in
   `State("won")`.
@@ -332,6 +334,40 @@ on received(GAME_OVER) { say("Bye!"); }
 - Sprites can use the constants and enums of the stage.
 - Scratch has neither, so the editor shows the value of a constant that is not a list, and an enum is a text such as `menu`.
   To go through all values or find one, the editor has a list such as `State values`.
+
+#### The values of an enum
+
+Wherever a list works, so does the name of an enum. That is how to count its values or go from one to the next:
+
+```
+enum Season { spring, summer, autumn, winter }
+
+let season = Season.spring;
+
+fn next(Season from) -> Season {
+    return Season[(index_of(Season, from) + 1) % length(Season)];
+}
+on started {
+    for (let other in Season) { say_for(str(other), 1); }
+    season = next(season);
+    if (season > Season.spring) { say("It is getting warm!"); }
+}
+```
+
+| Code | What it does |
+|---|---|
+| `for (let season in Season) { }` | Go through all values |
+| `length(Season)` | How many there are, here 4. This is [known in advance](#constants-and-enums) |
+| `index_of(Season, season)` | The number of a value. As in every list, the first one is 0 |
+| `Season[2]` | The value with this number, here `Season.autumn` |
+| `random_item(Season)` | One of the values by chance |
+| `join(Season, ", ")` | The names of all values as one text |
+| `Season[] rest = Season;` | A list of your own that starts with all values, for example to `shuffle` it |
+
+- `<`, `>`, `<=` and `>=` compare two values of the same enum by their order in it, so `Season.spring < Season.winter`.
+  `sort` uses that order too.
+- The values of the enum itself cannot change, so `add(Season, ...)` and `shuffle(Season)` are errors.
+- In a function [for every type](#functions-for-every-type), all of this works with `T` if it stands for an enum.
 
 ### Variables that outlast the green flag
 
@@ -410,6 +446,9 @@ on started {
 - `T` can be anything but a list. For lists, write `T[]` or `T[][]`.
 - `spc` checks the function for each type that something calls it with. `a * 2` is fine as long as `T` is a `num`, and an error
   says what `T` was. If nothing calls the function, its code is not checked.
+- If `T` is an [enum](#the-values-of-an-enum), it is also a list of its values, as in `for (let value in T) { }`,
+  `length(T)` or `T[0]`. So `fn next<T>(T from) -> T { return T[(index_of(T, from) + 1) % length(T)]; }` works for every
+  enum.
 - A function with the same name for one type comes first, such as `fn first(str[] list) -> str`.
 - The editor shows a custom block for each type, because Scratch has nothing like this.
 
@@ -555,8 +594,8 @@ every number is one higher. The letters of a text count from 0 in
 | `pop(scores)` | Remove the last item, and get it |
 | `random_item(scores)` | Get one of the items by chance |
 | `join(scores, ", ")` | All items as one text, with this between them |
-| `sort(scores);` | Sort numbers from small to large, or texts as [`comes_before`](#numbers-and-text) does |
-| `sort(enemies.hp);` | Sort a list of [structs](#structs) by one of their fields, which is a `num` or `str` |
+| `sort(scores);` | Sort numbers from small to large, texts as [`comes_before`](#numbers-and-text) does, or values of an [enum](#the-values-of-an-enum) by their order in it |
+| `sort(enemies.hp);` | Sort a list of [structs](#structs) by one of their fields, which is a `num`, `str` or enum |
 | `reverse(scores);` | Turn the order around. After `sort`, the largest comes first |
 | `shuffle(scores);` | Put the items in an order by chance |
 | `add_all(scores, others);` | Add every item of another list to the end |
@@ -580,7 +619,7 @@ every number is one higher. The letters of a text count from 0 in
   `let found = evens(scores);` gives you a list of your own. `let old = scores;` copies a list too. Copying takes longer
   for longer lists, because Scratch has to go through the items.
 - Lists cannot be compared, but their items can. `join` turns one into text.
-- There is `sort(num[])` and `sort(str[])`, `sum`, `min` and `max` take numbers, and the other functions in the table take
+- There is `sort(num[])`, `sort(str[])` and a `sort` for the values of each enum. `sum`, `min` and `max` take numbers, and the other functions in the table take
   every list. A script can have its own functions with the names from `pop` on. In the editor, these are custom blocks,
   except for `is_empty`.
 - `pop`, `random_item`, `min` and `max` give an empty item if the list is empty.

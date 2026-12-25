@@ -1,0 +1,37 @@
+define "sort by place" () at once
+  data_setvariableto VALUE=(operator_mathop NUM=(operator_divide NUM1=(data_lengthoflist LIST=boxes.weight) NUM2=2) OPERATOR="floor") VARIABLE=sort by place.gap
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_gt OPERAND1=$sort by place.gap OPERAND2=0))
+    data_setvariableto VALUE=$sort by place.gap VARIABLE=sort by place.i
+    control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$sort by place.i OPERAND2=(data_lengthoflist LIST=boxes.weight)))
+      data_setvariableto VALUE=(data_itemoflist INDEX=(operator_add NUM1=$sort by place.i NUM2=1) LIST=boxes.weight) VARIABLE=sort by place.item.weight
+      data_setvariableto VALUE=(data_itemoflist INDEX=(operator_add NUM1=$sort by place.i NUM2=1) LIST=boxes.size) VARIABLE=sort by place.item.size
+      data_setvariableto VALUE=(data_itemoflist INDEX=(operator_add NUM1=$sort by place.i NUM2=1) LIST=boxes.size) VARIABLE=sort by place.key
+      data_setvariableto VALUE=$sort by place.i VARIABLE=sort by place.place
+      control_repeat_until CONDITION=(operator_not OPERAND=(operator_and OPERAND1=(operator_not OPERAND=(operator_lt OPERAND1=$sort by place.place OPERAND2=$sort by place.gap)) OPERAND2=(operator_gt OPERAND1=(operator_subtract NUM1=(data_itemnumoflist ITEM=(data_itemoflist INDEX=(operator_add NUM1=(operator_subtract NUM1=$sort by place.place NUM2=$sort by place.gap) NUM2=1) LIST=boxes.size) LIST=Size values) NUM2=1) OPERAND2=(operator_subtract NUM1=(data_itemnumoflist ITEM=$sort by place.key LIST=Size values) NUM2=1))))
+        data_setvariableto VALUE=(operator_add NUM1=(operator_subtract NUM1=$sort by place.place NUM2=$sort by place.gap) NUM2=1) VARIABLE=sort by place.temp 1
+        data_replaceitemoflist INDEX=(operator_add NUM1=$sort by place.place NUM2=1) ITEM=(data_itemoflist INDEX=$sort by place.temp 1 LIST=boxes.weight) LIST=boxes.weight
+        data_replaceitemoflist INDEX=(operator_add NUM1=$sort by place.place NUM2=1) ITEM=(data_itemoflist INDEX=$sort by place.temp 1 LIST=boxes.size) LIST=boxes.size
+        data_setvariableto VALUE=(operator_subtract NUM1=$sort by place.place NUM2=$sort by place.gap) VARIABLE=sort by place.place
+      data_replaceitemoflist INDEX=(operator_add NUM1=$sort by place.place NUM2=1) ITEM=$sort by place.item.weight LIST=boxes.weight
+      data_replaceitemoflist INDEX=(operator_add NUM1=$sort by place.place NUM2=1) ITEM=$sort by place.item.size LIST=boxes.size
+      data_changevariableby VALUE=1 VARIABLE=sort by place.i
+    data_setvariableto VALUE=(operator_mathop NUM=(operator_divide NUM1=$sort by place.gap NUM2=2) OPERATOR="floor") VARIABLE=sort by place.gap
+event_whenflagclicked
+  data_deletealloflist LIST=sizes
+  data_addtolist ITEM="small" LIST=sizes
+  data_addtolist ITEM="big" LIST=sizes
+  data_addtolist ITEM="huge" LIST=sizes
+  data_setvariableto VALUE="big" VARIABLE=size
+  data_setvariableto VALUE=(data_itemoflist INDEX=(operator_add NUM1=(operator_mod NUM1=(operator_add NUM1=(operator_subtract NUM1=(data_itemnumoflist ITEM=$size LIST=Size values) NUM2=1) NUM2=1) NUM2=3) NUM2=1) LIST=Size values) VARIABLE=size
+  control_if CONDITION=(operator_and OPERAND1=(operator_gt OPERAND1=(operator_subtract NUM1=(data_itemnumoflist ITEM=$size LIST=Size values) NUM2=1) OPERAND2=0) OPERAND2=(operator_not OPERAND=(operator_gt OPERAND1=1 OPERAND2=(operator_subtract NUM1=(data_itemnumoflist ITEM=$size LIST=Size values) NUM2=1))))
+    looks_say MESSAGE=(operator_join STRING1=(operator_join STRING1=(operator_subtract NUM1=(data_itemnumoflist ITEM=$size LIST=Size values) NUM2=1) STRING2=" of ") STRING2=3)
+  data_setvariableto VALUE=(data_itemoflist INDEX=(operator_add NUM1=(operator_random FROM=0 TO=(operator_subtract NUM1=(data_lengthoflist LIST=Size values) NUM2=1)) NUM2=1) LIST=Size values) VARIABLE=size
+  data_deletealloflist LIST=sizes
+  data_addtolist ITEM="small" LIST=sizes
+  data_addtolist ITEM="big" LIST=sizes
+  data_addtolist ITEM="huge" LIST=sizes
+  data_deletealloflist LIST=boxes.weight
+  data_deletealloflist LIST=boxes.size
+  data_addtolist ITEM=1 LIST=boxes.weight
+  data_addtolist ITEM=$size LIST=boxes.size
+  procedures_call "sort by place"

@@ -1,3 +1,2 @@
 enum State { menu }
-State[] list = [];
-on started { sort(list); }
+on started { sort(State); }

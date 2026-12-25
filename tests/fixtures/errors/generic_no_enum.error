@@ -1,0 +1,1 @@
+1:34: `T` is a type, and only an enum is also a list of its values; here, `T` is `num`
