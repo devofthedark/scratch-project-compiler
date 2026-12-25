@@ -14,7 +14,7 @@ use crate::blocks;
 use crate::codegen::{self, AssetNames, BlockIds, Start, message_id};
 use crate::diagnostics::{Diagnostic, Span};
 use crate::letters;
-use crate::lost::{LostChange, Original};
+use crate::lost::{LostChange, Original, Returned};
 use crate::lower::{Literal, Program, Stage, VarRef};
 use crate::picture::{Picture, prepare_svg};
 use crate::project::config::{self, CostumeConfig, ProjectConfig, SpriteConfig};
@@ -176,12 +176,24 @@ fn warn_about_lost_changes(scripts: &[Compiled]) {
     for Compiled { program, shown_path, source } in scripts {
         for LostChange { copy, original, span } in &program.lost {
             let (original, hint) = match original {
-                Original::Place(place) => (place, format!("add `{place} = {copy};` after it")),
-                Original::Param(param) => (param, format!("return `{copy}` from the function")),
+                Original::Place(place) => {
+                    (format!("of `{place}`"), format!("to keep the change, add `{place} = {copy};` after it"))
+                }
+                Original::Param(param) => (
+                    format!("of `{param}`"),
+                    format!("to keep the change, return `{copy}` from the function"),
+                ),
+                Original::Function(name, Returned::Item) => (
+                    format!("that `{name}` returned"),
+                    format!("to change the item itself, let `{name}` return its number instead"),
+                ),
+                Original::Function(name, Returned::Variable) => (
+                    format!("that `{name}` returned"),
+                    format!("to keep the change, store `{copy}` again after it"),
+                ),
             };
-            let message = format!(
-                "`{copy}` is a copy of `{original}`, and nothing uses this change to it; to keep the change, {hint}"
-            );
+            let message =
+                format!("`{copy}` is a copy {original}, and nothing uses this change to it; {hint}");
             eprintln!("warning: {}", Diagnostic { span: *span, message }.render(shown_path, source));
         }
     }

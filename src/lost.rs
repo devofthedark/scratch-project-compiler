@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::diagnostics::Span;
 use crate::hints::{given, own_reads};
 use crate::sema::{
-    Expr, Function, FunctionBody, Operand, Piece, Scope, Script, Source, Stmt, Stored, StructValue, VarId,
+    Expr, Function, FunctionBody, FunctionId, Operand, Piece, Scope, Script, Source, Stmt, Stored,
+    StructValue, VarId,
 };
 
 #[derive(Debug)]
@@ -27,6 +28,17 @@ pub enum Original {
     Place(String),
     /// A parameter or a field of one, which cannot be changed.
     Param(String),
+    /// Whatever this function gives a copy of, and what that is.
+    Function(String, Returned),
+}
+
+/// What a function returns a copy of.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Returned {
+    /// An item of a list, or a field of one.
+    Item,
+    /// A variable or parameter, or a field of one.
+    Variable,
 }
 
 /// The variables that could still be read.
@@ -34,6 +46,7 @@ type Live = BTreeSet<VarId>;
 
 pub fn changes(script: &Script) -> Vec<LostChange> {
     let mut found = Vec::new();
+    let returned = returned_copies(script);
     let functions = script.functions.iter().filter_map(|function| match &function.body {
         // The ones of the stage are looked at with its own script.
         FunctionBody::Block { statements, .. } if !function.from_stage => Some((statements, Some(function))),
@@ -44,13 +57,144 @@ pub fn changes(script: &Script) -> Vec<LostChange> {
         live_before(statements, Live::new(), &Live::new(), &mut unused);
         let unused = unused.unwrap_or_default();
         if !unused.is_empty() {
-            let mut finder = Finder { script, function, unused, copies: BTreeMap::new(), count: 0, found };
+            let returned = &returned;
+            let copies = BTreeMap::new();
+            let mut finder = Finder { script, function, returned, unused, copies, count: 0, found };
             finder.statements(statements);
             found = finder.found;
         }
     }
     found.sort_by_key(|change| change.span.start);
     found
+}
+
+/// For each function, what it returns a copy of. Nothing if it always returns something new, such as a copy that it has
+/// changed.
+fn returned_copies(script: &Script) -> Vec<Option<Returned>> {
+    let mut known: Vec<Option<Returned>> = Vec::new();
+    for (index, function) in script.functions.iter().enumerate() {
+        let mut statements: Vec<&Stmt> = Vec::new();
+        if let FunctionBody::Block { statements: body, .. } = &function.body
+            && function.returns_struct()
+        {
+            each_inside(body, &mut statements);
+        }
+        let mut changed = BTreeSet::new();
+        for statement in &statements {
+            match statement {
+                Stmt::Set(ids, _, Some(_)) => changed.extend(ids),
+                Stmt::Change(id, ..) => {
+                    changed.insert(*id);
+                }
+                _ => {}
+            }
+            // Other functions could change these.
+            values(statement).into_iter().for_each(|value| given_inside(value, &mut changed));
+            if let Stmt::Call(call) = statement {
+                changed.extend(given(call));
+            }
+        }
+        // The variables of the function that are copies themselves. One can be a copy of another that is found later.
+        let mut copies: BTreeMap<VarId, Returned> = BTreeMap::new();
+        loop {
+            let before = copies.len();
+            for statement in &statements {
+                if let Stmt::Set(ids, Operand::Struct(value), None) = statement
+                    && let Some(returned) = copied(script, index, value, &known, &copies)
+                    && ids.iter().all(|id| !changed.contains(id))
+                {
+                    ids.iter().for_each(|id| {
+                        copies.entry(*id).or_insert(returned);
+                    });
+                }
+            }
+            if copies.len() == before {
+                break;
+            }
+        }
+        let returned = statements.iter().find_map(|statement| match statement {
+            Stmt::Return(Some(Operand::Struct(value))) => copied(script, index, value, &known, &copies),
+            _ => None,
+        });
+        known.push(returned);
+    }
+    known
+}
+
+/// What a value in a function is a copy of, if it is one.
+fn copied(
+    script: &Script,
+    function: usize,
+    value: &StructValue,
+    known: &[Option<Returned>],
+    copies: &BTreeMap<VarId, Returned>,
+) -> Option<Returned> {
+    let is_own = |id: &VarId| script.variables[id.0].scope == Scope::Function(FunctionId(function));
+    match value {
+        StructValue::Variables(ids) if is_own(&ids[0]) => copies.get(&ids[0]).copied(),
+        StructValue::Variables(_) | StructValue::Params(_) => Some(Returned::Variable),
+        StructValue::Item(lists, _) if is_own(&lists[0]) => None,
+        StructValue::Item(..) => Some(Returned::Item),
+        // Missing for the function itself, which returns the same as its other calls.
+        StructValue::Call(call) => known.get(call.function.0).copied().flatten(),
+        StructValue::Part(value, _) => copied(script, function, value, known, copies),
+        StructValue::New(..) => None,
+    }
+}
+
+/// Adds these statements and the ones in them.
+fn each_inside<'a>(statements: &'a [Stmt], all: &mut Vec<&'a Stmt>) {
+    for statement in statements {
+        all.push(statement);
+        match statement {
+            Stmt::If(_, body, otherwise) => {
+                each_inside(body, all);
+                each_inside(otherwise, all);
+            }
+            Stmt::While(_, body) => each_inside(body, all),
+            Stmt::For { start, step, body, .. } => {
+                each_inside(std::slice::from_ref(&**start), all);
+                each_inside(body, all);
+                each_inside(std::slice::from_ref(&**step), all);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The values that a statement works out itself, without the statements in it.
+fn values(statement: &Stmt) -> Vec<Piece<'_>> {
+    match statement {
+        Stmt::Set(_, value, _) | Stmt::Add(_, value) | Stmt::Return(Some(value)) => vec![value.into()],
+        Stmt::Store(stored) => {
+            let values = stored.iter().flat_map(|stored| match &stored.value {
+                Source::Value(value) => std::slice::from_ref(value),
+                Source::Items(items) => items,
+                Source::List(_) => &[],
+            });
+            values.map(Piece::from).collect()
+        }
+        Stmt::Change(_, value, _)
+        | Stmt::Remove(_, value)
+        | Stmt::If(value, ..)
+        | Stmt::While(value, _)
+        | Stmt::For { condition: value, .. }
+        | Stmt::WaitUntil(value) => vec![value.into()],
+        Stmt::Fill(_, items) => items.iter().map(Piece::from).collect(),
+        Stmt::Insert(_, index, value) | Stmt::Replace(_, index, value) => vec![index.into(), value.into()],
+        Stmt::Update(_, index, _, value) => vec![index.into(), value.into()],
+        Stmt::Call(call) => call.args.iter().map(Piece::from).collect(),
+        Stmt::Hook(hook) => hook.slots.iter().map(|slot| Piece::One(&slot.value)).collect(),
+        Stmt::Break | Stmt::Continue | Stmt::Return(None) => Vec::new(),
+    }
+}
+
+/// Adds the variables and lists that functions in a value get to use directly.
+fn given_inside(value: Piece, all: &mut BTreeSet<VarId>) {
+    if let Piece::One(Expr::Call(call)) | Piece::Struct(StructValue::Call(call)) = value {
+        all.extend(given(call));
+    }
+    value.inside().into_iter().for_each(|part| given_inside(part, all));
 }
 
 /// What can be read from the start of these statements on, if `live` is that for their end, and `jump` for after a
@@ -161,6 +305,8 @@ struct Finder<'a> {
     script: &'a Script,
     /// The function that the statements are in.
     function: Option<&'a Function>,
+    /// For each function of the script, what it returns a copy of.
+    returned: &'a [Option<Returned>],
     /// Where the changes start that nothing reads.
     unused: BTreeSet<usize>,
     /// By variable, the number of the copy and what it was made from.
@@ -193,8 +339,8 @@ impl Finder<'_> {
     }
 
     /// What a variable with this first part is a copy of, if it gets this value.
-    fn original(&self, first: VarId, value: &StructValue) -> Option<Original> {
-        let first = &self.script.variables[first.0];
+    fn original(&self, id: VarId, value: &StructValue) -> Option<Original> {
+        let first = &self.script.variables[id.0];
         // Without the name of the variable, as in `.pos.x`.
         let path = &first.name[root(&first.name).len()..];
         let place = |id: &VarId| self.script.variables[id.0].name.strip_suffix(path);
@@ -208,7 +354,16 @@ impl Finder<'_> {
                 .function
                 .and_then(|function| function.params[range.start].0.strip_suffix(path))
                 .map(|name| Original::Param(name.into())),
-            StructValue::New(..) | StructValue::Call(_) | StructValue::Part(..) => None,
+            StructValue::Call(call) => {
+                let FunctionId(function) = call.function;
+                let name = &self.script.functions[function].name;
+                self.returned[function].map(|returned| Original::Function(name.clone(), returned))
+            }
+            StructValue::Part(value, _) => match self.original(id, value)? {
+                original @ Original::Function(..) => Some(original),
+                _ => None,
+            },
+            StructValue::New(..) => None,
         }
     }
 

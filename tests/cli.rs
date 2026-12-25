@@ -774,6 +774,61 @@ fn changes_to_copies_of_structs_with_lists_are_reported() {
     assert_eq!(problems(&stage("let b = Bag([], bag.gold); b.gold = 2;"), "", ""), nothing);
 }
 
+/// Functions return copies, too.
+#[test]
+fn changes_to_copies_that_functions_return_are_reported() {
+    let functions = "fn item(num i) -> Enemy { return all[i]; }\n\
+        fn weakest(Enemy[] list) -> Enemy { let best = list[0]; let other = best; \
+        for (let i = 1; i < length(list); i++) { if (list[i].hp < best.hp) { best = list[i]; } } return best; }\n\
+        fn again() -> Enemy { return item(0); }\n\
+        fn or_none(bool b) -> Enemy { if (b) { return Enemy(0, Point(0)); } return all[0]; }\n\
+        fn the_boss() -> Enemy { return boss; }\n\
+        fn same(Enemy e) -> Enemy { return e; }\n\
+        fn place(num i) -> Point { return all[i].pos; }\n\
+        fn hurt(Enemy e) -> Enemy { let c = e; c.hp -= 1; return c; }\n\
+        fn hit(ref Enemy e) { e.hp -= 1; }\n\
+        fn hurt_by_ref(num i) -> Enemy { let c = all[i]; hit(c); return c; }\n\
+        fn new() -> Enemy { Enemy[] made = [Enemy(1, Point(1))]; return made[0]; }\n";
+    let stage = |body: &str| {
+        format!(
+            "struct Point {{ num x; }} struct Enemy {{ num hp; Point pos; }}\n\
+             Enemy[] all = []; Enemy boss = Enemy(1, Point(1));\n{functions}on started {{ {body} }}\n"
+        )
+    };
+    // Without the ones about functions that this script does not use.
+    let warnings = |body: &str| -> Vec<String> {
+        let found = problems(&stage(body), "", "");
+        found.into_iter().filter(|line| line.contains("copy")).collect()
+    };
+    let item = |name: &str| {
+        format!(
+            "warning: script.spc:14:40: `e` is a copy that `{name}` returned, and nothing uses this change to it; \
+             to change the item itself, let `{name}` return its number instead"
+        )
+    };
+    for (call, name) in
+        [("item(0)", "item"), ("weakest(all)", "weakest"), ("again()", "again"), ("or_none(true)", "or_none")]
+    {
+        let start = format!("let e = {call};");
+        assert_eq!(warnings(&format!("{start:<26}e.hp = 1;")), [item(name)], "{call}");
+        assert_eq!(warnings(&format!("{start:<26}e.hp = 1; all[0] = e;")), [""; 0], "{call}");
+    }
+    assert_eq!(warnings("let e = place(0);         e.x = 1;"), [item("place")]);
+    assert_eq!(warnings("let e = item(0).pos;      e.x = 1;"), [item("item")]);
+    for (call, name) in [("the_boss()", "the_boss"), ("same(boss)", "same")] {
+        let expected = item(name).replace(
+            &format!("to change the item itself, let `{name}` return its number instead"),
+            "to keep the change, store `e` again after it",
+        );
+        let start = format!("let e = {call};");
+        assert_eq!(warnings(&format!("{start:<26}e.hp = 1;")), [expected], "{call}");
+    }
+    // These are something new.
+    for call in ["hurt(boss)", "hurt_by_ref(0)", "new()"] {
+        assert_eq!(warnings(&format!("let e = {call}; e.hp = 1;")), [""; 0], "{call}");
+    }
+}
+
 /// Setting a variable to a struct copies it, so changing a field of the variable is not enough.
 #[test]
 fn changes_to_copies_that_nothing_uses_are_reported() {

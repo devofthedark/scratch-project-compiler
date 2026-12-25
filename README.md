@@ -283,7 +283,8 @@ on started {
   [take it with `ref`](#functions-that-change-what-they-are-given).
   `spc` warns about `moved(p);`, which leaves `p` as it is, if that is all the function does.
 - The same goes for `let e = enemies[0]; e.hp -= 1;`, which does not change the enemy. Add `enemies[0] = e;`, or write
-  `enemies[0].hp -= 1;` instead. `spc` warns about a change to a copy if nothing uses it.
+  `enemies[0].hp -= 1;` instead. `spc` warns about a change to a copy if nothing uses it. This also
+  works for copies that a function returns, as in `let e = weakest(enemies); e.hp -= 1;`.
 - Two structs are different types, even if they have the same fields.
 - Two structs of the same type are equal if all of their fields are, so `player.pos == goal` compares both `x` and `y`.
   Comparing a struct with anything else is an error.
