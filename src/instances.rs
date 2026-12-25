@@ -89,6 +89,8 @@ pub fn fill_in(script: &Script) -> Result<Option<Script>> {
         received: script.received.clone(),
         names: script.names.clone(),
         shared: Shared::default(),
+        unused_structs: script.unused_structs.clone(),
+        structs_from_stage: script.structs_from_stage.clone(),
     }))
 }
 

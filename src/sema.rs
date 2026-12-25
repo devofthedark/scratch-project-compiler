@@ -68,6 +68,8 @@ enum Ty {
 #[derive(Debug, Clone)]
 struct Struct {
     name: String,
+    /// Where its name is, in the script that declares it.
+    span: Span,
     fields: Vec<Field>,
     /// What is in it, which includes what is in the structs in it.
     parts: Vec<Part>,
@@ -194,6 +196,10 @@ pub struct Script {
     pub names: Vec<NameUse>,
     /// What other targets can see if this is the stage's script.
     pub shared: Shared,
+    /// The structs that it declares, but does not use, and where.
+    pub unused_structs: Vec<(String, Span)>,
+    /// The structs of the stage that it uses, if this is the script of a sprite.
+    pub structs_from_stage: BTreeSet<String>,
 }
 
 /// A place where a script names something that is not part of it. If there is no such thing, Scratch does nothing.
@@ -612,6 +618,7 @@ pub fn check(items: &[ast::Item], library: &[ast::Item], stage: Option<&Shared>)
         sent: Vec::new(),
         received: Vec::new(),
         names: Vec::new(),
+        created: BTreeSet::new(),
     };
     for item in library {
         match item {
@@ -659,9 +666,28 @@ pub fn check(items: &[ast::Item], library: &[ast::Item], stage: Option<&Shared>)
         }
     }
     checker.mark_used(&events);
+    let used_structs = checker.used_structs();
+    let name = |(index, structure): (usize, &Struct)| (index, structure.name.clone(), structure.span);
+    let (from_stage, own): (Vec<_>, Vec<_>) =
+        checker.structs.iter().enumerate().map(name).partition(|(index, ..)| *index < checker.shared_structs);
+    let own = own.into_iter().filter(|(index, ..)| !used_structs.contains(index));
+    let unused_structs = own.map(|(_, name, span)| (name, span)).collect();
+    let from_stage = from_stage.into_iter().filter(|(index, ..)| used_structs.contains(index));
+    let structs_from_stage = from_stage.map(|(_, name, _)| name).collect();
     let Checker { structs, variables, functions, sent, received, names, .. } = checker;
     let shared = Shared { structs, items: shared };
-    Ok(Script { variables, functions, initial, events, sent, received, names, shared })
+    Ok(Script {
+        variables,
+        functions,
+        initial,
+        events,
+        sent,
+        received,
+        names,
+        shared,
+        unused_structs,
+        structs_from_stage,
+    })
 }
 
 struct Checker<'a> {
@@ -697,6 +723,8 @@ struct Checker<'a> {
     sent: Vec<(String, Span)>,
     received: Vec<(String, Span)>,
     names: Vec<NameUse>,
+    /// The structs that something creates, by position.
+    created: BTreeSet<usize>,
 }
 
 /// The function being checked.
@@ -757,6 +785,7 @@ impl Checker<'_> {
                 format!("there is a function `{0}`, but `{0}(...)` also has to create the struct", name.text);
             return fail(name.span, message);
         }
+        let created = self.created.clone();
         let mut fields: Vec<Field> = Vec::new();
         let mut parts = Vec::new();
         for field in &structure.fields {
@@ -812,7 +841,9 @@ impl Checker<'_> {
             let (name, default) = (field.name.text.clone(), field.default.clone());
             fields.push(Field { name, ty, is_list: field.is_list, default });
         }
-        self.structs.push(Struct { name: name.text.clone(), fields, parts });
+        // What the defaults create is only needed if something uses this struct.
+        self.created = created;
+        self.structs.push(Struct { name: name.text.clone(), span: name.span, fields, parts });
         Ok(())
     }
 
@@ -1331,6 +1362,26 @@ impl Checker<'_> {
             },
             _ => unreachable!("the library has `key_pressed`"),
         }
+    }
+
+    /// The structs that are the type of something or that something creates, and the ones in them.
+    fn used_structs(&self) -> BTreeSet<usize> {
+        let variables = self.bindings.iter().map(|binding| binding.ty);
+        let functions = self
+            .functions
+            .iter()
+            .flat_map(|function| function.types.iter().map(|taken| taken.ty).chain(function.returns));
+        let mut waiting: Vec<Ty> = variables.chain(functions).collect();
+        waiting.extend(self.created.iter().copied().map(Ty::Struct));
+        let mut used = BTreeSet::new();
+        while let Some(ty) = waiting.pop() {
+            if let Ty::Struct(index) = ty
+                && used.insert(index)
+            {
+                waiting.extend(self.structs[index].fields.iter().map(|field| field.ty));
+            }
+        }
+        used
     }
 
     /// Finds the functions that the script needs.
@@ -2048,7 +2099,12 @@ impl Checker<'_> {
     }
 
     /// The position of each field of a new struct and its value, in the order in which they are worked out.
-    fn new_fields<'c>(&self, call: &'c ast::Call, index: usize) -> Result<Vec<(usize, Cow<'c, ast::Expr>)>> {
+    fn new_fields<'c>(
+        &mut self,
+        call: &'c ast::Call,
+        index: usize,
+    ) -> Result<Vec<(usize, Cow<'c, ast::Expr>)>> {
+        self.created.insert(index);
         let Struct { name, fields, .. } = &self.structs[index];
         if call.is_method {
             let message = format!("`{name}` is a struct, which is created with `{}`", self.example(index));

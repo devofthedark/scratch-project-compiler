@@ -652,6 +652,28 @@ fn problems_in_functions_that_take_lists_are_reported_once() {
     }
 }
 
+/// Structs do nothing in Scratch, but one that is forgotten looks like it does.
+#[test]
+fn structs_that_nothing_uses_are_reported() {
+    let warning = |place: &str, name: &str| format!("warning: {place}: nothing uses the struct `{name}`");
+    let stage = "struct A { num x; }\nstruct B { A a = A(1); }\nstruct C { num x; }\nstruct D { num x; }\n\
+        struct E { num x; }\nstruct F { num x; }\nstruct G { D[] all = [D(1)]; num n; }\n\
+        fn f(C c) { let n = c.x; }\non started { f(C(1)); let e = E(1).x; F[] all = []; }\n";
+    // The one in `B` and `G` is only needed if they are.
+    let unused = ["A", "B", "D", "G"].map(|name| {
+        let line = stage.lines().position(|line| line.contains(&format!("struct {name}"))).unwrap() + 1;
+        warning(&format!("script.spc:{line}:8"), name)
+    });
+    assert_eq!(problems(stage, "", ""), unused);
+    // Sprites can use the stage's, and have their own.
+    assert_eq!(problems(stage, "B b = B();", "on started { let n = G(n: 1); }"), [] as [&str; 0]);
+    let sprite = "struct H { A a; }\nstruct I { A a; }\non started { let i = I(A(1)); }";
+    let found = problems(stage, sprite, "");
+    let [a, b, d, g] = unused;
+    assert!(!found.contains(&a), "{found:?}");
+    assert_eq!(found, [b, d, g, warning("cat/script.spc:1:8", "H")]);
+}
+
 /// The blocks of a function of the stage are only in the sprites that use it.
 #[test]
 fn functions_of_the_stage_are_only_added_where_they_are_used() {

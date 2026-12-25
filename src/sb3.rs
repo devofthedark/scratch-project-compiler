@@ -98,6 +98,7 @@ pub fn build(dir: &Path) -> Result<(), String> {
     let archive = builder.assets.archive(&json).map_err(|e| format!("cannot create {OUTPUT_FILE}: {e}"))?;
     write_atomic(&dir.join(OUTPUT_FILE), &archive)?;
     warn_about_functions(&scripts);
+    warn_about_structs(&scripts);
     warn_about_discarded_structs(&scripts);
     warn_about_lost_changes(&scripts);
     warn_about_messages(&scripts);
@@ -141,6 +142,20 @@ fn warn_about_functions(scripts: &[Compiled]) {
 /// Whether a sprite uses the function of the stage whose name is here.
 fn is_used_by_sprite(scripts: &[Compiled], function: Span) -> bool {
     scripts.iter().any(|script| script.program.from_stage.contains(&function))
+}
+
+/// The same for structs. Sprites can use the ones of the stage.
+fn warn_about_structs(scripts: &[Compiled]) {
+    for Compiled { program, shown_path, source } in scripts {
+        for (name, span) in &program.unused_structs {
+            let is_used = |script: &Compiled| script.program.structs_from_stage.contains(name);
+            if program.is_stage && scripts.iter().any(is_used) {
+                continue;
+            }
+            let message = format!("nothing uses the struct `{name}`");
+            eprintln!("warning: {}", Diagnostic { span: *span, message }.render(shown_path, source));
+        }
+    }
 }
 
 /// Changing a struct in a function only changes the copy that it returns.

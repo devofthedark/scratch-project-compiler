@@ -74,6 +74,10 @@ pub struct Program {
     pub from_stage: Vec<Span>,
     /// The functions of the script that are left out because nothing needs them, and where they are.
     pub unused: Vec<(String, Span)>,
+    /// The structs that the script declares, but does not use, and where.
+    pub unused_structs: Vec<(String, Span)>,
+    /// The structs of the stage that a sprite uses.
+    pub structs_from_stage: BTreeSet<String>,
     /// The calls that only work out a struct that nothing uses, by function, and where they are.
     pub discarded: Vec<(String, Span)>,
     /// The changes to copies of structs that nothing uses.
@@ -396,6 +400,8 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
     Ok(Program {
         is_stage: target == ".",
         unused: unused.map(|function| (function.name.clone(), function.span)).collect(),
+        unused_structs: source.unused_structs.clone(),
+        structs_from_stage: source.structs_from_stage.clone(),
         discarded: hints::discarded(source),
         lost: lost::changes(source),
         timing: hints::timing(script, target == "."),

@@ -277,7 +277,7 @@ on started {
   `Point(0, 0)`.
 - Declare structs outside every `{ }`, and above the code that uses them. If the stage declares one, every sprite can use
   it too. A struct can have others in it, but not itself. It can also have [lists](#lists-in-structs).
-- A struct cannot have the name of a built-in function, such as `size`.
+- A struct cannot have the name of a built-in function, such as `size`. `spc` warns about a struct that nothing uses.
 - Setting a variable to a struct, or giving one to a function, makes a copy. Changing the copy does not change the
   original. A function that should change a struct can return the new one, as in `p = moved(p);`, or
   [take it with `ref`](#functions-that-change-what-they-are-given).
