@@ -48,7 +48,12 @@ fn compile_here(source: &str, names: &AssetNames) -> Result<Map<String, Value>, 
     let blocks = codegen::generate(&program, Start::choose(&[&program]), names, &mut BlockIds::default());
     let mut used = BTreeSet::new();
     common::references(&Value::Object(blocks.clone()), &mut used);
-    let created = program.variables.iter().chain(&program.lists).chain(&program.letter_lists);
+    let created = program
+        .variables
+        .iter()
+        .chain(&program.lists)
+        .chain(&program.letter_lists)
+        .chain(&program.message_values);
     let created: BTreeSet<_> = created.map(|v| (v.id.clone(), v.name.clone())).collect();
     assert!(used.is_subset(&created), "undeclared: {:?}", used.difference(&created));
     Ok(blocks)
@@ -62,6 +67,7 @@ fn numbers_that_are_also_names_stay_out_of_menus() {
         costumes: names(&["costume1", "1", "2"]),
         backdrops: names(&["backdrop1", "3"]),
         sounds: names(&["4", "05"]),
+        ..AssetNames::default()
     };
     for (call, input) in [
         ("switch_costume(2)", "COSTUME=(operator_add NUM1=0 NUM2=2)"),

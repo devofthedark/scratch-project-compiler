@@ -278,6 +278,7 @@ fn values(statement: &Stmt) -> Vec<Piece<'_>> {
         Stmt::Insert(_, index, value) | Stmt::Replace(_, index, value) => vec![index.into(), value.into()],
         Stmt::Update(_, index, _, value) => vec![index.into(), value.into()],
         Stmt::Call(call) => call.args.iter().map(Piece::from).collect(),
+        Stmt::Send { values, .. } => values.iter().map(Piece::from).collect(),
         Stmt::Hook(hook) => hook.slots.iter().map(|slot| Piece::One(&slot.value)).collect(),
         Stmt::Show(..) | Stmt::Break | Stmt::Continue | Stmt::Return(None) => Vec::new(),
     }
@@ -349,6 +350,9 @@ fn live_before(
             Stmt::Call(call) => {
                 live.extend(given(call));
                 call.args.iter().for_each(|arg| own_reads(arg.into(), &mut live));
+            }
+            Stmt::Send { values, .. } => {
+                values.iter().for_each(|value| own_reads(value.into(), &mut live));
             }
             Stmt::Hook(hook) => {
                 hook.slots.iter().for_each(|slot| own_reads(Piece::One(&slot.value), &mut live));

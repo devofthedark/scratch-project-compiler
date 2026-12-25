@@ -11,7 +11,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::blocks;
-use crate::codegen::{self, AssetNames, BlockIds, Start, message_id};
+use crate::codegen::{self, AssetNames, BlockIds, DEFAULT_MESSAGE, Start, message_id};
 use crate::diagnostics::{Diagnostic, Span};
 use crate::letters;
 use crate::lost::{LostChange, Original, Returned};
@@ -23,7 +23,7 @@ use crate::project::{
     CONFIG_FILE, COSTUMES_DIR, OUTPUT_FILE, SCRIPT_FILE, SOUNDS_DIR, is_own_folder, is_reserved_name,
     require_project,
 };
-use crate::sema::{NameKind, NameUse, STARTED_MESSAGE, Shared, Type};
+use crate::sema::{MessageUse, MessageValue, NameKind, NameUse, STARTED_MESSAGE, Shared, Type};
 use crate::syntax::lexer::decode;
 
 /// The pictures that Scratch can show.
@@ -71,6 +71,8 @@ pub fn build(dir: &Path) -> Result<(), String> {
         sprites.push((folder, name, sprite));
     }
 
+    check_messages(&scripts)?;
+
     let programs: Vec<&Program> = scripts.iter().map(|script| &script.program).collect();
     let mut builder = Builder {
         ids: BlockIds::default(),
@@ -84,6 +86,9 @@ pub fn build(dir: &Path) -> Result<(), String> {
         targets.push(builder.sprite(folder, name, sprite, program)?);
     }
     builder.add_letters(&mut targets, &programs);
+    for variable in programs.iter().flat_map(|program| &program.message_values) {
+        targets[0]["variables"][&variable.id] = json!([variable.name, ""]);
+    }
 
     let names = std::iter::once(None).chain(sprites.iter().map(|(_, name, _)| Some(name.as_str())));
     let json = json!({
@@ -158,10 +163,75 @@ struct Compiled {
 /// Every message of the project, by identifier. If spellings differ, Scratch shows the first one everywhere.
 fn messages(programs: &[&Program]) -> BTreeMap<String, String> {
     let mut messages = BTreeMap::new();
-    for (name, _) in programs.iter().flat_map(|program| program.sent.iter().chain(&program.received)) {
-        messages.entry(message_id(name)).or_insert_with(|| name.clone());
+    let used = programs.iter().flat_map(|program| program.sent.iter().chain(&program.received));
+    for name in used.filter_map(MessageUse::text) {
+        messages.entry(message_id(name)).or_insert_with(|| name.to_owned());
+    }
+    if messages.is_empty() && programs.iter().any(|program| !program.sent.is_empty()) {
+        // The menu under a name that is worked out has to show something.
+        messages.insert(message_id(DEFAULT_MESSAGE), DEFAULT_MESSAGE.into());
     }
     messages
+}
+
+/// Whether a message can have this name, which is written out.
+fn fits(message: &MessageUse, name: &str) -> bool {
+    fn rest_fits(parts: &[Option<String>], name: &str) -> bool {
+        match parts {
+            [] => name.is_empty(),
+            [Some(text), rest @ ..] => {
+                name.strip_prefix(&text.to_lowercase()).is_some_and(|name| rest_fits(rest, name))
+            }
+            // Two of these never follow each other, so the next part is one to look for.
+            [None] => true,
+            [None, rest @ ..] => name.char_indices().any(|(start, _)| rest_fits(rest, &name[start..])),
+        }
+    }
+    rest_fits(&message.name, &name.to_lowercase())
+}
+
+/// Checks that every message brings the values that its `on received` blocks take.
+fn check_messages(scripts: &[Compiled]) -> Result<(), String> {
+    // The first `on received` that takes values, for each message.
+    let mut expected: BTreeMap<String, (&Compiled, &MessageUse)> = BTreeMap::new();
+    let types = |values: &[MessageValue]| match values {
+        [] => "no values".to_owned(),
+        values => values.iter().map(|value| format!("`{}`", value.ty)).collect::<Vec<_>>().join(" and "),
+    };
+    let every = |list: fn(&Program) -> &Vec<MessageUse>| {
+        scripts
+            .iter()
+            .flat_map(move |script| list(&script.program).iter().map(move |message| (script, message)))
+    };
+    let taking = every(|program| &program.received).filter(|(_, message)| !message.values.is_empty());
+    for (is_sent, (script, message)) in
+        taking.map(|found| (false, found)).chain(every(|program| &program.sent).map(|found| (true, found)))
+    {
+        let Some(name) = message.text() else { continue };
+        let (other, first) = match is_sent {
+            false => *expected.entry(message_id(name)).or_insert((script, message)),
+            true => match expected.get(&message_id(name)) {
+                Some(first) => *first,
+                None => continue,
+            },
+        };
+        if first.values == message.values {
+            continue;
+        }
+        let place = Diagnostic { span: first.span, message: String::new() };
+        let place = format!("{}:{}", other.shown_path, place.position(&other.source).0);
+        let (found, wanted) = (types(&message.values), types(&first.values));
+        let message_text = if found == wanted {
+            format!("the structs that come with \"{name}\" have other fields than in {place}")
+        } else if is_sent {
+            format!("this sends \"{name}\" with {found}, but `on received` in {place} takes {wanted}")
+        } else {
+            format!("this takes {found} from \"{name}\", but `on received` in {place} takes {wanted}")
+        };
+        let error = Diagnostic { span: message.span, message: message_text };
+        return Err(error.render(&script.shown_path, &script.source));
+    }
+    Ok(())
 }
 
 /// A function that is missing in the editor is confusing, unless `spc` says so. Most likely, the call was forgotten.
@@ -279,21 +349,41 @@ fn suggest_no_refresh(scripts: &[Compiled]) {
 
 /// A message that is only sent or only received does nothing, which is most likely a spelling mistake.
 fn warn_about_messages(scripts: &[Compiled]) {
-    let ids = |list: fn(&Program) -> &Vec<(String, Span)>| -> BTreeSet<String> {
-        scripts.iter().flat_map(|script| list(&script.program)).map(|(name, _)| message_id(name)).collect()
-    };
-    let (sent, received) = (ids(|program| &program.sent), ids(|program| &program.received));
+    let sent = || scripts.iter().flat_map(|script| &script.program.sent);
+    let received = || scripts.iter().flat_map(|script| &script.program.received);
     for Compiled { program, shown_path, source } in scripts {
         let mut warnings = Vec::new();
-        for (list, others, problem) in [
-            (&program.sent, &received, "is sent, but no `on received(...)` waits for it"),
-            (&program.received, &sent, "is never sent"),
-        ] {
-            let alone = list.iter().filter(|(name, _)| !others.contains(&message_id(name)));
-            warnings.extend(
-                alone
-                    .map(|(name, span)| Diagnostic { span: *span, message: format!("\"{name}\" {problem}") }),
-            );
+        for message in &program.sent {
+            let mut receivers =
+                received().filter(|other| other.text().is_some_and(|name| fits(message, name))).peekable();
+            let problem = match message.text() {
+                Some(name) if receivers.peek().is_none() => {
+                    format!("\"{name}\" is sent, but no `on received(...)` waits for it")
+                }
+                None if receivers.peek().is_none() => {
+                    "no `on received(...)` waits for a message with a name like this".into()
+                }
+                // If one of them takes values, they are the right ones.
+                Some(name)
+                    if !message.values.is_empty() && receivers.all(|other| other.values.is_empty()) =>
+                {
+                    format!(
+                        "nothing uses the values that come with \"{name}\"; to get them, write \
+                         `on received(\"{name}\", {} value)`",
+                        message.values[0].ty
+                    )
+                }
+                _ => continue,
+            };
+            warnings.push(Diagnostic { span: message.span, message: problem });
+        }
+        for message in &program.received {
+            if let Some(name) = message.text()
+                && !sent().any(|other| fits(other, name))
+            {
+                let problem = format!("\"{name}\" is never sent");
+                warnings.push(Diagnostic { span: message.span, message: problem });
+            }
         }
         warnings.sort_by_key(|warning| warning.span.start);
         for warning in warnings {
@@ -571,6 +661,7 @@ impl Builder {
             costumes: names(&entries),
             backdrops: self.backdrops.clone(),
             sounds: names(&sounds),
+            messages: self.messages.values().cloned().collect(),
         };
         let initial = |variable: &VarRef| match (program.initial.get(&variable.id), variable.ty) {
             (Some(literal), _) => literal_json(literal),

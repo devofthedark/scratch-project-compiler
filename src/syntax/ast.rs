@@ -69,6 +69,8 @@ pub struct Field {
 pub struct Event {
     pub name: Name,
     pub args: Vec<Expr>,
+    /// The values that come with a message, which are behind all of `args`.
+    pub params: Vec<Param>,
     pub body: Vec<Stmt>,
 }
 

@@ -131,23 +131,7 @@ impl Parser {
         self.expect("(")?;
         let mut params = Vec::new();
         while self.accept(")").is_none() {
-            let reference = self.accept_ref();
-            let ty = self
-                .accept_type()
-                .or_else(|| self.accept_struct_type())
-                .ok_or_else(|| self.expected("a parameter type (`num`, `str`, `bool` or a struct)"))?;
-            let is_list = self.accept("[").is_some();
-            if is_list {
-                self.expect("]")?;
-                if let Some(span) = reference {
-                    return fail(
-                        span,
-                        "a function always gets the list itself, so there is no `ref` for lists",
-                    );
-                }
-            }
-            let name = self.expect_name("a parameter name")?;
-            params.push(Param { name, ty, is_list, is_ref: reference.is_some() });
+            params.push(self.param()?);
             if !self.at(")") {
                 self.accept(",");
             }
@@ -181,18 +165,60 @@ impl Parser {
         Ok(Function { name, params, returns, stdcall, no_refresh, body: self.block()? })
     }
 
+    /// One parameter of a function, or one value that comes with a message.
+    fn param(&mut self) -> Result<Param> {
+        let reference = self.accept_ref();
+        let ty = self
+            .accept_type()
+            .or_else(|| self.accept_struct_type())
+            .ok_or_else(|| self.expected("a parameter type (`num`, `str`, `bool` or a struct)"))?;
+        let is_list = self.accept("[").is_some();
+        if is_list {
+            self.expect("]")?;
+            if let Some(span) = reference {
+                return fail(span, "a function always gets the list itself, so there is no `ref` for lists");
+            }
+        }
+        let name = self.expect_name("a parameter name")?;
+        Ok(Param { name, ty, is_list, is_ref: reference.is_some() })
+    }
+
+    /// Whether a type and a name come next, and not a value. `num(...)` is a value.
+    fn at_param(&self) -> bool {
+        let kind = |offset| self.tokens.get(self.pos + offset).map(|token: &Token| &token.kind);
+        match kind(0) {
+            Some(TokenKind::Symbol("num" | "str" | "bool")) => kind(1) != Some(&TokenKind::Symbol("(")),
+            Some(TokenKind::Identifier(_)) => match kind(1) {
+                Some(TokenKind::Identifier(_) | TokenKind::Symbol("num" | "str" | "bool")) => true,
+                Some(TokenKind::Symbol("[")) => kind(2) == Some(&TokenKind::Symbol("]")),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     fn event(&mut self) -> Result<Event> {
         self.expect("on")?;
         let name = self.expect_name("an event, such as `started`")?;
-        let Call { name, args, labels, .. } = if self.at("(") {
-            self.call(name)?
-        } else {
-            Call { name, args: Vec::new(), labels: Vec::new(), is_method: false }
-        };
-        if let Some(label) = labels.iter().flatten().next() {
-            return fail(label.span, "an event does not take names in front of its values");
+        let (mut args, mut params) = (Vec::new(), Vec::new());
+        if self.accept("(").is_some() && self.accept(")").is_none() {
+            loop {
+                if !params.is_empty() || self.at_param() {
+                    params.push(self.param()?);
+                } else {
+                    args.push(self.expression()?);
+                }
+                if self.at(":") {
+                    let label = self.previous_span();
+                    return fail(label, "an event does not take names in front of its values");
+                }
+                if self.accept(")").is_some() {
+                    break;
+                }
+                self.accept(",").ok_or_else(|| self.expected("`,` or `)`"))?;
+            }
         }
-        Ok(Event { name, args, body: self.block()? })
+        Ok(Event { name, args, params, body: self.block()? })
     }
 
     /// `ref` in front of the type of a parameter. Not a keyword, so that scripts can still use the name for something

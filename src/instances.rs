@@ -382,6 +382,10 @@ fn in_statement(statement: &mut Stmt, change: &mut impl Change) {
             in_expr(index, change);
         }
         Stmt::Show(ids, _) => ids.iter_mut().for_each(|id| change.variable(id)),
+        Stmt::Send { values, call, .. } => {
+            values.iter_mut().for_each(|value| in_operand(value, change));
+            in_call(call, change);
+        }
         Stmt::Call(call) => in_call(call, change),
         Stmt::Hook(hook) => each_in_hook(hook, change),
         Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}

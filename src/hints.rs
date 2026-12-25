@@ -272,6 +272,10 @@ impl Finder {
                     facts.shown.extend(ids);
                 }
             }
+            Stmt::Send { values, call, .. } => {
+                values.iter().for_each(|value| self.value(value, facts));
+                self.call(call.function.0, &call.args, facts);
+            }
             Stmt::Call(call) => self.call(call.function.0, &call.args, facts),
             Stmt::Hook(hook) => self.hook(hook, facts),
             Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}

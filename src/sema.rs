@@ -19,10 +19,18 @@ pub const STARTED_MESSAGE: &str = "on started";
 /// Waits for a condition. It is not in the library, because a call in the condition has to run again for each check.
 const WAIT_UNTIL: &str = "wait_until";
 
+/// The functions of the library that send a message. With values behind its name, they are part of the language.
+const SEND_FUNCTIONS: [&str; 2] = ["send", "send_and_wait"];
+
 /// Show or hide the value of a variable or list on the stage. They are not in the library, because no function there can
 /// take the variable itself.
 const SHOW: &str = "show";
 const HIDE: &str = "hide";
+
+const NO_LISTS_IN_MESSAGES: &str = "a message cannot bring a list; put it in the stage's script, outside every `{ }`, where every sprite can use it";
+
+const EVENTS: [&str; 8] =
+    ["started", "clicked", "cloned", "key_pressed", "received", "backdrop", "timer_above", "loudness_above"];
 
 /// Scratch ignores all others.
 const MAX_CLOUD_VARIABLES: usize = 10;
@@ -200,8 +208,8 @@ pub struct Script {
     pub initial: Vec<(VarId, Initial)>,
     pub events: Vec<EventScript>,
     /// The messages that the script sends and receives, and where.
-    pub sent: Vec<(String, Span)>,
-    pub received: Vec<(String, Span)>,
+    pub sent: Vec<MessageUse>,
+    pub received: Vec<MessageUse>,
     /// The written-out names of other things in the project.
     pub names: Vec<NameUse>,
     /// What other targets can see if this is the stage's script.
@@ -277,10 +285,41 @@ enum SharedItem {
     Function(ast::Function),
 }
 
+/// A message that a script sends or receives.
+#[derive(Debug, Clone)]
+pub struct MessageUse {
+    /// The parts of its name that are written out. What is worked out in between is missing. An `on received` block, and
+    /// a message with values, always have the whole name in one part.
+    pub name: Vec<Option<String>>,
+    /// What comes with it.
+    pub values: Vec<MessageValue>,
+    pub span: Span,
+}
+
+impl MessageUse {
+    /// The name, if it is written out.
+    pub fn text(&self) -> Option<&str> {
+        match &self.name[..] {
+            [Some(name)] => Some(name),
+            _ => None,
+        }
+    }
+}
+
+/// The type of something that comes with a message. The scripts of two sprites can have different structs with the same
+/// name, so this also has the fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageValue {
+    pub ty: String,
+    parts: Vec<(String, Type)>,
+}
+
 /// An `on` block.
 #[derive(Debug, Clone)]
 pub struct EventScript {
     pub event: Event,
+    /// Where it puts the single values that come with its message.
+    pub params: Vec<VarId>,
     pub body: Vec<Stmt>,
     /// The functions it calls directly, as indexes.
     pub calls: BTreeSet<usize>,
@@ -502,6 +541,12 @@ pub enum Stmt {
     Remove(Vec<VarId>, Expr),
     /// Shows these on the stage, or hides them if this is `false`. They are never placeholders.
     Show(Vec<VarId>, bool),
+    /// Sends a message with these values. The call is the one that only sends the message.
+    Send {
+        message: String,
+        values: Vec<Operand>,
+        call: Call,
+    },
     Call(Call),
     Hook(Hook),
     Break,
@@ -734,8 +779,8 @@ struct Checker<'a> {
     pauses: bool,
     /// The first thing in the current function that would freeze the project without screen refresh.
     needs_refresh: Option<String>,
-    sent: Vec<(String, Span)>,
-    received: Vec<(String, Span)>,
+    sent: Vec<MessageUse>,
+    received: Vec<MessageUse>,
     names: Vec<NameUse>,
     /// The structs that something creates, by position.
     created: BTreeSet<usize>,
@@ -1328,13 +1373,51 @@ impl Checker<'_> {
         self.event = Some(index);
         let kind = self.event_kind(event)?;
         self.calls.clear();
+        let outside = self.visible.len();
+        let params = self.event_params(event)?;
         let body = self.block(&event.body)?;
+        self.visible.truncate(outside);
         self.event = None;
-        Ok(EventScript { event: kind, body, calls: std::mem::take(&mut self.calls) })
+        Ok(EventScript { event: kind, params, body, calls: std::mem::take(&mut self.calls) })
+    }
+
+    /// Declares the values that come with a message, which are variables of the `on` block.
+    fn event_params(&mut self, event: &ast::Event) -> Result<Vec<VarId>> {
+        let mut ids = Vec::new();
+        for ast::Param { name, ty, is_list, is_ref } in &event.params {
+            check_reserved(name, &["__", "id_"])?;
+            if let Some(other) = self.find_variable(&name.text) {
+                let shared = if other.scope == Scope::Stage { SHARED_BY_STAGE } else { "" };
+                return fail(name.span, format!("variable `{}` already exists{shared}", name.text));
+            }
+            let ty = self.resolve(ty)?;
+            if *is_ref {
+                return fail(name.span, "a message brings a copy of its values, so there is no `ref` here");
+            }
+            if *is_list || self.has_lists(ty) {
+                return fail(name.span, NO_LISTS_IN_MESSAGES);
+            }
+            let value = self.message_value(ty);
+            self.received.last_mut().expect("only this event has values").values.push(value);
+            ids.extend(self.declare(&name.text, ty, false, self.scope()));
+        }
+        Ok(ids)
+    }
+
+    fn message_value(&self, ty: Ty) -> MessageValue {
+        let parts = self.parts("", ty, false).into_iter().map(|part| (part.path, part.ty));
+        MessageValue { ty: self.type_name(ty), parts: parts.collect() }
     }
 
     fn event_kind(&mut self, event: &ast::Event) -> Result<Event> {
         let ast::Name { text: name, span } = &event.name;
+        if let Some(param) = event.params.first()
+            && EVENTS.contains(&name.as_str())
+            && name != "received"
+        {
+            let message = format!("`on {name}` does not get any values; only `on received(...)` can");
+            return fail(param.name.span, message);
+        }
         let example = match name.as_str() {
             "started" | "clicked" | "cloned" => {
                 if let Some(arg) = event.args.first() {
@@ -1385,7 +1468,8 @@ impl Checker<'_> {
             }
             "received" => {
                 check_slot(&Expr::Text(text.clone()), &SlotKind::Message, arg.span)?;
-                self.received.push((text.clone(), arg.span));
+                let name = vec![Some(text.clone())];
+                self.received.push(MessageUse { name, values: Vec::new(), span: arg.span });
                 Event::Received(text.clone())
             }
             _ => {
@@ -1653,6 +1737,7 @@ impl Checker<'_> {
                 Stmt::WaitUntil(self.expect(condition, Type::Bool)?)
             }
             StmtKind::Call(call) if self.is_show(call) => self.show(call)?,
+            StmtKind::Call(call) if self.is_send(call) => self.send(call)?,
             StmtKind::Call(call)
                 if self.find_struct(&call.name.text).is_some() || self.built_in(call)?.is_some() =>
             {
@@ -1847,8 +1932,54 @@ impl Checker<'_> {
     /// is not in the library.
     fn is_replaced(&self, name: &str) -> bool {
         // The functions of the stage do not know the ones that a sprite declares.
-        self.functions.iter().any(|function| function.name == name)
+        self.functions.iter().any(|function| !function.in_library && function.name == name)
             || !self.from_stage && self.declared.contains(name)
+    }
+
+    /// Whether this sends a message with values.
+    fn is_send(&self, call: &ast::Call) -> bool {
+        let name = call.name.text.as_str();
+        call.args.len() > 1 && SEND_FUNCTIONS.contains(&name) && !self.is_replaced(name)
+    }
+
+    fn send(&mut self, call: &ast::Call) -> Result<Stmt> {
+        let [name, values @ ..] = &call.args[..] else { unreachable!("it has values") };
+        let ast::ExprKind::Text(message) = &name.kind else {
+            let message = format!(
+                "the name of a message with values must be written out, as in `{}(\"damage\", 5)`",
+                call.name.text
+            );
+            return fail(name.span, message);
+        };
+        let without = ast::Call {
+            args: vec![name.clone()],
+            labels: vec![None],
+            is_method: false,
+            name: call.name.clone(),
+        };
+        let (Callee::Function(function), args, places) = self.call(&without)? else {
+            unreachable!("it is in the library")
+        };
+        let sent = self.sent.len() - 1;
+        let mut checked = Vec::new();
+        for value in values {
+            let is_list = matches!(value.kind, ast::ExprKind::List(_))
+                || value.path().is_some_and(|path| {
+                    self.list_at(&path).is_some_and(|list| list.used == path.fields.len())
+                });
+            if is_list {
+                return fail(value.span, NO_LISTS_IN_MESSAGES);
+            }
+            let (operand, ty) = self.value(value)?;
+            if self.has_lists(ty) {
+                return fail(value.span, NO_LISTS_IN_MESSAGES);
+            }
+            let ty = self.message_value(ty);
+            self.sent[sent].values.push(ty);
+            checked.push(operand);
+        }
+        let call = Call { function, args, places, span: call.name.span };
+        Ok(Stmt::Send { message: message.clone(), values: checked, call })
     }
 
     fn is_wait(&self, call: &ast::Call) -> bool {
@@ -2533,7 +2664,7 @@ impl Checker<'_> {
     /// Checks a call to a function that is part of the language. Returns nothing for any other call.
     fn built_in(&mut self, call: &ast::Call) -> Result<Option<(Expr, Type)>> {
         let name = call.name.text.as_str();
-        if self.is_wait(call) || self.is_show(call) {
+        if self.is_wait(call) || self.is_show(call) || self.is_send(call) {
             return fail(call.name.span, format!("`{name}` does not return a value"));
         }
         if !matches!(name, "num" | "str" | "is_num" | PLACE_IN_ALPHABET | LOWER_LETTER | UPPER_LETTER) {
@@ -3049,29 +3180,52 @@ fn declared_later(name: &str) -> String {
 
 /// Remembers a written-out name, to be checked once the rest of the project is known.
 fn note_name(
-    sent: &mut Vec<(String, Span)>,
+    sent: &mut Vec<MessageUse>,
     names: &mut Vec<NameUse>,
     slot: &SlotKind,
     value: &Expr,
     span: Span,
 ) {
+    if let SlotKind::Message = slot {
+        sent.push(MessageUse { name: written_parts(value), values: Vec::new(), span });
+    }
     let Expr::Text(name) = value else { return };
-    match slot {
-        SlotKind::Message => sent.push((name.clone(), span)),
-        SlotKind::Menu(menu, _) => {
-            if let Some((kind, others)) = NameKind::of_menu(menu)
-                && !others.contains(&name.as_str())
-            {
-                names.push(NameUse { kind, name: name.clone(), span, function: None, from_stage: false });
+    if let SlotKind::Menu(menu, _) = slot
+        && let Some((kind, others)) = NameKind::of_menu(menu)
+        && !others.contains(&name.as_str())
+    {
+        names.push(NameUse { kind, name: name.clone(), span, function: None, from_stage: false });
+    }
+}
+
+/// The parts of a text that are written out, with nothing for each one that is worked out in between.
+fn written_parts(value: &Expr) -> Vec<Option<String>> {
+    match value {
+        Expr::Text(text) => vec![Some(text.clone())],
+        Expr::Number(value) => vec![Some(number_text(*value))],
+        Expr::Bool(value) => vec![Some(value.to_string())],
+        Expr::Join(left, right) => {
+            let mut parts = written_parts(left);
+            for part in written_parts(right) {
+                match (parts.last_mut(), part) {
+                    (Some(Some(before)), Some(text)) => *before += &text,
+                    (Some(None), None) => {}
+                    (_, part) => parts.push(part),
+                }
             }
+            parts
         }
-        _ => {}
+        _ => vec![None],
     }
 }
 
 /// Checks a value that is written out against what its slot takes.
 fn check_slot(value: &Expr, kind: &SlotKind, span: Span) -> Result<()> {
     let text = match value {
+        Expr::Join(..) if matches!(kind, SlotKind::Message) => match &written_parts(value)[..] {
+            [Some(text)] => Some(text.clone()),
+            _ => None,
+        },
         Expr::Text(text) => Some(text.clone()),
         Expr::Number(value) => Some(number_text(*value)),
         _ => None,
@@ -3087,9 +3241,6 @@ fn check_slot(value: &Expr, kind: &SlotKind, span: Span) -> Result<()> {
                 return fail(span, "expected a color, written like \"#ff0000\" for red");
             }
             return Ok(());
-        }
-        (SlotKind::Message, None) => {
-            return fail(span, "the name of a message must be written out, as in \"game over\"");
         }
         (SlotKind::Message, Some(text)) => {
             if text.trim().is_empty() {

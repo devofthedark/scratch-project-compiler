@@ -19,6 +19,9 @@ const TEXT: u8 = 10;
 const MESSAGE: u8 = 11;
 const VARIABLE: u8 = 12;
 
+/// What Scratch calls the first message of a project.
+pub const DEFAULT_MESSAGE: &str = "message1";
+
 /// Produces block identifiers that are unique across the whole project.
 #[derive(Debug, Default)]
 pub struct BlockIds(usize);
@@ -67,6 +70,7 @@ pub struct AssetNames {
     pub costumes: Vec<String>,
     pub backdrops: Vec<String>,
     pub sounds: Vec<String>,
+    pub messages: Vec<String>,
 }
 
 impl AssetNames {
@@ -376,9 +380,16 @@ impl Generator<'_> {
             contents = match input {
                 HookInput::Value(ty, value) => contents.input(key, self.input(value, id, *ty)),
                 HookInput::Field(choice) => contents.field(key, json!([literal_text(choice), null])),
-                HookInput::Message(name) => {
+                HookInput::Message(name @ (Value::Text(_) | Value::Number(_) | Value::Computed(_))) => {
                     let name = literal_text(name);
                     contents.input(key, json!([1, [MESSAGE, name, message_id(&name)]]))
+                }
+                HookInput::Message(name) => {
+                    let mut input = self.input(name, id, Type::Str);
+                    // The menu under the value has to show a message that exists.
+                    let message = self.names.messages.first().map_or(DEFAULT_MESSAGE, String::as_str);
+                    input[2] = json!([MESSAGE, message, message_id(message)]);
+                    contents.input(key, input)
                 }
                 HookInput::Color(Value::Text(color)) => contents.input(key, json!([1, [COLOR, color]])),
                 HookInput::Color(value) => {

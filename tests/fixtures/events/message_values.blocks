@@ -1,0 +1,12 @@
+event_whenbroadcastreceived BROADCAST_OPTION="hit"
+  data_setvariableto VALUE=$message hit 1 VARIABLE=damage
+  data_setvariableto VALUE=$message hit 2 VARIABLE=hard
+  data_changevariableby VALUE=1 VARIABLE=damage
+event_whenbroadcastreceived BROADCAST_OPTION="won red"
+event_whenflagclicked
+  data_setvariableto VALUE="red" VARIABLE=kind
+  data_setvariableto VALUE=5 VARIABLE=message hit 1
+  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=message hit 2
+  event_broadcast BROADCAST_INPUT=message "hit"
+  event_broadcast BROADCAST_INPUT=(operator_join STRING1="won " STRING2=$kind)
+  event_broadcast BROADCAST_INPUT=$kind

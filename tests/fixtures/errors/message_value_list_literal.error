@@ -1,0 +1,1 @@
+1:25: a message cannot bring a list; put it in the stage's script, outside every `{ }`, where every sprite can use it

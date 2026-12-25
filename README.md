@@ -144,8 +144,8 @@ project is stopped, for example in the editor before the green flag is clicked.
   calls it, so it can move that sprite, and a costume or sound it uses has to be one of the sprite's. The stage itself can
   only call it if it uses nothing that is just for sprites. If a sprite has its own function with the same name and types, it uses that one. The
   editor shows the function in every sprite that uses it, because Scratch has no custom blocks that sprites can share.
-- The names of keys, messages and backdrops in `on` and `send` have to be written out. `spc` warns about a message that is
-  only sent or only received.
+- The names of keys, messages and backdrops in `on` have to be written out. `spc` warns about a message that is only sent
+  or only received. Messages can also [bring values](#messages).
 - `[stdcall]` functions stand for a single Scratch block, like most of the ones below.
 - `[no_refresh]` functions run all at once, without updating the screen in between. See
   [below](#functions-that-run-at-once).
@@ -497,6 +497,28 @@ stage the ones in the `sounds/` folder of the project. Sounds can also be played
 |---|---|
 | `send(str)` | Run every `on received(...)` with this message |
 | `send_and_wait(str)` | The same, and wait until they are done |
+
+The name can be worked out, as in `send("level " + str(level));`. If no `on received(...)` has that name, nothing happens.
+Upper and lower case do not matter.
+
+Values can follow the name. The `on received` block gives each one a type and a name, like a function does:
+
+```
+let hp = 100;
+
+on clicked { send("hit", 5, "bat"); }
+on received("hit", num damage, str by) {
+    hp -= damage;
+    say(by + " did " + str(damage));
+}
+```
+
+- The types have to be the same everywhere, or `spc` reports an error. An `on received("hit")` without any values is fine.
+- Values can be a `num`, `str`, `bool` or a struct without lists. Each block gets its own copy, which it can change.
+- The name of a message with values has to be written out in `send`.
+- As in Scratch, a message that is sent again starts its `on received` blocks over. If a script sends the same one twice
+  without waiting, they only get the values of the second. `send_and_wait` avoids that.
+- In the editor, the values are variables of the stage, such as `message hit 1`.
 
 ### Variables on the stage
 

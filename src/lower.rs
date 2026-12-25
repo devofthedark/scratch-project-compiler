@@ -25,8 +25,8 @@ use crate::letters::{self, is_caseless};
 use crate::lost::{self, LostChange};
 use crate::optimize;
 use crate::sema::{
-    self, Call, Case, Event, Expr, FunctionBody, FunctionId, Hook, Initial, NameKind, NameUse, Operand,
-    Piece, Scope, Script, Search, Shared, SlotKind, Source, Stmt, Stored, StructValue, Type, VarId,
+    self, Call, Case, Event, Expr, FunctionBody, FunctionId, Hook, Initial, MessageUse, NameKind, NameUse,
+    Operand, Piece, Scope, Script, Search, Shared, SlotKind, Source, Stmt, Stored, StructValue, Type, VarId,
 };
 use crate::syntax::ast::{BinaryOp, Kept, number_text};
 use crate::syntax::parser::MAX_EXPR_DEPTH;
@@ -78,8 +78,10 @@ pub struct Program {
     /// Gives the top-level variables their first value again. Has to run before every `on` block.
     pub reset: Vec<Block>,
     /// The messages that the script sends and receives, and where.
-    pub sent: Vec<(String, Span)>,
-    pub received: Vec<(String, Span)>,
+    pub sent: Vec<MessageUse>,
+    pub received: Vec<MessageUse>,
+    /// The variables for the values of messages that the scripts use, which the stage then has to have.
+    pub message_values: BTreeSet<VarRef>,
     /// The written-out names of other things in the project.
     pub names: Vec<NameUse>,
     /// The functions of the stage that this sprite uses, by where their name is in the stage's script.
@@ -341,7 +343,8 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
     let mut scripts = Vec::new();
     for (index, event) in script.events.iter().enumerate() {
         lowerer.event = index;
-        let mut body = lowerer.statements(&event.body, &Params::Filled(Vec::new()));
+        let mut body = lowerer.received(event);
+        body.append(&mut lowerer.statements(&event.body, &Params::Filled(Vec::new())));
         optimize::read_results_directly(&mut body, &lowerer.results, &lowerer.temporaries);
         if let Some(stack) = stacks.get(&index) {
             // Stopping a script in the middle of a call leaves values behind.
@@ -435,6 +438,7 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
             .into_iter()
             .filter(|l| used.contains(l))
             .collect(),
+        message_values: used.iter().filter(|variable| is_message_value(variable)).cloned().collect(),
         variables,
         shown,
         initial,
@@ -630,6 +634,30 @@ fn variable_id(target: &str, name: &str) -> String {
     format!("{target}:{name}")
 }
 
+/// What the identifiers of the variables for the values of messages start with. No target can have a variable with such an
+/// identifier, because names in scripts never start with a digit.
+const MESSAGE_VALUE: &str = "sent:";
+
+/// The variables of the stage that bring the values of a message to its `on received` blocks. Scratch does not tell upper
+/// and lower case apart in the name of a message.
+fn message_values(message: &str, count: usize) -> Vec<VarRef> {
+    let message = message.to_lowercase();
+    let variables = (0..count).map(|index| VarRef {
+        name: match count {
+            1 => format!("message {message}"),
+            _ => format!("message {message} {}", index + 1),
+        },
+        id: format!("{MESSAGE_VALUE}{index}:{message}"),
+        ty: Type::Num,
+        is_list: false,
+    });
+    variables.collect()
+}
+
+fn is_message_value(variable: &VarRef) -> bool {
+    variable.id.strip_prefix(MESSAGE_VALUE).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 /// Scratch looks up custom blocks by label in a JavaScript object, where these names already mean something.
 const JAVASCRIPT_NAMES: [&str; 7] = [
     "constructor",
@@ -757,6 +785,18 @@ impl Lowerer<'_> {
         }
     }
 
+    /// Copies the values that came with a message, because the next one with this name has others.
+    fn received(&mut self, event: &sema::EventScript) -> Vec<Block> {
+        let Event::Received(message) = &event.event else { return Vec::new() };
+        let params = self.variables(&event.params);
+        let values = message_values(message, params.len());
+        params
+            .into_iter()
+            .zip(values)
+            .map(|(param, value)| Block::Set(param, Value::Variable(value)))
+            .collect()
+    }
+
     fn statements(&mut self, statements: &[Stmt], params: &Params) -> Vec<Block> {
         let mut out = Vec::new();
         for statement in statements {
@@ -836,6 +876,14 @@ impl Lowerer<'_> {
             }
             Stmt::Show(ids, is_shown) => {
                 out.extend(self.variables(ids).into_iter().map(|variable| Block::Show(variable, *is_shown)));
+            }
+            Stmt::Send { message, values, call } => {
+                let values = self.operands(values, params, out);
+                self.release_all(out);
+                let variables = message_values(message, values.len());
+                self.write_together(&variables, values, out, Block::Set);
+                // Nothing can run in between, so whoever gets the message finds these values.
+                self.statement(&Stmt::Call(call.clone()), params, out);
             }
             Stmt::Call(call) => {
                 let args = self.operands(&call.args, params, out);
@@ -1762,6 +1810,7 @@ impl Lowerer<'_> {
             Stmt::While(..)
             | Stmt::For { .. }
             | Stmt::Show(..)
+            | Stmt::Send { .. }
             | Stmt::Return(None)
             | Stmt::Break
             | Stmt::Continue => {

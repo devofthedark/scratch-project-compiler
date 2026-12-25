@@ -1324,3 +1324,99 @@ fn cloud_variables_are_marked() {
     // Nothing is left to reset, so the green flag can start both scripts right away.
     assert_eq!(json["targets"][0]["broadcasts"], serde_json::json!({}));
 }
+
+/// The scripts are compiled one by one, so this is only clear for the whole project.
+#[test]
+fn values_of_messages_have_to_fit() {
+    let taking = "on received(\"hit\", num damage, str by) { let text = by + str(damage); }\n";
+    let first = |stage: &str, cat: &str, dog: &str| problems(stage, cat, dog).into_iter().next();
+    let error = |place: &str, message: &str| Some(format!("error: {place}: {message}"));
+    assert_eq!(first(taking, "on started { send(\"Hit\", 5, \"bat\"); }", ""), None);
+    // A script that does not need the values can leave them out.
+    assert_eq!(first(taking, "on started { send(\"hit\", 5, \"bat\"); }", "on received(\"hit\") { }"), None);
+    assert_eq!(
+        first(taking, "\non started { send(\"hit\"); }", ""),
+        error(
+            "cat/script.spc:2:19",
+            "this sends \"hit\" with no values, but `on received` in script.spc:1 takes `num` and `str`"
+        )
+    );
+    assert_eq!(
+        first("on started { send(\"hit\", \"bat\", 5); }", "", &format!("\n{taking}")),
+        error(
+            "script.spc:1:19",
+            "this sends \"hit\" with `str` and `num`, but `on received` in dog/script.spc:2 takes `num` and `str`"
+        )
+    );
+    assert_eq!(
+        first(taking, "on started { send(\"hit\", 1, \"\"); }", "on received(\"hit\", num damage) { }"),
+        error(
+            "dog/script.spc:1:13",
+            "this takes `num` from \"hit\", but `on received` in script.spc:1 takes `num` and `str`"
+        )
+    );
+    // Each sprite can have its own struct with the same name.
+    let point = |fields: &str| format!("struct Point {{ {fields} }}\n");
+    let send = point("num x; num y;") + "on started { send(\"go\", Point(1, 2)); }\n";
+    let take = |fields: &str| point(fields) + "on received(\"go\", Point to) { say(str(to.x)); }\n";
+    assert_eq!(first("", &send, &take("num x; num y;")), None);
+    assert_eq!(
+        first("", &send, &take("num x; str y;")),
+        error(
+            "cat/script.spc:2:19",
+            "the structs that come with \"go\" have other fields than in dog/script.spc:2"
+        )
+    );
+    // A function of the stage is only checked where it is.
+    let stage = format!("fn hit() {{ send(\"hit\", 1); }}\n{taking}");
+    assert_eq!(problems(&stage, "on started { hit(); }", "").len(), 1);
+}
+
+#[test]
+fn messages_with_computed_names_can_fit_several_blocks() {
+    let send = |name: &str| format!("on started {{ let i = 1; let who = \"a\"; send({name}); }}\n");
+    let level = "on received(\"Level 1\") { }\n";
+    assert_eq!(problems(&send("\"level \" + str(i)"), level, "on received(\"level 2\") { }"), [""; 0]);
+    assert_eq!(problems(&send("who"), level, ""), [""; 0]);
+    assert_eq!(problems(&send("who + \"el \" + str(i)"), level, ""), [""; 0]);
+    assert_eq!(problems(&send("\"le\" + who + \"l \" + str(i) + who"), level, ""), [""; 0]);
+    let alone = [
+        "warning: script.spc:1:45: no `on received(...)` waits for a message with a name like this",
+        "warning: cat/script.spc:1:13: \"Level 1\" is never sent",
+    ];
+    assert_eq!(problems(&send("\"levels \" + str(i)"), level, ""), alone);
+    assert_eq!(problems(&send("str(i) + \" level\""), level, ""), alone);
+    assert_eq!(
+        problems("on started { send(\"go\", 1); }", "on received(\"go\") { }", ""),
+        ["warning: script.spc:1:19: nothing uses the values that come with \"go\"; to get them, write \
+          `on received(\"go\", num value)`"]
+    );
+}
+
+/// They belong to the stage, whoever sends and receives them.
+#[test]
+fn values_of_messages_are_variables_of_the_stage() {
+    let dir = project();
+    let path = dir.path();
+    ok(path, &["sprite", "new", "cat"]);
+    ok(path, &["sprite", "new", "dog"]);
+    fs::write(path.join("cat/script.spc"), "on started { send(\"Hit\", 5, \"a\"); send(\"go\", 1); }\n")
+        .unwrap();
+    let dog = "on received(\"hit\", num a, str b) { } on received(\"go\", num a) { }\n";
+    fs::write(path.join("dog/script.spc"), dog).unwrap();
+    ok(path, &["build"]);
+    let json = read_sb3(path).0;
+    let expected = serde_json::json!({
+        "sent:0:hit": ["message hit 1", ""],
+        "sent:1:hit": ["message hit 2", ""],
+        "sent:0:go": ["message go", ""],
+    });
+    assert_eq!(json["targets"][0]["variables"], expected);
+    assert_eq!(json["targets"][1]["variables"], serde_json::json!({}));
+    // The menu under a name that is worked out shows a message of the project, even if there is no other.
+    fs::write(path.join("cat/script.spc"), "let m = \"a\"; on started { send(m); }\n").unwrap();
+    fs::write(path.join("dog/script.spc"), "").unwrap();
+    ok(path, &["build"]);
+    let json = read_sb3(path).0;
+    assert_eq!(json["targets"][0]["broadcasts"], serde_json::json!({ "message:message1": "message1" }));
+}
