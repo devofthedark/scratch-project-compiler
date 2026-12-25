@@ -320,8 +320,8 @@ pub struct Function {
     pub used: bool,
     /// Where its name is.
     pub span: Span,
-    /// Whether it uses a block that the stage does not have.
-    sprite_only: bool,
+    /// Something it uses that the stage does not have.
+    sprite_only: Option<String>,
     /// Whether other scripts can run in the middle of it. Without screen refresh they still can, but only once it has
     /// taken half a second.
     pub pauses: bool,
@@ -743,7 +743,7 @@ struct Current {
     is_binding: bool,
     no_refresh: bool,
     calls_itself: bool,
-    sprite_only: bool,
+    sprite_only: Option<String>,
     /// The first list it declares.
     list: Option<ast::Name>,
 }
@@ -1169,7 +1169,7 @@ impl Checker<'_> {
             is_binding: function.stdcall,
             no_refresh: function.no_refresh,
             calls_itself: false,
-            sprite_only: false,
+            sprite_only: None,
             list: None,
         });
         self.calls.clear();
@@ -1191,7 +1191,7 @@ impl Checker<'_> {
             first_call: None,
             used: false,
             span: name.span,
-            sprite_only: false,
+            sprite_only: None,
             pauses: false,
             no_refresh: function.no_refresh,
             needs_refresh: None,
@@ -1232,7 +1232,10 @@ impl Checker<'_> {
         for name in &mut self.names[names..] {
             (name.function, name.from_stage) = (Some(function.name.span), self.from_stage);
         }
-        let sprite_only = self.current.take().is_some_and(|current| current.sprite_only);
+        let mut sprite_only = self.current.take().and_then(|current| current.sprite_only);
+        if function.stdcall {
+            sprite_only = sprite_only.map(|_| name.text.clone());
+        }
         let calls = std::mem::take(&mut self.calls);
         let needs_refresh = self.needs_refresh.take();
         let pauses = self.pauses;
@@ -1301,7 +1304,7 @@ impl Checker<'_> {
                     "started" => Event::Started,
                     "clicked" => Event::Clicked,
                     _ => {
-                        self.need_sprite("on cloned", *span)?;
+                        self.need_sprite("on cloned", "on cloned", *span)?;
                         Event::Cloned
                     }
                 });
@@ -1403,18 +1406,16 @@ impl Checker<'_> {
         }
     }
 
-    /// Notes that the current code needs a block that the stage does not have.
-    fn need_sprite(&mut self, name: &str, span: Span) -> Result<()> {
-        match &mut self.current {
-            // Declaring a function for such a block is fine. What matters is who calls it.
-            Some(function) if self.in_library || function.is_binding => function.sprite_only = true,
-            _ if self.is_stage => {
-                return fail(
-                    span,
-                    format!("`{name}` only works in the script of a sprite, not of the stage"),
-                );
-            }
-            _ => {}
+    /// Notes that the current code uses something that the stage does not have. `cause` is that, which is `name` itself
+    /// or something inside it.
+    fn need_sprite(&mut self, name: &str, cause: &str, span: Span) -> Result<()> {
+        if let Some(function) = &mut self.current {
+            // Sprites can use the functions of the stage, so what matters is who calls it.
+            function.sprite_only.get_or_insert_with(|| cause.into());
+        } else if self.is_stage {
+            let subject =
+                if name == cause { format!("`{name}`") } else { format!("`{name}` uses `{cause}`, which") };
+            return fail(span, format!("{subject} only works in the script of a sprite, not of the stage"));
         }
         Ok(())
     }
@@ -2609,8 +2610,8 @@ impl Checker<'_> {
             self.functions[id.0].first_call.get_or_insert(name.span);
         }
         self.pauses |= self.functions[id.0].pauses;
-        if self.functions[id.0].sprite_only {
-            self.need_sprite(&name.text, name.span)?;
+        if let Some(cause) = self.functions[id.0].sprite_only.clone() {
+            self.need_sprite(&name.text, &cause, name.span)?;
         }
         if let Some(cause) = self.functions[id.0].needs_refresh.clone() {
             self.need_refresh(&name.text, &cause, name.span)?;
@@ -2737,7 +2738,7 @@ impl Checker<'_> {
                 return fail(call.name.span, format!("\"{opcode}\" {problem}, so it needs `{hook}`"));
             }
             if block.sprite_only {
-                self.need_sprite(&opcode, opcode_span)?;
+                self.need_sprite(&opcode, &opcode, opcode_span)?;
             }
         }
         let mut slots: Vec<Slot> = Vec::new();

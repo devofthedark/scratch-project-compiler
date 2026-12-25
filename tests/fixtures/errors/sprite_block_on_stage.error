@@ -1,1 +1,1 @@
-2:16: `move_steps` only works in the script of a sprite, not of the stage
+2:14: `move_steps` only works in the script of a sprite, not of the stage

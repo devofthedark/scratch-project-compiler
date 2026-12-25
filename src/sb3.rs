@@ -313,6 +313,10 @@ fn warn_about_names(scripts: &[Compiled], script: &Compiled, targets: &[Json], o
     let folder = |name: &str| Path::new(&script.shown_path).with_file_name(name).display().to_string();
     for NameUse { kind, name, span, function, from_stage } in &script.program.names {
         let is_left_out = |span: &Span| script.program.unused.iter().any(|(_, other)| other == span);
+        // The stage has no costumes of its own, so this is in a function for sprites, which are the ones to check.
+        if own == 0 && *kind == NameKind::Costume {
+            continue;
+        }
         // Only the sprites that use this function need the sound.
         if own == 0
             && *kind == NameKind::Sound

@@ -596,6 +596,16 @@ fn problems_in_functions_of_the_stage_are_reported_there() {
         ["warning: script.spc:2:24: there is no sound \"pop\"; cat/sounds has no WAV or MP3 files"]
     );
     assert_eq!(problems(&stage, "", "").len(), 2);
+    // The same goes for costumes, which the stage does not have.
+    let stage = format!("// {far}\nfn dress() {{ switch_costume(\"hat\"); }}\n");
+    let found = problems(&stage, "on started { dress(); }", "");
+    assert_eq!(found.len(), 1, "{found:?}");
+    let warning = "warning: script.spc:2:29: there is no costume \"hat\"; cat/costumes has ";
+    assert!(found[0].starts_with(warning), "{found:?}");
+    assert_eq!(
+        problems(&stage, "", ""),
+        ["warning: script.spc:2:4: no `on` block uses `dress`, so it is left out of the project"]
+    );
 }
 
 #[test]

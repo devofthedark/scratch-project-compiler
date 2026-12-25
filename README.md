@@ -140,8 +140,9 @@ project is stopped, for example in the editor before the green flag is clicked.
 - To share a variable between `on` blocks, create it above them, outside every `{ }`. It has to start from a written-out
   value such as `0`, `"hi"` or `true`, and goes back to it each time the green flag is clicked, before any `on started`
   runs. If the stage creates it, every sprite can use it too. Each clone has its own copy of its sprite's variables.
-- Sprites can also use the functions of the stage. Such a function runs as the sprite that calls it, so a sound it plays
-  has to be one of the sprite's. If a sprite has its own function with the same name and types, it uses that one. The
+- Sprites can also use the functions of the stage, which is how they share code. Such a function runs as the sprite that
+  calls it, so it can move that sprite, and a costume or sound it uses has to be one of the sprite's. The stage itself can
+  only call it if it uses nothing that is just for sprites. If a sprite has its own function with the same name and types, it uses that one. The
   editor shows the function in every sprite that uses it, because Scratch has no custom blocks that sprites can share.
 - The names of keys, messages and backdrops in `on` and `send` have to be written out. `spc` warns about a message that is
   only sent or only received.

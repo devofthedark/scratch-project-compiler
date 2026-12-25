@@ -1,2 +1,2 @@
 // stage
-fn go(num n) { move_steps(n); }
+on started { move_steps(10); }
