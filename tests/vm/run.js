@@ -7,6 +7,7 @@
 //                                                    text and bool variables are compared as text
 //                                                    `shown` lists what is on the stage, such as score 5, cat: hp 3
 //                                                    or items [1 2], in alphabetical order with | between them
+//                                                    `cloud` lists what is sent to Scratch's servers, such as ☁ best 5
 //                                                    `played` lists the sounds: a name when it starts, /name at its end
 //   // sounds: a.wav, sprite/b.mp3                  sound files to create
 //   // costumes: a.svg, sprite/b.svg              costume or backdrop files to create

@@ -1,0 +1,2 @@
+// stage
+cloud num[] scores = [];

@@ -28,7 +28,7 @@ use crate::sema::{
     self, Call, Case, Event, Expr, FunctionBody, FunctionId, Hook, Initial, NameKind, NameUse, Operand,
     Piece, Scope, Script, Search, Shared, SlotKind, Source, Stmt, Stored, StructValue, Type, VarId,
 };
-use crate::syntax::ast::{BinaryOp, number_text};
+use crate::syntax::ast::{BinaryOp, Kept, number_text};
 use crate::syntax::parser::MAX_EXPR_DEPTH;
 
 /// Bindings are copied into each other, so a short script could ask for an enormous number of blocks.
@@ -37,6 +37,9 @@ const MAX_BINDING_NESTING: usize = 500;
 
 /// Goes in front of two texts to compare them, because Scratch never takes text that starts with it for a number.
 const TEXT_LETTER: &str = "x";
+
+/// What the names of variables on Scratch's servers have to start with. Names in scripts cannot have a cloud in them.
+const CLOUD: &str = "\u{2601} ";
 
 /// How many blocks a function can have to be copied to where it is called. As in `size`, plain values count too.
 const MAX_INLINE_BLOCKS: usize = 20;
@@ -49,6 +52,13 @@ pub struct VarRef {
     /// Decides what it holds before it is set. Variables made by the compiler can hold anything, and count as `Num`.
     pub ty: Type,
     pub is_list: bool,
+}
+
+impl VarRef {
+    /// Whether it is on Scratch's servers.
+    pub fn is_cloud(&self) -> bool {
+        self.name.starts_with(CLOUD)
+    }
 }
 
 #[derive(Debug)]
@@ -366,6 +376,7 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
     let nothing = Params::Filled(Vec::new());
     for (id, value) in &script.initial {
         let variable = lowerer.variable(*id);
+        let resets = reset.len();
         let literal = match value {
             Initial::Value(value) => {
                 let set = Block::Set(variable.clone(), lowerer.expr(value, &nothing, &mut Vec::new()));
@@ -381,6 +392,9 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
                 Literal::List(items.iter().map(Literal::new).collect())
             }
         };
+        if script.variables[id.0].kept.is_some() {
+            reset.truncate(resets);
+        }
         initial.insert(variable.id, literal);
     }
     let mut used = BTreeSet::new();
@@ -521,14 +535,14 @@ fn create_variables(script: &Script, copies: &Copies, names: &mut Names) -> BTre
     let variables = || script.variables.iter().enumerate().map(|(index, variable)| (VarId(index), variable));
     // The ones that other scripts can see choose first, so that they keep the names they have in the source.
     for (id, variable) in variables() {
+        let prefix = if variable.kept == Some(Kept::Cloud) { CLOUD } else { "" };
+        let name = format!("{prefix}{}", variable.name);
         let reference = match variable.scope {
-            Scope::Stage => VarRef {
-                name: variable.name.clone(),
-                id: variable_id(".", &variable.name),
-                ty: variable.ty,
-                is_list: variable.is_list,
-            },
-            Scope::TopLevel => names.create(&variable.name, "script", variable.ty, variable.is_list),
+            Scope::Stage => {
+                let id = variable_id(".", &name);
+                VarRef { name, id, ty: variable.ty, is_list: variable.is_list }
+            }
+            Scope::TopLevel => names.create(&name, "script", variable.ty, variable.is_list),
             _ => continue,
         };
         created.insert((id, 0), reference);

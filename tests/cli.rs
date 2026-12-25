@@ -1303,3 +1303,24 @@ fn shown_variables_have_a_hidden_display() {
     assert!(json["targets"][0]["lists"][".:items"].is_array());
     assert!(json["targets"][1]["variables"]["cat:hp"].is_array());
 }
+
+/// The green flag resets variables, but not these. Scratch only sends the ones to its servers that the project marks.
+#[test]
+fn cloud_variables_are_marked() {
+    let dir = project();
+    let path = dir.path();
+    ok(path, &["sprite", "new", "cat"]);
+    let stage = "cloud num best = 3; keep let runs = 4; on started { runs++; }\n";
+    fs::write(path.join("script.spc"), stage).unwrap();
+    fs::write(path.join("cat/script.spc"), "on started { best = 5; }\n").unwrap();
+    ok(path, &["build"]);
+    let json = read_sb3(path).0;
+    let expected =
+        serde_json::json!({ ".:\u{2601} best": ["\u{2601} best", 3, true], ".:runs": ["runs", 4] });
+    assert_eq!(json["targets"][0]["variables"], expected);
+    let blocks = json["targets"][1]["blocks"].as_object().unwrap();
+    let set = blocks.values().find(|block| block["opcode"] == "data_setvariableto").unwrap();
+    assert_eq!(set["fields"]["VARIABLE"], serde_json::json!(["\u{2601} best", ".:\u{2601} best"]));
+    // Nothing is left to reset, so the green flag can start both scripts right away.
+    assert_eq!(json["targets"][0]["broadcasts"], serde_json::json!({}));
+}

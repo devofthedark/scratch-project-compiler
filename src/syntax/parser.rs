@@ -1,8 +1,8 @@
 //! Recursive descent, with precedence climbing for operators.
 
 use super::ast::{
-    BinaryOp, Call, Event, Expr, ExprKind, Field, Function, Item, Name, Param, Path, Place, Stmt, StmtKind,
-    Struct, Type, TypeName,
+    BinaryOp, Call, Event, Expr, ExprKind, Field, Function, Item, Kept, Name, Param, Path, Place, Stmt,
+    StmtKind, Struct, Type, TypeName,
 };
 use super::lexer::tokenize;
 use super::token::{Token, TokenKind};
@@ -370,7 +370,29 @@ impl Parser {
         Ok(Stmt { kind, span: start.to(self.previous_span()) })
     }
 
+    /// `keep` or `cloud` in front of a declaration. Like `ref`, these are not keywords.
+    fn accept_kept(&mut self) -> Option<(Kept, Span)> {
+        let kind = |offset| self.tokens.get(self.pos + offset).map(|token: &Token| &token.kind);
+        let kept = match kind(0)? {
+            TokenKind::Identifier(name) if name == "keep" => Kept::Keep,
+            TokenKind::Identifier(name) if name == "cloud" => Kept::Cloud,
+            _ => return None,
+        };
+        let is_declaration = match kind(1)? {
+            TokenKind::Symbol("let" | "num" | "str" | "bool") => true,
+            // The name of a struct. `keep x = ...` declares an `x` whose type is called `keep`.
+            TokenKind::Identifier(_) => match kind(2)? {
+                TokenKind::Identifier(_) => true,
+                TokenKind::Symbol("[") => matches!(kind(3)?, TokenKind::Symbol("]")),
+                _ => false,
+            },
+            _ => false,
+        };
+        is_declaration.then(|| (kept, self.advance().span))
+    }
+
     fn simple_statement(&mut self) -> Result<StmtKind> {
+        let kept = self.accept_kept();
         let is_let = self.accept("let").is_some();
         let ty = if is_let { None } else { self.accept_type().or_else(|| self.accept_declared_type()) };
         if is_let || ty.is_some() {
@@ -380,7 +402,7 @@ impl Parser {
             }
             let name = self.expect_name("a variable name")?;
             self.expect("=")?;
-            return Ok(StmtKind::Declare { name, ty, is_list, value: self.expression()? });
+            return Ok(StmtKind::Declare { name, ty, is_list, value: self.expression()?, kept });
         }
         if self.accept("return").is_some() {
             let value = if self.at(";") { None } else { Some(self.expression()?) };

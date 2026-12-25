@@ -211,7 +211,8 @@ fn the_readme_compiles() {
     let programs: Vec<&str> = readme.split("```").skip(1).step_by(2).filter(|b| b.contains(';')).collect();
     assert!(programs.len() >= 3);
     for program in programs {
-        let blocks = compile(program.trim_start_matches("spc")).unwrap_or_else(|e| panic!("{program}: {e}"));
+        let blocks = compile(program.trim_start_matches("spc").trim_start())
+            .unwrap_or_else(|e| panic!("{program}: {e}"));
         common::dump(&blocks);
     }
 }

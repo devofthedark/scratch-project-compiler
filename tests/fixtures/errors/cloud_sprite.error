@@ -1,0 +1,1 @@
+1:1: only the stage can have `cloud` variables; declare it in the script of the stage, where every sprite can use it

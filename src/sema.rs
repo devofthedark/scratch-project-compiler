@@ -8,7 +8,7 @@ use crate::blocks::{self, SlotShape};
 use crate::diagnostics::{Result, Span, fail};
 use crate::letters::is_caseless;
 pub use crate::syntax::ast::Type;
-use crate::syntax::ast::{self, BinaryOp, number_text};
+use crate::syntax::ast::{self, BinaryOp, Kept, number_text};
 
 const HOOK_VOID: &str = "__scratch_stdcall_hook_void";
 const HOOK_RETURN: &str = "__scratch_stdcall_hook_return";
@@ -23,6 +23,9 @@ const WAIT_UNTIL: &str = "wait_until";
 /// take the variable itself.
 const SHOW: &str = "show";
 const HIDE: &str = "hide";
+
+/// Scratch ignores all others.
+const MAX_CLOUD_VARIABLES: usize = 10;
 
 /// Functions that are part of the language, besides the conversions `num` and `str`, which are keywords.
 const BUILT_IN: [&str; 1] = ["is_num"];
@@ -184,6 +187,8 @@ pub struct Variable {
     pub ty: Type,
     pub is_list: bool,
     pub scope: Scope,
+    /// Whether it outlasts the green flag. Only for variables outside every function and `on` block.
+    pub kept: Option<Kept>,
 }
 
 /// A checked script.
@@ -266,8 +271,8 @@ pub struct Shared {
 
 #[derive(Debug)]
 enum SharedItem {
-    /// The name and type of a top-level variable, and whether it is a list.
-    Variable(String, Ty, bool),
+    /// The name and type of a top-level variable, whether it is a list, and whether it outlasts the green flag.
+    Variable(String, Ty, bool, Option<Kept>),
     /// Checked again for every sprite. The blocks of a function have to be in the sprite that uses it.
     Function(ast::Function),
 }
@@ -641,8 +646,9 @@ pub fn check(items: &[ast::Item], library: &[ast::Item], stage: Option<&Shared>)
         checker.from_stage = true;
         for item in &stage.items {
             match item {
-                SharedItem::Variable(name, ty, is_list) => {
-                    checker.declare(name, *ty, *is_list, Scope::Stage);
+                SharedItem::Variable(name, ty, is_list, kept) => {
+                    let parts = checker.declare(name, *ty, *is_list, Scope::Stage);
+                    parts.iter().for_each(|id| checker.variables[id.0].kept = *kept);
                 }
                 SharedItem::Function(function) => {
                     checker.function(function).expect("it is valid in the stage's script");
@@ -666,9 +672,10 @@ pub fn check(items: &[ast::Item], library: &[ast::Item], stage: Option<&Shared>)
             ast::Item::Event(event) => events.push(checker.event(event, events.len())?),
             ast::Item::Statement(statement) => {
                 initial.extend(checker.top_level(statement)?);
-                let Binding { name, ty, is_list, .. } =
+                let Binding { name, ty, is_list, parts, .. } =
                     checker.bindings.last().expect("it was just declared");
-                shared.push(SharedItem::Variable(name.clone(), *ty, *is_list));
+                let kept = checker.variables[parts[0].0].kept;
+                shared.push(SharedItem::Variable(name.clone(), *ty, *is_list, kept));
             }
         }
     }
@@ -889,6 +896,11 @@ impl Checker<'_> {
             None if self.declared_structs.contains_key(name.text.as_str()) => {
                 fail(name.span, declared_later(&name.text))
             }
+            // Without a type behind it, the word itself looks like one.
+            None if [Kept::Keep, Kept::Cloud].iter().any(|kept| kept.to_string() == name.text) => fail(
+                name.span,
+                format!("`{0}` needs `let` or a type after it, as in `{0} num best = 0;`", name.text),
+            ),
             None => {
                 let message = format!(
                     "there is no type `{}`; the types are `num`, `str`, `bool` and the structs of the script",
@@ -1246,12 +1258,20 @@ impl Checker<'_> {
 
     /// A statement outside every function and `on` block, which has to declare a variable.
     fn top_level(&mut self, statement: &ast::Stmt) -> Result<Vec<(VarId, Initial)>> {
-        let ast::StmtKind::Declare { value, .. } = &statement.kind else {
+        let ast::StmtKind::Declare { name, value, kept, .. } = &statement.kind else {
             let message = "this has to go inside `on started { }` or another `on` block";
             return fail(statement.span, message);
         };
         // These values are part of the project, and are there before anything runs.
-        match self.statement(statement)? {
+        let checked = self.statement(statement)?;
+        if let Some((kept, span)) = kept {
+            let Binding { ty, is_list, parts, .. } = self.bindings.last().expect("it was just declared");
+            if *kept == Kept::Cloud {
+                self.check_cloud(name, *ty, *is_list, *span)?;
+            }
+            parts.iter().for_each(|id| self.variables[id.0].kept = Some(*kept));
+        }
+        match checked {
             Stmt::Set(ids, checked, _) if is_written_out(&checked) => {
                 Ok(ids.into_iter().zip(single_values(checked).into_iter().map(Initial::Value)).collect())
             }
@@ -1282,6 +1302,26 @@ impl Checker<'_> {
                  set it to this in `on started { }`",
             ),
         }
+    }
+
+    /// Checks what Scratch needs from a variable on its servers. `span` is the word `cloud`.
+    fn check_cloud(&self, name: &ast::Name, ty: Ty, is_list: bool, span: Span) -> Result<()> {
+        if !self.is_stage {
+            let message = "only the stage can have `cloud` variables; declare it in the script of the stage, where \
+                           every sprite can use it";
+            return fail(span, message);
+        }
+        if is_list || ty != Ty::One(Type::Num) {
+            let message =
+                format!("Scratch only keeps numbers in the cloud, so `{}` has to be a `num`", name.text);
+            return fail(name.span, message);
+        }
+        let count = self.variables.iter().filter(|variable| variable.kept == Some(Kept::Cloud)).count();
+        if count >= MAX_CLOUD_VARIABLES {
+            let message = format!("a project can only have {MAX_CLOUD_VARIABLES} `cloud` variables");
+            return fail(name.span, message);
+        }
+        Ok(())
     }
 
     fn event(&mut self, event: &ast::Event, index: usize) -> Result<EventScript> {
@@ -1478,7 +1518,15 @@ impl Checker<'_> {
             self.check_labels(call)?;
         }
         Ok(match &statement.kind {
-            StmtKind::Declare { name, ty, is_list, value } => {
+            StmtKind::Declare { name, ty, is_list, value, kept } => {
+                if let Some((kept, span)) = kept
+                    && self.scope() != Scope::TopLevel
+                {
+                    let message = format!(
+                        "`{kept}` only works outside every `{{ }}`; a variable in here is new each time this runs"
+                    );
+                    return fail(*span, message);
+                }
                 check_reserved(name, &["__", "id_"])?;
                 if self.find_param(&name.text).is_some() {
                     return fail(name.span, format!("variable `{}` already exists", name.text));
@@ -2849,7 +2897,7 @@ impl Checker<'_> {
                 && !self.visible.iter().any(|binding| self.bindings[*binding].parts.contains(&VarId(index)))
         });
         if ended.is_none() {
-            self.variables.push(Variable { name: name.into(), ty, is_list, scope });
+            self.variables.push(Variable { name: name.into(), ty, is_list, scope, kept: None });
         }
         VarId(ended.unwrap_or(self.variables.len() - 1))
     }

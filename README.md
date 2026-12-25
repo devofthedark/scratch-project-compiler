@@ -139,7 +139,7 @@ project is stopped, for example in the editor before the green flag is clicked.
   can have its own variable with the name of one outside it.
 - To share a variable between `on` blocks, create it above them, outside every `{ }`. It has to start from a written-out
   value such as `0`, `"hi"` or `true`, and goes back to it each time the green flag is clicked, before any `on started`
-  runs. If the stage creates it, every sprite can use it too. Each clone has its own copy of its sprite's variables.
+  runs, unless it is [kept](#variables-that-outlast-the-green-flag). If the stage creates it, every sprite can use it too. Each clone has its own copy of its sprite's variables.
 - Sprites can also use the functions of the stage, which is how they share code. Such a function runs as the sprite that
   calls it, so it can move that sprite, and a costume or sound it uses has to be one of the sprite's. The stage itself can
   only call it if it uses nothing that is just for sprites. If a sprite has its own function with the same name and types, it uses that one. The
@@ -166,6 +166,29 @@ Some things work differently from most languages, because of how Scratch runs pr
 
 A function that calls itself keeps its variables in a Scratch list, which holds 200,000 values. Going deeper than
 that gives wrong results without an error.
+
+### Variables that outlast the green flag
+
+A variable outside every `{ }` can start with `keep` or `cloud`. The green flag then leaves it alone:
+
+```
+// stage
+keep let runs = 0;
+cloud num best = 0;
+
+on started { runs++; }
+on received("game over") { if (runs > best) { best = runs; } }
+on clicked { send("game over"); }
+```
+
+- `keep` works for every type, lists and structs included, for the stage and for sprites. The value lasts until someone
+  closes or reloads the project. In the editor, saving the project saves the value too, but the next `spc` starts over.
+- `cloud` keeps the value on Scratch's servers, where everyone who uses the project shares it, which is what a high score
+  needs. Scratch only does that for projects on its website and people who are signed in, and it has more rules for new
+  accounts. Everywhere else, such a variable works like one with `keep`.
+- Only the stage can create `cloud` variables, at most 10 of them, and they have to be a `num`. Every sprite can use them.
+  The editor shows them with a cloud in front, as in `☁ best`.
+- Others can change a `cloud` variable at any time, and changes take a moment to arrive.
 
 ### Functions that change what they are given
 
@@ -335,7 +358,7 @@ every number is one higher. The letters of a text also start at 1, as in `letter
 - An item that does not exist is empty. It shows as nothing, and counts as 0 in calculations and as `false` in
   conditions, but is not `==` to either. Changing or removing one does nothing.
 - Lists follow the same rules as variables for where they can be used and shared. One outside every `{ }` starts with
-  written-out items, and goes back to them each time the green flag is clicked.
+  written-out items, and goes back to them each time the green flag is clicked, unless it starts with `keep`.
 - A function can take lists, as in `fn weakest(Enemy[] list) -> Enemy { ... }`, which is called as `weakest(enemies)`. It
   gets the list itself and not a copy, so `add(list, ...)` in the function changes `enemies`. Scratch cannot give lists
   to a custom block, so the editor shows one for each list, such as `weakest (enemies)` and `weakest (pets)`.

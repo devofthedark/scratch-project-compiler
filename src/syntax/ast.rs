@@ -132,6 +132,24 @@ pub struct Place {
     pub fields: Vec<Name>,
 }
 
+/// How a variable outlasts the green flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    /// `keep`: until someone closes the project.
+    Keep,
+    /// `cloud`: on Scratch's servers, for everyone who uses the project.
+    Cloud,
+}
+
+impl fmt::Display for Kept {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Kept::Keep => "keep",
+            Kept::Cloud => "cloud",
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Stmt {
     pub kind: StmtKind,
@@ -147,6 +165,8 @@ pub enum StmtKind {
         /// Whether the type is written with `[]`.
         is_list: bool,
         value: Expr,
+        /// The word in front of it, if there is one, and where that is.
+        kept: Option<(Kept, Span)>,
     },
     /// With an operator, `place += value;` or `place++;`, where the value is 1.
     Assign {

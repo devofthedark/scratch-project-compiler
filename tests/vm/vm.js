@@ -58,6 +58,7 @@ function penState(state) {
  *   timer N            make the timer show N seconds, and let scripts run for a frame
  *   loudness N         make the microphone hear a sound this loud, and let scripts run for a frame
  *   steps N            let scripts run for N frames
+ *   cloud NAME N       change a cloud variable, as someone else who uses the project would
  *   wait               let scripts run until all of them are done, which also happens at the end
  */
 async function runProject(path, answers = [], actions = ['flag']) {
@@ -69,6 +70,8 @@ async function runProject(path, answers = [], actions = ['flag']) {
     vm.attachStorage(new ScratchStorage());
     vm.attachAudioEngine(audioEngine(played));
     await vm.loadProject(fs.readFileSync(path));
+    const cloud = [];
+    vm.setCloudProvider({updateVariable: (name, value) => cloud.push(`${name} ${value}`), requestCloseConnection() {}});
     let asked = 0;
     let answered = 0;
     vm.runtime.on('QUESTION', question => { if (question !== null) asked++; });
@@ -112,6 +115,9 @@ async function runProject(path, answers = [], actions = ['flag']) {
                 await step();
             }
             vm.setTurboMode(true);
+        } else if (verb === 'cloud') {
+            const [name, value] = what.split(' ');
+            vm.postIOData('cloud', {varUpdate: {name: `☁ ${name}`, value}});
         } else if (verb === 'wait') {
             while (isRunning()) await step();
         } else {
@@ -131,6 +137,7 @@ async function runProject(path, answers = [], actions = ['flag']) {
         targets[target.isStage ? 'Stage' : target.getName()] = {variables, lists, x, y, pen};
     }
     targets.Stage.lists.played = played;
+    targets.Stage.lists.cloud = cloud;
     targets.Stage.lists.shown = vm.runtime.getMonitorState().valueSeq().toArray().filter(monitor => monitor.visible)
         .map(({params, spriteName, value}) => [spriteName, params.VARIABLE || params.LIST].filter(Boolean).join(': ') +
             ` ${Array.isArray(value) ? `[${value.join(' ')}]` : value}`)

@@ -579,8 +579,12 @@ impl Builder {
             (None, Type::Str) => json!(""),
             (None, Type::Bool) => json!(false),
         };
+        let entry = |variable: &VarRef| match variable.is_cloud() {
+            true => json!([variable.name, initial(variable), true]),
+            false => json!([variable.name, initial(variable)]),
+        };
         let variables: Map<String, Json> =
-            program.variables.iter().map(|v| (v.id.clone(), json!([v.name, initial(v)]))).collect();
+            program.variables.iter().map(|v| (v.id.clone(), entry(v))).collect();
         let lists: Map<String, Json> =
             program.lists.iter().map(|list| (list.id.clone(), json!([list.name, initial(list)]))).collect();
         Ok(object(json!({
