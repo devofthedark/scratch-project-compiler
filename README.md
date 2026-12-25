@@ -517,6 +517,14 @@ every number is one higher. The letters of a text count from 0 in
 | `random_item(scores)` | Get one of the items by chance |
 | `join(scores, ", ")` | All items as one text, with this between them |
 | `sort(scores);` | Sort numbers from small to large, or texts as [`comes_before`](#numbers-and-text) does |
+| `sort(enemies.hp);` | Sort a list of [structs](#structs) by one of their fields, which is a `num` or `str` |
+| `reverse(scores);` | Turn the order around. After `sort`, the largest comes first |
+| `shuffle(scores);` | Put the items in an order by chance |
+| `add_all(scores, others);` | Add every item of another list to the end |
+| `fill(scores, 0, 10);` | Replace every item, here with ten times 0 |
+| `slice(scores, 1, 3)` | A new list with the items from number 1 up to number 3, but without that one. If you leave out the 3, it goes on to the end |
+| `is_empty(scores)` | Whether there are no items |
+| `sum(scores)`, `min(scores)`, `max(scores)` | All numbers added up, or the smallest or largest one |
 
 - An item that does not exist is empty. It shows as nothing, and counts as 0 in calculations and as `false` in
   conditions, but is not `==` to either. Changing or removing one does nothing. `spc` warns about a written-out number
@@ -533,9 +541,11 @@ every number is one higher. The letters of a text count from 0 in
   `let found = evens(scores);` gives you a list of your own. `let old = scores;` copies a list too. Copying takes longer
   for longer lists, because Scratch has to go through the items.
 - Lists cannot be compared, but their items can. `join` turns one into text.
-- There is `sort(num[])` and `sort(str[])`, and the other functions in the table take every list. `pop`, `random_item`,
-  `join` and `sort` are custom blocks in the editor. A script can have its own functions with these four names.
-- `pop` and `random_item` give an empty item if the list is empty.
+- There is `sort(num[])` and `sort(str[])`, `sum`, `min` and `max` take numbers, and the other functions in the table take
+  every list. A script can have its own functions with the names from `pop` on. In the editor, these are custom blocks,
+  except for `is_empty`.
+- `pop`, `random_item`, `min` and `max` give an empty item if the list is empty.
+- If `sort` finds several items that are the same, or have the same `hp`, these can end up in any order.
 - A function that calls itself, also through another one, can create lists and pass on any list. While the inner call runs,
   the lists of the outer one are in `saved values`. Putting them there and back takes longer for longer lists, and the
   editor shows a custom block for each, such as `save found` and `restore found`.
@@ -547,8 +557,9 @@ every number is one higher. The letters of a text count from 0 in
 - `contains` and `index_of` also look for structs, and compare them as `==` does. If the struct has more than one value,
   they become a custom block that goes through the items one by one.
 - To look for one field, write it behind the list: `index_of(enemies.name, "Bo")` is the number of the first enemy with
-  that name, or -1. The field can be a struct too, as in `contains(enemies.pos, Point(0, 0))`. Only `contains` and
-  `index_of` can do this.
+  that name, or -1. The field can be a struct too, as in `contains(enemies.pos, Point(0, 0))`.
+- `sum`, `min`, `max` and `join` can also look at one field, as in `sum(enemies.hp)` and `join(enemies.name, ", ")`.
+- `sort(enemies.hp)` moves the enemies as a whole, so each one keeps its name. Other functions need all of the list.
 
 ### Lists of lists
 
@@ -572,8 +583,9 @@ on started {
 ```
 
 - The first number is the row, and the second is the item in it. Rows can have different lengths.
-- Everything in the table above works with `board` and rows, and with `board[0]` and its items, except for `contains` and
-  `index_of` on the whole. They work on a row.
+- The functions up to `length` in the table above, and `is_empty`, work with `board` and rows, and with `board[0]` and its
+  items. The ones that only find something out, such as `contains`, `join` and `sum`, work on a row. To `sort`, `reverse`
+  or change a row in another way, copy it first and put it back.
 - `let row = board[0];` is a copy, and so is the row in a loop or one that you give to a function. Write
   `board[0] = row;` to put it back. To let a function change the items, give it all of `board`.
 - The items can be anything but lists, so there is no `num[][][]`.
@@ -616,6 +628,7 @@ on started {
   `num[][]` in the items either.
 - `contains` and `index_of` cannot look for a whole `Bag`, but for one of its fields without lists, as in `contains(bags.gold, 5)`.
   To search a field of `bags[0].slots`, copy it first, as in `let slots = bags[0].slots;`.
+- `sum(bags.gold)` and `is_empty(bags)` work too, but `sort` and the others that move or copy whole items do not.
 - For `Bag[]`, the editor shows a list for each value, such as `bags.gold`, and two for each list in it, as for a
   [list of lists](#lists-of-lists).
 
@@ -856,6 +869,7 @@ on clicked { score++; }
 | `random(num, num) -> num` | A random whole number, as in `random(1, 6)`. If one of them is written with a `.`, as in `random(0.0, 1.0)`, it has decimals |
 | `random_decimal(num, num) -> num` | A random number with decimals, also between variables |
 | `min(num, num) -> num`, `max(num, num) -> num` | The smaller or larger one |
+| `min(num[]) -> num`, `max(num[]) -> num`, `sum(num[]) -> num` | The smallest or largest number in a [list](#lists), or all of them added up |
 | `pi() -> num` | 3.14159... |
 | `round(num) -> num`, `floor(num) -> num`, `ceil(num) -> num`, `abs(num) -> num` | Round to the nearest, down or up, or remove the sign |
 | `pow(num, num) -> num`, `sqrt(num) -> num` | Powers and square roots |

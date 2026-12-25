@@ -1,0 +1,1 @@
+2:14: function `add_all(num[], str[])` does not exist; there is `add_all(num[], num[])`

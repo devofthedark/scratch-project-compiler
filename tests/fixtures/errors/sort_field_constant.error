@@ -1,0 +1,1 @@
+2:19: `PETS` is a constant, so it cannot change; declare it with `let PETS`

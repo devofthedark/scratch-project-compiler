@@ -1,0 +1,76 @@
+define "copy returned num[] to b" () at once
+  data_deletealloflist LIST=b
+  data_setvariableto VALUE=1 VARIABLE=copied position
+  control_repeat_until CONDITION=(operator_gt OPERAND1=$copied position OPERAND2=(data_lengthoflist LIST=returned num[]))
+    data_addtolist ITEM=(data_itemoflist INDEX=$copied position LIST=returned num[]) LIST=b
+    data_changevariableby VALUE=1 VARIABLE=copied position
+define "copy slice.part to returned num[]" () at once
+  data_deletealloflist LIST=returned num[]
+  data_setvariableto VALUE=1 VARIABLE=copied position
+  control_repeat_until CONDITION=(operator_gt OPERAND1=$copied position OPERAND2=(data_lengthoflist LIST=slice.part))
+    data_addtolist ITEM=(data_itemoflist INDEX=$copied position LIST=slice.part) LIST=returned num[]
+    data_changevariableby VALUE=1 VARIABLE=copied position
+define "fill %s %s" (value, count) at once
+  data_deletealloflist LIST=a
+  control_repeat TIMES=@count
+    data_addtolist ITEM=@value LIST=a
+define "max" () at once
+  data_setvariableto VALUE=(data_itemoflist INDEX=1 LIST=b) VARIABLE=max.result
+  data_setvariableto VALUE=1 VARIABLE=max.i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$max.i OPERAND2=(data_lengthoflist LIST=b)))
+    control_if CONDITION=(operator_gt OPERAND1=(data_itemoflist INDEX=(operator_add NUM1=$max.i NUM2=1) LIST=b) OPERAND2=$max.result)
+      data_setvariableto VALUE=(data_itemoflist INDEX=(operator_add NUM1=$max.i NUM2=1) LIST=b) VARIABLE=max.result
+    data_changevariableby VALUE=1 VARIABLE=max.i
+  data_setvariableto VALUE=$max.result VARIABLE=return value
+define "slice %s %s" (first, end) at once
+  data_deletealloflist LIST=slice.part
+  data_setvariableto VALUE=@first VARIABLE=slice.i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_and OPERAND1=(operator_lt OPERAND1=$slice.i OPERAND2=@end) OPERAND2=(operator_lt OPERAND1=$slice.i OPERAND2=(data_lengthoflist LIST=a))))
+    control_if CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$slice.i OPERAND2=0))
+      data_addtolist ITEM=(data_itemoflist INDEX=(operator_add NUM1=$slice.i NUM2=1) LIST=a) LIST=slice.part
+    data_changevariableby VALUE=1 VARIABLE=slice.i
+  procedures_call "copy slice.part to returned num[]"
+define "sort by number" () at once
+  data_setvariableto VALUE=(operator_mathop NUM=(operator_divide NUM1=(data_lengthoflist LIST=pets.name) NUM2=2) OPERATOR="floor") VARIABLE=sort by number.gap
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_gt OPERAND1=$sort by number.gap OPERAND2=0))
+    data_setvariableto VALUE=$sort by number.gap VARIABLE=sort by number.i
+    control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$sort by number.i OPERAND2=(data_lengthoflist LIST=pets.name)))
+      data_setvariableto VALUE=(data_itemoflist INDEX=(operator_add NUM1=$sort by number.i NUM2=1) LIST=pets.name) VARIABLE=sort by number.item.name
+      data_setvariableto VALUE=(data_itemoflist INDEX=(operator_add NUM1=$sort by number.i NUM2=1) LIST=pets.age) VARIABLE=sort by number.item.age
+      data_setvariableto VALUE=(data_itemoflist INDEX=(operator_add NUM1=$sort by number.i NUM2=1) LIST=pets.age) VARIABLE=sort by number.key
+      data_setvariableto VALUE=$sort by number.i VARIABLE=sort by number.place
+      control_repeat_until CONDITION=(operator_not OPERAND=(operator_and OPERAND1=(operator_not OPERAND=(operator_lt OPERAND1=$sort by number.place OPERAND2=$sort by number.gap)) OPERAND2=(operator_gt OPERAND1=(data_itemoflist INDEX=(operator_add NUM1=(operator_subtract NUM1=$sort by number.place NUM2=$sort by number.gap) NUM2=1) LIST=pets.age) OPERAND2=$sort by number.key)))
+        data_setvariableto VALUE=(operator_add NUM1=(operator_subtract NUM1=$sort by number.place NUM2=$sort by number.gap) NUM2=1) VARIABLE=sort by number.temp 1
+        data_replaceitemoflist INDEX=(operator_add NUM1=$sort by number.place NUM2=1) ITEM=(data_itemoflist INDEX=$sort by number.temp 1 LIST=pets.name) LIST=pets.name
+        data_replaceitemoflist INDEX=(operator_add NUM1=$sort by number.place NUM2=1) ITEM=(data_itemoflist INDEX=$sort by number.temp 1 LIST=pets.age) LIST=pets.age
+        data_setvariableto VALUE=(operator_subtract NUM1=$sort by number.place NUM2=$sort by number.gap) VARIABLE=sort by number.place
+      data_replaceitemoflist INDEX=(operator_add NUM1=$sort by number.place NUM2=1) ITEM=$sort by number.item.name LIST=pets.name
+      data_replaceitemoflist INDEX=(operator_add NUM1=$sort by number.place NUM2=1) ITEM=$sort by number.item.age LIST=pets.age
+      data_changevariableby VALUE=1 VARIABLE=sort by number.i
+    data_setvariableto VALUE=(operator_mathop NUM=(operator_divide NUM1=$sort by number.gap NUM2=2) OPERATOR="floor") VARIABLE=sort by number.gap
+define "sum" () at once
+  data_setvariableto VALUE=0 VARIABLE=sum.result
+  data_setvariableto VALUE=0 VARIABLE=sum.i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$sum.i OPERAND2=(data_lengthoflist LIST=pets.age)))
+    data_changevariableby VALUE=(data_itemoflist INDEX=(operator_add NUM1=$sum.i NUM2=1) LIST=pets.age) VARIABLE=sum.result
+    data_changevariableby VALUE=1 VARIABLE=sum.i
+  data_setvariableto VALUE=$sum.result VARIABLE=return value
+event_whenflagclicked
+  data_deletealloflist LIST=pets.name
+  data_addtolist ITEM="Bo" LIST=pets.name
+  data_addtolist ITEM="Al" LIST=pets.name
+  data_deletealloflist LIST=pets.age
+  data_addtolist ITEM=5 LIST=pets.age
+  data_addtolist ITEM=3 LIST=pets.age
+  data_deletealloflist LIST=a
+  data_addtolist ITEM=1 LIST=a
+  data_addtolist ITEM=2 LIST=a
+  procedures_call "sort by number"
+  control_if CONDITION=(operator_equals OPERAND1=(data_lengthoflist LIST=a) OPERAND2=0)
+    procedures_call "fill %s %s" arg_0=0 arg_1=3
+  procedures_call "slice %s %s" arg_0=1 arg_1=200000
+  procedures_call "copy returned num[] to b"
+  procedures_call "sum"
+  data_setvariableto VALUE=$return value VARIABLE=temp 1
+  procedures_call "max"
+  data_setvariableto VALUE=(operator_add NUM1=$temp 1 NUM2=$return value) VARIABLE=c

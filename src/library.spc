@@ -854,6 +854,35 @@ fn pow(num base, num power) -> num {
 
 // Lists. The ones that work for every type are in `lists.spc`.
 
+fn sum(num[] list) -> num {
+    let result = 0;
+    for (let i = 0; i < length(list); i++) {
+        result += list[i];
+    }
+    return result;
+}
+
+// These two give an empty item if there is none.
+fn min(num[] list) -> num {
+    let result = list[0];
+    for (let i = 1; i < length(list); i++) {
+        if (list[i] < result) {
+            result = list[i];
+        }
+    }
+    return result;
+}
+
+fn max(num[] list) -> num {
+    let result = list[0];
+    for (let i = 1; i < length(list); i++) {
+        if (list[i] > result) {
+            result = list[i];
+        }
+    }
+    return result;
+}
+
 // Compares items that are far apart first, so that most of them only move a few times (Shell sort).
 fn sort(num[] list) {
     let gap = floor(length(list) / 2);

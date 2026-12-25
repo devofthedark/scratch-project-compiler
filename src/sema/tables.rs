@@ -472,7 +472,8 @@ impl Checker<'_> {
     fn move_args(&self, call: &mut ast::Call) {
         call.args.iter_mut().for_each(|arg| *arg = self.move_index(arg));
         // These can take one field of all items.
-        if ["contains", "index_of", SHOW, HIDE].contains(&call.name.text.as_str())
+        let name = call.name.text.as_str();
+        if (["contains", "index_of", SHOW, HIDE].contains(&name) || self.reads_fields(name))
             && let Some(first) = call.args.first_mut()
         {
             self.name_columns(first);

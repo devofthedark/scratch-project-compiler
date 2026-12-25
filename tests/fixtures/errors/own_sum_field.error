@@ -1,0 +1,1 @@
+2:26: `pets` is a list, so the number of the item comes first, as in `pets[0].age`

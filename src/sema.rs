@@ -103,8 +103,30 @@ const LIST_FUNCTIONS: [(&str, &[&str]); 7] = [
 /// The ones of these that can also look at one field of every item, as in `index_of(enemies.name, "Bo")`.
 const FIELD_FUNCTIONS: [&str; 2] = ["contains", "index_of"];
 
+/// Other built-in functions that can do the same, because they do not change the list.
+const FIELD_READERS: [&str; 4] = ["join", "max", "min", "sum"];
+
+/// The function of the library that can also sort a list by one field of its items, as in `sort(enemies.hp)`.
+const SORT: &str = "sort";
+
 /// Functions that take a list of any type first, and examples of the other arguments.
-const GENERIC_FUNCTIONS: [(&str, &[&str]); 3] = [("join", &["\", \""]), ("pop", &[]), ("random_item", &[])];
+const GENERIC_FUNCTIONS: [(&str, &[&str]); 9] = [
+    ("add_all", &["other_list"]),
+    ("fill", &["0", "10"]),
+    (IS_EMPTY, &[]),
+    ("join", &["\", \""]),
+    ("pop", &[]),
+    ("random_item", &[]),
+    ("reverse", &[]),
+    ("shuffle", &[]),
+    (SLICE, &["0", "3"]),
+];
+
+/// The only one of these that also takes lists with lists in them.
+const IS_EMPTY: &str = "is_empty";
+
+/// The only one of these that returns a list, which has the same type as the one it gets.
+const SLICE: &str = "slice";
 const GENERIC: &str = include_str!("lists.spc");
 
 /// The function of the library that only gives a number with decimals if one of its limits is written with a `.`.
@@ -1766,6 +1788,13 @@ impl Checker<'_> {
                 if self.is_list_call(call) {
                     return None;
                 }
+                if call.name.text == SLICE
+                    && let Some(list) = call.args.first().and_then(|list| self.guess(list))
+                    && list.1
+                    && !self.has_own_for(SLICE, list)
+                {
+                    return Some(list);
+                }
                 let fits = |function: &&Function| {
                     function.name == call.name.text
                         && self.can_see(function)
@@ -1796,6 +1825,18 @@ impl Checker<'_> {
             }
             _ => None,
         }
+    }
+
+    /// Whether the script or the stage has a function with this name that takes such a list first.
+    fn has_own_for(&self, name: &str, (ty, is_list): (Ty, bool)) -> bool {
+        let is_first = |taken: &Taken| (taken.ty, taken.is_list()) == (ty, is_list);
+        self.takes_any_list(name, 0)
+            || self.functions.iter().any(|function| {
+                !function.in_library
+                    && function.name == name
+                    && self.can_see(function)
+                    && function.types.first().is_some_and(is_first)
+            })
     }
 
     /// Whether this is a list, or a list of lists.
@@ -3740,10 +3781,11 @@ impl Checker<'_> {
 
     /// The version of a function in `source` where `T` is this type. The editor and calls know it as `shown`.
     fn version(&mut self, source: &str, name: &str, shown: &str, item: Ty) -> FunctionId {
+        // A list with lists in it has a type of its own, and is not a list of something.
+        let is_list = !self.is_list_type(item);
+        let kind = if is_list { TakenKind::List } else { TakenKind::Ref };
         let known = self.functions.iter().position(|function| {
-            function.in_library
-                && function.name == shown
-                && function.types[0] == Taken { ty: item, kind: TakenKind::List }
+            function.in_library && function.name == shown && function.types[0] == Taken { ty: item, kind }
         });
         if let Some(id) = known {
             return FunctionId(id);
@@ -3757,6 +3799,7 @@ impl Checker<'_> {
             })
             .expect("it is one of them");
         function.name.text = shown.into();
+        function.params[0].is_list = is_list;
         // This can be in the middle of another function.
         self.apart(vec![("T".into(), item)], Vec::new(), (true, false), |checker| {
             let id = checker.declare_function(&function).expect("it is valid");
@@ -4359,8 +4402,8 @@ impl Checker<'_> {
         let (range, ty) = self.fields(ty, &fields)?;
         if !fields.is_empty() && !FIELD_FUNCTIONS.contains(&call.name.text.as_str()) {
             let message = format!(
-                "`{0}` needs the whole list `{1}`, and not a field of its items; only `contains` and `index_of` can \
-                 take one",
+                "`{0}` needs the whole list `{1}`, and not a field of its items; only `contains`, `index_of`, \
+                 `sort`, `sum`, `min`, `max` and `join` can take one",
                 call.name.text,
                 list.text(used)
             );
@@ -4947,7 +4990,9 @@ impl Checker<'_> {
         let name = call.name.text.as_str();
         self.find_struct(name).is_none()
             && !self.is_list_call(call)
-            && (self.is_generic(name) || self.functions.iter().any(|function| function.name == name))
+            && (name == SLICE
+                || self.is_generic(name)
+                || self.functions.iter().any(|function| function.name == name))
     }
 
     /// The value of a parameter or variable.
@@ -5426,6 +5471,77 @@ impl Checker<'_> {
             && !self.functions.iter().any(|function| function.name == name && self.can_see(function))
     }
 
+    /// Whether a call to this function can look at one field of all items in a list. Functions of the script could change
+    /// the list, so they need all of it.
+    fn reads_fields(&self, name: &str) -> bool {
+        FIELD_READERS.contains(&name) && !self.is_replaced(name)
+    }
+
+    /// If this is a field of all items in a list, as in `enemies.hp`, the Scratch lists for the items and for the field,
+    /// and the type of the field.
+    #[expect(clippy::type_complexity)]
+    fn field_of_items(&self, expr: &ast::Expr) -> Result<Option<((Vec<VarId>, Ty), Vec<VarId>, Ty)>> {
+        let Some(path) = expr.path() else { return Ok(None) };
+        let Some(ListAt { lists, ty, used }) = self.list_at(&path) else { return Ok(None) };
+        if used == path.fields.len() {
+            return Ok(None);
+        }
+        let (range, field) = self.fields(ty, &path.fields[used..])?;
+        let keys = lists[range].to_vec();
+        Ok(Some(((lists, ty), keys, field)))
+    }
+
+    /// `sort(list.field)`, which sorts all of the list by that field. Nothing if `expr` is something else.
+    fn sort_by_field(&mut self, expr: &ast::Expr, span: Span) -> Result<Option<Call>> {
+        let mut object = expr;
+        while let ast::ExprKind::Field { object: inner, .. } = &object.kind {
+            if self.first_column(inner).is_some() {
+                let list = text_of(inner);
+                let message =
+                    format!("`{SORT}` cannot move the items of `{list}`, because they have lists in them");
+                return fail(expr.span, message);
+            }
+            object = inner;
+        }
+        let Some(((lists, item), keys, ty)) = self.field_of_items(expr)? else { return Ok(None) };
+        self.check_can_change(&expr.path().expect("it leads to a field").name)?;
+        let name = match ty {
+            Ty::One(Type::Num) => "sort_by_number",
+            Ty::One(Type::Str) => "sort_by_text",
+            _ => {
+                let message = format!(
+                    "`{SORT}` needs a field that is a num or str, but `{}` is a {}{}",
+                    text_of(expr),
+                    self.type_name(ty),
+                    self.sort_hint(expr, ty)
+                );
+                return fail(expr.span, message);
+            }
+        };
+        let function = self.version(GENERIC, name, &name.replace('_', " "), item);
+        let places = [lists, keys].map(|parts| Place { parts, is_item: false, position: 0 }).to_vec();
+        self.pauses = true;
+        self.calls.insert(function.0);
+        let caller = self.current.as_ref().map(|current| current.id);
+        self.sites.push(Site { caller, function, places: places.clone(), span });
+        Ok(Some(Call { function, args: Vec::new(), places, before: Vec::new(), passed: Vec::new(), span }))
+    }
+
+    /// How to sort something with items of this type, to go at the end of an error message.
+    fn sort_hint(&self, list: &ast::Expr, item: Ty) -> String {
+        let Some(index) = self.struct_index(item) else { return String::new() };
+        let can_sort = |path: &str| {
+            let name = |text: &str| ast::Name { text: text.into(), span: list.span };
+            let names: Vec<ast::Name> = path.split('.').skip(1).map(name).collect();
+            let ty = self.fields(item, &names).map(|(_, ty)| ty);
+            matches!(ty, Ok(Ty::One(Type::Num | Type::Str)))
+        };
+        let mut parts = self.structs[index].parts.iter().filter(|part| !part.is_list);
+        let field = parts.find(|part| can_sort(&part.path));
+        let Some((field, _)) = field.zip(list.path()) else { return String::new() };
+        format!("; to sort by one of its fields, write `{SORT}({}{})`", text_of(list), field.path)
+    }
+
     /// Whether this is a list, or a field of all items of one, as in `enemies.hp`.
     fn leads_to_list(&self, expr: &ast::Expr) -> bool {
         self.looks_like_list(expr) || expr.path().is_some_and(|path| self.list_at(&path).is_some())
@@ -5453,6 +5569,12 @@ impl Checker<'_> {
         let name = &call.name;
         if name.text == HOOK_VOID || name.text == HOOK_RETURN {
             return Ok(Callee::Hook(self.hook(call)?));
+        }
+        if name.text == SORT
+            && let [list] = &call.args[..]
+            && let Some(sorted) = self.sort_by_field(list, name.span)?
+        {
+            return Ok(Callee::Function(sorted));
         }
         let mut args = Vec::new();
         let mut types = Vec::new();
@@ -5486,6 +5608,17 @@ impl Checker<'_> {
             }
             lists.dedup();
             let is_generic = index == 0 && GENERIC_FUNCTIONS.iter().any(|(other, _)| *other == name.text);
+            if index == 0
+                && self.reads_fields(&name.text)
+                && let Some((_, parts, ty)) = self.field_of_items(arg)?
+            {
+                if is_generic {
+                    self.version(GENERIC, &name.text, &name.text, ty);
+                }
+                types.push(Taken { ty, kind: TakenKind::List });
+                places.push(Place { parts, is_item: false, position: 0 });
+                continue;
+            }
             let takes_any = is_generic || self.takes_any_list(&name.text, index);
             if (takes_any || !lists.is_empty()) && self.looks_like_list(arg) {
                 // A written-out list with other items is for the function for every type.
@@ -5507,6 +5640,9 @@ impl Checker<'_> {
                     types.push(Taken { ty: held.ty, kind: TakenKind::List });
                     places.push(Place { parts: held.ids, is_item: false, position: args.len() });
                 } else {
+                    if name.text == IS_EMPTY && is_generic && self.is_list_type(held.ty) {
+                        self.version(GENERIC, IS_EMPTY, IS_EMPTY, held.ty);
+                    }
                     types.push(Taken { ty: held.ty, kind: TakenKind::Value });
                     args.push(Operand::Struct(StructValue::Variables(held.ids)));
                 }
@@ -5567,6 +5703,11 @@ impl Checker<'_> {
             } else if !similar.is_empty() {
                 message += &format!("; there is {}", similar.join(" and "));
                 message += self.argument_hint(&name.text, &types);
+                if name.text == SORT
+                    && let [Taken { ty, kind: TakenKind::List }] = types[..]
+                {
+                    message += &self.sort_hint(&call.args[0], ty);
+                }
                 if self.is_generic(&name.text) && types.iter().any(|taken| self.is_list_type(taken.ty)) {
                     message += "; a type such as `T` cannot stand for a list, or for one that has lists in its items";
                 }

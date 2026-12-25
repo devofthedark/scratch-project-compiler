@@ -1,0 +1,1 @@
+2:19: `sort` needs a field that is a num or str, but `pets.tame` is a bool
