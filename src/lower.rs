@@ -82,6 +82,8 @@ pub struct Program {
     pub discarded: Vec<(String, Span)>,
     /// The changes to copies of structs that nothing uses.
     pub lost: Vec<LostChange>,
+    /// The names of the stage's variables and lists that the script changes.
+    pub changes_of_shared: BTreeSet<String>,
     pub timing: Timing,
     /// The lists of `letters` that the scripts use, which the stage then has to have.
     pub letter_lists: BTreeSet<VarRef>,
@@ -404,6 +406,7 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
         structs_from_stage: source.structs_from_stage.clone(),
         discarded: hints::discarded(source),
         lost: lost::changes(source),
+        changes_of_shared: lost::changes_of_shared(source, target == "."),
         timing: hints::timing(script, target == "."),
         letter_lists: letters::lists()
             .with_items()

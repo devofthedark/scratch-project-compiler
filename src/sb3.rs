@@ -174,7 +174,12 @@ fn warn_about_discarded_structs(scripts: &[Compiled]) {
 /// Changing a copy of a struct does not change the original.
 fn warn_about_lost_changes(scripts: &[Compiled]) {
     for Compiled { program, shown_path, source } in scripts {
-        for LostChange { copy, original, span } in &program.lost {
+        for LostChange { copy, original, span, read } in &program.lost {
+            let changes_original =
+                |name: &String| scripts.iter().any(|script| script.program.changes_of_shared.contains(name));
+            if read.as_ref().is_some_and(changes_original) {
+                continue;
+            }
             let (original, hint) = match original {
                 Original::Place(place) => {
                     (format!("of `{place}`"), format!("to keep the change, add `{place} = {copy};` after it"))
@@ -192,8 +197,11 @@ fn warn_about_lost_changes(scripts: &[Compiled]) {
                     format!("to keep the change, store `{copy}` again after it"),
                 ),
             };
-            let message =
-                format!("`{copy}` is a copy {original}, and nothing uses this change to it; {hint}");
+            let problem = match read {
+                Some(_) => "so this change to it does not reach the original",
+                None => "and nothing uses this change to it",
+            };
+            let message = format!("`{copy}` is a copy {original}, {problem}; {hint}");
             eprintln!("warning: {}", Diagnostic { span: *span, message }.render(shown_path, source));
         }
     }

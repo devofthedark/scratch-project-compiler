@@ -284,7 +284,9 @@ on started {
   `spc` warns about `moved(p);`, which leaves `p` as it is, if that is all the function does.
 - The same goes for `let e = enemies[0]; e.hp -= 1;`, which does not change the enemy. Add `enemies[0] = e;`, or write
   `enemies[0].hp -= 1;` instead. `spc` warns about a change to a copy if nothing uses it. This also
-  works for copies that a function returns, as in `let e = weakest(enemies); e.hp -= 1;`.
+  works for copies that a function returns, as in `let e = weakest(enemies); e.hp -= 1;`. If the change is
+  only checked afterwards, as in `if (e.hp <= 0) { ... }`, it warns if nothing in the project changes the `hp` of the
+  enemies themselves.
 - Two structs are different types, even if they have the same fields.
 - Two structs of the same type are equal if all of their fields are, so `player.pos == goal` compares both `x` and `y`.
   Comparing a struct with anything else is an error.

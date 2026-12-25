@@ -2,14 +2,18 @@
 //!
 //! `let e = enemies[0]; e.hp -= 1;` does not change the enemy, which is easy to forget. A change like this is only
 //! reported if nothing can read the field after it, so that the change certainly does nothing.
+//!
+//! `let e = enemies[0]; e.hp -= 5; if (e.hp <= 0) { ... }` is most likely the same mistake, but the change does something
+//! there. It could also be meant to look ahead, as in `let next = pos; next.x += 5; if (next.x > 240) { ... }`. This is
+//! only reported if nothing in the project changes that field of the original, which then never gets the new value.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostics::Span;
 use crate::hints::{given, own_reads};
 use crate::sema::{
-    Expr, Function, FunctionBody, FunctionId, Operand, Piece, Scope, Script, Source, Stmt, Stored,
-    StructValue, VarId,
+    Expr, Function, FunctionBody, FunctionId, Operand, Piece, SHOW_FUNCTIONS, Scope, Script, Source, Stmt,
+    Stored, StructValue, VarId,
 };
 
 #[derive(Debug)]
@@ -19,6 +23,9 @@ pub struct LostChange {
     pub original: Original,
     /// The field that is changed.
     pub span: Span,
+    /// If something reads the change, the name of the variable or list for the same field of the original. The change is
+    /// only lost if no other script changes that one.
+    pub read: Option<String>,
 }
 
 /// What a struct was copied from, as in the script.
@@ -47,6 +54,7 @@ type Live = BTreeSet<VarId>;
 pub fn changes(script: &Script) -> Vec<LostChange> {
     let mut found = Vec::new();
     let returned = returned_copies(script);
+    let changed = changed(script);
     let functions = script.functions.iter().filter_map(|function| match &function.body {
         // The ones of the stage are looked at with its own script.
         FunctionBody::Block { statements, .. } if !function.from_stage => Some((statements, Some(function))),
@@ -55,17 +63,103 @@ pub fn changes(script: &Script) -> Vec<LostChange> {
     for (statements, function) in functions.chain(script.events.iter().map(|event| (&event.body, None))) {
         let mut unused = Some(BTreeSet::new());
         live_before(statements, Live::new(), &Live::new(), &mut unused);
-        let unused = unused.unwrap_or_default();
-        if !unused.is_empty() {
-            let returned = &returned;
-            let copies = BTreeMap::new();
-            let mut finder = Finder { script, function, returned, unused, copies, count: 0, found };
-            finder.statements(statements);
-            found = finder.found;
-        }
+        let mut finder = Finder {
+            script,
+            function,
+            returned: &returned,
+            changed: &changed,
+            unused: unused.unwrap_or_default(),
+            only_checked: only_checked(script, statements),
+            copies: BTreeMap::new(),
+            count: 0,
+            around: 0,
+            loops: 0,
+            found,
+        };
+        finder.statements(statements);
+        found = finder.found;
     }
     found.sort_by_key(|change| change.span.start);
     found
+}
+
+/// The names of the stage's variables and lists that this script changes, apart from adding and removing items.
+pub fn changes_of_shared(script: &Script, is_stage: bool) -> BTreeSet<String> {
+    let shared = if is_stage { Scope::TopLevel } else { Scope::Stage };
+    let changed = changed(script).into_iter().map(|id| &script.variables[id.0]);
+    changed.filter(|variable| variable.scope == shared).map(|variable| variable.name.clone()).collect()
+}
+
+/// The variables that a script changes, and the lists whose items it changes.
+fn changed(script: &Script) -> BTreeSet<VarId> {
+    let mut changed = BTreeSet::new();
+    let functions = script.functions.iter().filter_map(|function| match &function.body {
+        FunctionBody::Block { statements, .. } => Some(statements),
+        FunctionBody::Binding(_) => None,
+    });
+    for statements in functions.chain(script.events.iter().map(|event| &event.body)) {
+        let mut all = Vec::new();
+        each_inside(statements, &mut all);
+        for statement in all {
+            match statement {
+                Stmt::Set(ids, ..) | Stmt::Replace(ids, ..) => changed.extend(ids),
+                Stmt::Store(stored) => changed.extend(stored.iter().flat_map(|stored| &stored.ids)),
+                Stmt::Change(id, ..) | Stmt::Update(id, ..) => {
+                    changed.insert(*id);
+                }
+                Stmt::Call(call) => changed.extend(given(call)),
+                _ => {}
+            }
+            values(statement).into_iter().for_each(|value| given_inside(value, &mut changed));
+        }
+    }
+    changed
+}
+
+/// The fields that these statements change once, and otherwise only read to check or show them.
+fn only_checked(script: &Script, statements: &[Stmt]) -> BTreeSet<VarId> {
+    let mut all = Vec::new();
+    each_inside(statements, &mut all);
+    let mut checked = BTreeSet::new();
+    let mut others = BTreeSet::new();
+    let mut changes: BTreeMap<VarId, usize> = BTreeMap::new();
+    for statement in all {
+        let mut read = BTreeSet::new();
+        for value in values(statement) {
+            own_reads(value, &mut read);
+            given_inside(value, &mut others);
+        }
+        match statement {
+            Stmt::If(..) | Stmt::While(..) | Stmt::For { .. } => {
+                checked.append(&mut read);
+                continue;
+            }
+            Stmt::Call(call) => {
+                others.extend(given(call));
+                let function = &script.functions[call.function.0];
+                if function.in_library && SHOW_FUNCTIONS.contains(&function.name.as_str()) {
+                    continue;
+                }
+            }
+            // It can be worked out from what it was.
+            Stmt::Set(ids, _, Some(_)) => ids.iter().for_each(|id| {
+                *changes.entry(*id).or_default() += 1;
+                read.remove(id);
+            }),
+            Stmt::Change(id, ..) => *changes.entry(*id).or_default() += 1,
+            Stmt::Store(stored) => {
+                for Stored { value, .. } in stored {
+                    if let Source::List(lists) = value {
+                        others.extend(lists);
+                    }
+                }
+            }
+            _ => {}
+        }
+        others.append(&mut read);
+    }
+    checked.retain(|id| !others.contains(id) && changes.get(id) == Some(&1));
+    checked
 }
 
 /// For each function, what it returns a copy of. Nothing if it always returns something new, such as a copy that it has
@@ -307,19 +401,41 @@ struct Finder<'a> {
     function: Option<&'a Function>,
     /// For each function of the script, what it returns a copy of.
     returned: &'a [Option<Returned>],
+    /// What the script changes.
+    changed: &'a BTreeSet<VarId>,
     /// Where the changes start that nothing reads.
     unused: BTreeSet<usize>,
-    /// By variable, the number of the copy and what it was made from.
-    copies: BTreeMap<VarId, (usize, Original)>,
+    /// The fields that are changed once, and otherwise only checked or shown.
+    only_checked: BTreeSet<VarId>,
+    copies: BTreeMap<VarId, Copied>,
+    /// How many copies there are so far.
     count: usize,
+    /// The loop around the current statement, by number. 0 is none.
+    around: usize,
+    /// How many loops there are so far.
+    loops: usize,
     found: Vec<LostChange>,
+}
+
+/// A variable, or the part of one, that is a copy.
+#[derive(Debug, Clone)]
+struct Copied {
+    /// The number of the copy, which all of its parts have in common.
+    number: usize,
+    original: Original,
+    /// The same part of the original, if that is a variable or list.
+    from: Option<VarId>,
+    /// The loop that this happens in.
+    around: usize,
 }
 
 impl Finder<'_> {
     fn statements(&mut self, statements: &[Stmt]) {
         for statement in statements {
             match statement {
-                Stmt::Set(ids, Operand::Struct(value), None) => self.set(ids, self.original(ids[0], value)),
+                Stmt::Set(ids, Operand::Struct(value), None) => {
+                    self.set(ids, self.original(ids[0], value), &sources(value));
+                }
                 Stmt::Store(stored) => self.store(stored),
                 Stmt::Set(ids, _, Some(field)) => self.change(ids[0], *field),
                 Stmt::Change(id, _, Some(field)) => self.change(*id, *field),
@@ -327,15 +443,22 @@ impl Finder<'_> {
                     self.statements(body);
                     self.statements(otherwise);
                 }
-                Stmt::While(_, body) => self.statements(body),
+                Stmt::While(_, body) => self.repeated(&[body]),
                 Stmt::For { start, step, body, .. } => {
                     self.statements(std::slice::from_ref(&**start));
-                    self.statements(body);
-                    self.statements(std::slice::from_ref(&**step));
+                    self.repeated(&[body, std::slice::from_ref(&**step)]);
                 }
                 _ => {}
             }
         }
+    }
+
+    /// What a loop runs in every round.
+    fn repeated(&mut self, parts: &[&[Stmt]]) {
+        self.loops += 1;
+        let outside = std::mem::replace(&mut self.around, self.loops);
+        parts.iter().for_each(|part| self.statements(part));
+        self.around = outside;
     }
 
     /// What a variable with this first part is a copy of, if it gets this value.
@@ -380,33 +503,61 @@ impl Finder<'_> {
         let originals: Option<Vec<Original>> = originals.collect();
         let original = originals.filter(|all| all.iter().all(|other| *other == all[0]));
         let ids: Vec<VarId> = stored.iter().flat_map(|stored| &stored.ids).copied().collect();
-        self.set(&ids, original.map(|all| all[0].clone()));
+        let from = stored.iter().flat_map(|Stored { ids, value }| match value {
+            Source::Value(Operand::One(Expr::Variable(id))) => vec![Some(*id)],
+            Source::Value(Operand::Struct(value)) if !sources(value).is_empty() => sources(value),
+            Source::List(lists) => lists.iter().copied().map(Some).collect(),
+            Source::Value(_) | Source::Items(_) => vec![None; ids.len()],
+        });
+        let from: Vec<Option<VarId>> = from.collect();
+        self.set(&ids, original.map(|all| all[0].clone()), &from);
     }
 
-    /// Remembers what a variable is a copy of, if it is one.
-    fn set(&mut self, ids: &[VarId], original: Option<Original>) {
+    /// Remembers what a variable is a copy of, if it is one. `from` has the parts of the original, if they are known.
+    fn set(&mut self, ids: &[VarId], original: Option<Original>, from: &[Option<VarId>]) {
         // Other scripts and functions could read the others.
         if !matches!(self.script.variables[ids[0].0].scope, Scope::Event(_) | Scope::Function(_)) {
             return;
         }
         self.count += 1;
-        for id in ids {
-            match &original {
-                Some(original) => self.copies.insert(*id, (self.count, original.clone())),
-                None => self.copies.remove(id),
+        for (index, id) in ids.iter().enumerate() {
+            let Some(original) = original.clone() else {
+                self.copies.remove(id);
+                continue;
             };
+            let from = from.get(index).copied().flatten();
+            self.copies.insert(*id, Copied { number: self.count, original, from, around: self.around });
         }
     }
 
     fn change(&mut self, id: VarId, field: Span) {
+        let Some(Copied { number, original, from, around }) = self.copies.get(&id).cloned() else { return };
+        let mut read = None;
         if !self.unused.contains(&field.start) {
-            return;
+            // In a loop, this could count something, starting from the original.
+            if !self.only_checked.contains(&id) || around != self.around {
+                return;
+            }
+            let Some(from) = from.filter(|from| !self.changed.contains(from)) else { return };
+            let from = &self.script.variables[from.0];
+            // Others are gone soon, or stand for something that is changed elsewhere.
+            if !matches!(from.scope, Scope::Stage | Scope::TopLevel) {
+                return;
+            }
+            read = Some(from.name.clone());
         }
-        let Some((number, original)) = self.copies.get(&id).cloned() else { return };
         // Once for each copy is enough.
-        self.copies.retain(|_, (other, _)| *other != number);
+        self.copies.retain(|_, other| other.number != number);
         let copy = root(&self.script.variables[id.0].name).to_owned();
-        self.found.push(LostChange { copy, original, span: field });
+        self.found.push(LostChange { copy, original, span: field, read });
+    }
+}
+
+/// The variables or lists that each part of a struct comes from, if they are known.
+fn sources(value: &StructValue) -> Vec<Option<VarId>> {
+    match value {
+        StructValue::Variables(ids) | StructValue::Item(ids, _) => ids.iter().copied().map(Some).collect(),
+        _ => Vec::new(),
     }
 }
 

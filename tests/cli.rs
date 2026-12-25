@@ -829,6 +829,74 @@ fn changes_to_copies_that_functions_return_are_reported() {
     }
 }
 
+/// Checking a changed copy looks like it works, but the original stays as it was.
+#[test]
+fn changes_to_copies_that_are_only_checked_are_reported() {
+    let functions = "fn hurt(ref Enemy e) { e.hp -= 1; }\nfn is_dead(num hp) -> bool { return hp <= 0; }\n";
+    let stage = |body: &str| {
+        format!(
+            "struct Point {{ num x; }} struct Enemy {{ num hp; Point pos; str name; }}\n\
+             Enemy[] all = []; Enemy boss = Enemy(1, Point(1), \"a\"); num n = 0;\n{functions}on started {{ {body} }}\n"
+        )
+    };
+    let with_sprite = |body: &str, sprite: &str| -> Vec<String> {
+        let found = problems(&stage(body), sprite, "");
+        found.into_iter().filter(|line| line.contains("copy")).collect()
+    };
+    let warnings = |body: &str| with_sprite(body, "");
+    let expected = |column: usize, copy: &str, original: &str| {
+        [format!(
+            "warning: script.spc:5:{column}: `{copy}` is a copy of `{original}`, so this change to it does not reach \
+             the original; to keep the change, add `{original} = {copy};` after it"
+        )]
+    };
+    let item = expected(30, "e", "all[...]");
+    for body in [
+        "let e = all[0]; e.hp -= 5; if (e.hp <= 0) { remove(all, 0); }",
+        "let e = all[0]; e.hp -= 5; if (is_dead(e.hp)) { n = 1; }",
+        "let e = all[0]; e.hp = e.hp - 5; if (e.hp <= 0) { n = e.pos.x; }",
+        "let e = all[0]; e.hp -= 5; if (n > 0) { n = 1; } else if (e.hp <= 0) { n = 2; }",
+    ] {
+        assert_eq!(warnings(body), item, "{body}");
+    }
+    assert_eq!(
+        warnings("let p = boss.pos; p.x += 5; if (p.x > 9) { n = 1; }"),
+        expected(32, "p", "boss.pos")
+    );
+    let every = "for (let i = 0; i < length(all); i++) { let e = all[i]; e.hp--; if (e.hp <= 0) { n++; } }";
+    assert_eq!(warnings(every), expected(70, "e", "all[...]"));
+
+    let checked = "let e = all[0]; e.hp -= 5; if (e.hp <= 0) { n = 1; }";
+    for body in [
+        // The original gets the new value, or another one somewhere.
+        format!("{checked} all[0] = e;"),
+        format!("{checked} all[0].hp = e.hp;"),
+        format!("{checked} all[0].hp -= 5;"),
+        format!("{checked} }} on clicked {{ all[0].hp = 3;"),
+        format!("{checked} }} on clicked {{ hurt(all[0]);"),
+        format!("{checked} }} on clicked {{ all[1].hurt();"),
+        // Something else uses it.
+        format!("{checked} n = e.hp;"),
+        format!("{checked} hurt(e);"),
+        format!("{checked} let other = e; n = other.hp;"),
+        // These count down from the original.
+        "let e = all[0]; while (e.hp > 0) { e.hp -= 1; }".into(),
+        "let e = all[0]; e.hp -= 1; while (e.hp > 0) { e.hp -= 1; }".into(),
+        // Not a copy of something that stays.
+        "let a = Enemy(1, Point(1), \"a\"); let e = a; e.hp -= 5; if (e.hp <= 0) { n = 1; }".into(),
+    ] {
+        assert_eq!(warnings(&body), [""; 0], "{body}");
+    }
+    // Sprites can change what belongs to the stage, and the other way around.
+    assert_eq!(with_sprite(checked, "on started { let a = all[0]; }"), item);
+    assert_eq!(with_sprite(checked, "on started { all[0].hp = 1; }"), [""; 0]);
+    assert_eq!(with_sprite(checked, "on started { hurt(all[0]); }"), [""; 0]);
+    let sprite = "on started { let e = all[0]; e.hp -= 5; if (e.hp <= 0) { say(\"\" + str(e.hp)); } }";
+    let found = with_sprite("", sprite);
+    assert_eq!(found, [item[0].replace("script.spc:5:30", "cat/script.spc:1:30")]);
+    assert_eq!(with_sprite("all[0].hp = 1;", sprite), [""; 0]);
+}
+
 /// Setting a variable to a struct copies it, so changing a field of the variable is not enough.
 #[test]
 fn changes_to_copies_that_nothing_uses_are_reported() {

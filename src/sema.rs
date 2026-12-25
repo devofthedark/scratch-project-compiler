@@ -42,7 +42,7 @@ const LIST_FUNCTIONS: [(&str, &[&str]); 7] = [
 const FIELD_FUNCTIONS: [&str; 2] = ["contains", "index_of"];
 
 /// Functions of the library that show a text or number, and also take a struct, which they show as `str(...)` does.
-const SHOW_FUNCTIONS: [&str; 4] = ["say", "say_for", "think", "think_for"];
+pub const SHOW_FUNCTIONS: [&str; 4] = ["say", "say_for", "think", "think_for"];
 
 /// Goes behind the error for a name that a sprite cannot use again.
 const SHARED_BY_STAGE: &str = ": the stage's script declares it, and shares it with every sprite";
