@@ -126,7 +126,8 @@ fn each_value(block: &mut Block, visit: &mut impl FnMut(&mut Value)) {
         | Block::Jump(_)
         | Block::Restore(..)
         | Block::RemoveLast(_)
-        | Block::Clear(_) => {}
+        | Block::Clear(_)
+        | Block::Show(..) => {}
     }
 }
 

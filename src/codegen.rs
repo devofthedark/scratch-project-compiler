@@ -347,6 +347,15 @@ impl Generator<'_> {
                 .input("INDEX", json!([1, [INTEGER, "last"]]))
                 .field("LIST", reference(list)),
             Block::Clear(list) => Contents::new("data_deletealloflist").field("LIST", reference(list)),
+            Block::Show(variable, is_shown) => {
+                let (opcode, key) = match (variable.is_list, is_shown) {
+                    (false, true) => ("data_showvariable", "VARIABLE"),
+                    (false, false) => ("data_hidevariable", "VARIABLE"),
+                    (true, true) => ("data_showlist", "LIST"),
+                    (true, false) => ("data_hidelist", "LIST"),
+                };
+                Contents::new(opcode).field(key, reference(variable))
+            }
         }
     }
 
@@ -490,7 +499,7 @@ fn height(blocks: &[Block]) -> usize {
             Block::Insert(_, position, value) | Block::Replace(_, position, value) => {
                 (size(position).0.max(size(value).0), 0)
             }
-            Block::Stop | Block::Jump(_) | Block::RemoveLast(_) | Block::Clear(_) => (0, 0),
+            Block::Stop | Block::Jump(_) | Block::RemoveLast(_) | Block::Clear(_) | Block::Show(..) => (0, 0),
         };
         50 + 8 * nesting + body
     });

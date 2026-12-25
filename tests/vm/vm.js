@@ -118,6 +118,8 @@ async function runProject(path, answers = [], actions = ['flag']) {
             throw new Error(`unknown action: ${action}`);
         }
     }
+    // Scratch only updates the displays on the stage while the project is running.
+    if (vm.runtime.getMonitorState().some(monitor => monitor.visible)) await step();
     if (answered < answers.length) throw new Error(`asked only ${answered} questions`);
     const targets = {};
     for (const target of vm.runtime.targets.filter(t => t.isOriginal)) {
@@ -129,6 +131,10 @@ async function runProject(path, answers = [], actions = ['flag']) {
         targets[target.isStage ? 'Stage' : target.getName()] = {variables, lists, x, y, pen};
     }
     targets.Stage.lists.played = played;
+    targets.Stage.lists.shown = vm.runtime.getMonitorState().valueSeq().toArray().filter(monitor => monitor.visible)
+        .map(({params, spriteName, value}) => [spriteName, params.VARIABLE || params.LIST].filter(Boolean).join(': ') +
+            ` ${Array.isArray(value) ? `[${value.join(' ')}]` : value}`)
+        .sort();
     vm.quit();
     return targets;
 }

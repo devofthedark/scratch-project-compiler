@@ -279,7 +279,7 @@ fn values(statement: &Stmt) -> Vec<Piece<'_>> {
         Stmt::Update(_, index, _, value) => vec![index.into(), value.into()],
         Stmt::Call(call) => call.args.iter().map(Piece::from).collect(),
         Stmt::Hook(hook) => hook.slots.iter().map(|slot| Piece::One(&slot.value)).collect(),
-        Stmt::Break | Stmt::Continue | Stmt::Return(None) => Vec::new(),
+        Stmt::Show(..) | Stmt::Break | Stmt::Continue | Stmt::Return(None) => Vec::new(),
     }
 }
 
@@ -353,6 +353,8 @@ fn live_before(
             Stmt::Hook(hook) => {
                 hook.slots.iter().for_each(|slot| own_reads(Piece::One(&slot.value), &mut live));
             }
+            // Other scripts can read these too, so no change to them is ever lost.
+            Stmt::Show(..) => {}
             Stmt::Break | Stmt::Continue => live = jump.clone(),
             Stmt::Return(value) => {
                 live.clear();

@@ -56,6 +56,8 @@ pub struct Program {
     pub is_stage: bool,
     /// Variables to create in this target.
     pub variables: Vec<VarRef>,
+    /// The variables and lists that the scripts show on the stage at some point. Some can be the stage's.
+    pub shown: BTreeSet<VarRef>,
     /// What the top-level variables start from, by identifier.
     pub initial: BTreeMap<String, Literal>,
     /// The lists of the script, and the ones that hold the variables of functions that are waiting for a call to
@@ -156,6 +158,8 @@ pub enum Block {
     Restore(VarRef, VarRef),
     RemoveLast(VarRef),
     Clear(VarRef),
+    /// Shows a variable or list on the stage, or hides it if this is `false`.
+    Show(VarRef, bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -382,6 +386,9 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
     let mut used = BTreeSet::new();
     procedures.iter().for_each(|procedure| collect_used(&procedure.body, &mut used));
     scripts.iter().for_each(|script| collect_used(&script.body, &mut used));
+    let mut shown = BTreeSet::new();
+    procedures.iter().for_each(|procedure| collect_shown(&procedure.body, &mut shown));
+    scripts.iter().for_each(|script| collect_shown(&script.body, &mut shown));
     let Names { mut created, compiler, .. } = lowerer.names;
     let compiler: BTreeSet<VarRef> = compiler.into_values().collect();
     used.extend(stacks.into_values());
@@ -415,6 +422,7 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
             .filter(|l| used.contains(l))
             .collect(),
         variables,
+        shown,
         initial,
         lists,
         procedures,
@@ -811,6 +819,9 @@ impl Lowerer<'_> {
                 let position = self.shared_position(index, &lists, true);
                 self.release_all(out);
                 out.extend(lists.into_iter().map(|list| Block::Remove(list, position.clone())));
+            }
+            Stmt::Show(ids, is_shown) => {
+                out.extend(self.variables(ids).into_iter().map(|variable| Block::Show(variable, *is_shown)));
             }
             Stmt::Call(call) => {
                 let args = self.operands(&call.args, params, out);
@@ -1734,7 +1745,12 @@ impl Lowerer<'_> {
             Stmt::Hook(hook) if checks_again(hook) => return false,
             Stmt::Hook(hook) => slot_values(hook).collect(),
             // The parts of these are statements of their own, or have no values.
-            Stmt::While(..) | Stmt::For { .. } | Stmt::Return(None) | Stmt::Break | Stmt::Continue => {
+            Stmt::While(..)
+            | Stmt::For { .. }
+            | Stmt::Show(..)
+            | Stmt::Return(None)
+            | Stmt::Break
+            | Stmt::Continue => {
                 return false;
             }
         };
@@ -2309,7 +2325,24 @@ fn collect_used(blocks: &[Block], used: &mut BTreeSet<VarRef>) {
             Block::Restore(_, variable) => {
                 used.insert(variable.clone());
             }
-            Block::Stop | Block::Jump(_) | Block::RemoveLast(_) | Block::Clear(_) => {}
+            Block::Stop | Block::Jump(_) | Block::RemoveLast(_) | Block::Clear(_) | Block::Show(..) => {}
+        }
+    }
+}
+
+/// Adds every variable and list that the blocks show on the stage to `shown`.
+fn collect_shown(blocks: &[Block], shown: &mut BTreeSet<VarRef>) {
+    for block in blocks {
+        match block {
+            Block::Show(variable, true) => {
+                shown.insert(variable.clone());
+            }
+            Block::If(_, body, otherwise) => {
+                collect_shown(body, shown);
+                collect_shown(otherwise, shown);
+            }
+            Block::RepeatUntil(_, body) | Block::Repeat(_, body) => collect_shown(body, shown),
+            _ => {}
         }
     }
 }
@@ -2408,7 +2441,7 @@ pub fn needed_before(block: &Block, mut live: Live) -> Live {
         Block::Restore(_, variable) => {
             live.remove(variable);
         }
-        Block::RemoveLast(_) | Block::Clear(_) => {}
+        Block::RemoveLast(_) | Block::Clear(_) | Block::Show(..) => {}
     }
     live
 }

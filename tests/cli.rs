@@ -1038,6 +1038,12 @@ fn functions_that_show_their_progress_get_no_hint() {
     // Every sprite can see the variables of the stage.
     assert_eq!(hints("let done = 0;", &format!("{count}{MOVING}")), [""; 0]);
     assert_eq!(hints(&format!("let done = 0;\n{count}"), MOVING), [""; 0]);
+    // A display on the stage shows it too, also for a list.
+    assert_eq!(with("on clicked { show(done); }"), [""; 0]);
+    assert_eq!(with("fn reveal() { show(done); }\non clicked { reveal(); }"), [""; 0]);
+    assert_eq!(with("on clicked { hide(done); }"), ["count"]);
+    let shown_list = count.replace("done = i;", "add(items, i);") + "on clicked { show(items); }\n";
+    assert_eq!(hints("num[] items = [];", &format!("{shown_list}{MOVING}")), [""; 0]);
     // It does not matter if a variable changes once at the end, or if another script could see a list that is half done.
     let once = count.replace("done = i; }", "} done = 1;").replace("{ }", "{ let k = i; }");
     assert_eq!(hints("let done = 0;", &format!("{once}{MOVING}")), ["count"]);
@@ -1248,4 +1254,42 @@ fn extensions_are_listed() {
 
     fs::write(path.join("script.spc"), "on started { pen_down(); }\n").unwrap();
     fails(path, &["build"], "`pen_down` only works in the script of a sprite");
+}
+
+/// Scratch can only show the variables and lists that the project has a display for.
+#[test]
+fn shown_variables_have_a_hidden_display() {
+    let dir = project();
+    let path = dir.path();
+    ok(path, &["sprite", "new", "cat"]);
+    let stage = "let score = 0; let other = 0; num[] items = []; on started { show(score); hide(other); }\n";
+    fs::write(path.join("script.spc"), stage).unwrap();
+    let cat = "let hp = 1; fn unused() { show(other); } on started { show(hp); show(score); show(items); }\n";
+    fs::write(path.join("cat/script.spc"), cat).unwrap();
+    ok(path, &["build"]);
+    let json = read_sb3(path).0;
+    let monitors = json["monitors"].as_array().unwrap();
+    let found: Vec<_> = monitors
+        .iter()
+        .map(|monitor| {
+            assert_eq!(monitor["visible"], false);
+            // Scratch then looks for a free place.
+            assert!(monitor["x"].is_null() && monitor["y"].is_null());
+            (
+                monitor["id"].as_str().unwrap(),
+                monitor["opcode"].as_str().unwrap(),
+                monitor["spriteName"].as_str(),
+            )
+        })
+        .collect();
+    let expected = [
+        (".:items", "data_listcontents", None),
+        (".:score", "data_variable", None),
+        ("cat:hp", "data_variable", Some("cat")),
+    ];
+    assert_eq!(found, expected);
+    // The identifiers are those of the variables.
+    assert!(json["targets"][0]["variables"][".:score"].is_array());
+    assert!(json["targets"][0]["lists"][".:items"].is_array());
+    assert!(json["targets"][1]["variables"]["cat:hp"].is_array());
 }

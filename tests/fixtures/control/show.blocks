@@ -1,0 +1,17 @@
+event_whenflagclicked
+  data_setvariableto VALUE=0 VARIABLE=score
+  data_deletealloflist LIST=list
+  data_deletealloflist LIST=path.x
+  data_deletealloflist LIST=path.y
+  data_deletealloflist LIST=bag.items
+  data_setvariableto VALUE=1 VARIABLE=bag.gold
+  data_showvariable VARIABLE=score
+  data_hidevariable VARIABLE=score
+  data_showlist LIST=list
+  data_hidelist LIST=list
+  data_showlist LIST=path.x
+  data_showlist LIST=path.y
+  data_hidelist LIST=path.y
+  data_showlist LIST=bag.items
+  data_showvariable VARIABLE=bag.gold
+  data_hidelist LIST=bag.items

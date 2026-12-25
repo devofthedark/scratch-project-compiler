@@ -381,6 +381,7 @@ fn in_statement(statement: &mut Stmt, change: &mut impl Change) {
             ids.iter_mut().for_each(|id| change.variable(id));
             in_expr(index, change);
         }
+        Stmt::Show(ids, _) => ids.iter_mut().for_each(|id| change.variable(id)),
         Stmt::Call(call) => in_call(call, change),
         Stmt::Hook(hook) => each_in_hook(hook, change),
         Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}

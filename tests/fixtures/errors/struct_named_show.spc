@@ -1,0 +1,1 @@
+struct show { num x; }

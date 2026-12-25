@@ -82,8 +82,11 @@ pub fn timing(script: &Script, is_stage: bool) -> Timing {
         })
         .collect();
     // Another script could show how far the function is, which only works if it can run in between. Seeing a list that is
-    // half done is hardly ever useful.
+    // half done is hardly ever useful, unless it is on the stage.
     let is_watched = |id: &VarId, event: usize| {
+        if events.iter().any(|facts| facts.shown.contains(id)) {
+            return true;
+        }
         let variable = &script.variables[id.0];
         let mut others = events.iter().enumerate().filter(|(other, _)| *other != event);
         !variable.is_list
@@ -159,6 +162,8 @@ struct Facts {
     changes: BTreeSet<VarId>,
     /// What it changes between updates of the screen.
     progress: BTreeSet<VarId>,
+    /// What it shows on the stage.
+    shown: BTreeSet<VarId>,
 }
 
 impl Facts {
@@ -173,6 +178,7 @@ impl Facts {
         self.reads.extend(&other.reads);
         self.changes.extend(&other.changes);
         self.progress.extend(&other.progress);
+        self.shown.extend(&other.shown);
     }
 }
 
@@ -258,6 +264,13 @@ impl Finder {
                 facts.changes.insert(*id);
                 self.value(index, facts);
                 self.value(value, facts);
+            }
+            Stmt::Show(ids, is_shown) => {
+                facts.has_effects = true;
+                facts.does_more = true;
+                if *is_shown {
+                    facts.shown.extend(ids);
+                }
             }
             Stmt::Call(call) => self.call(call.function.0, &call.args, facts),
             Stmt::Hook(hook) => self.hook(hook, facts),

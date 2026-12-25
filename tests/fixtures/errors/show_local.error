@@ -1,0 +1,1 @@
+1:30: `a` only exists inside the `{ }` that declares it, so it cannot stay on the stage; declare it outside every `{ }`

@@ -1,0 +1,1 @@
+1:14: `show` needs exactly one variable or list, as in `show(score)`; for the sprite itself, use `show_sprite()`

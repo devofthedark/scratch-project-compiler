@@ -1,0 +1,1 @@
+1:20: `a` is a parameter, which only exists in this function; `show` needs the variable or list itself

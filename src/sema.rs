@@ -19,6 +19,11 @@ pub const STARTED_MESSAGE: &str = "on started";
 /// Waits for a condition. It is not in the library, because a call in the condition has to run again for each check.
 const WAIT_UNTIL: &str = "wait_until";
 
+/// Show or hide the value of a variable or list on the stage. They are not in the library, because no function there can
+/// take the variable itself.
+const SHOW: &str = "show";
+const HIDE: &str = "hide";
+
 /// Functions that are part of the language, besides the conversions `num` and `str`, which are keywords.
 const BUILT_IN: [&str; 1] = ["is_num"];
 
@@ -490,6 +495,8 @@ pub enum Stmt {
     /// joins them.
     Update(VarId, Expr, BinaryOp, Expr),
     Remove(Vec<VarId>, Expr),
+    /// Shows these on the stage, or hides them if this is `false`. They are never placeholders.
+    Show(Vec<VarId>, bool),
     Call(Call),
     Hook(Hook),
     Break,
@@ -761,7 +768,7 @@ impl Checker<'_> {
         // `Name(...)` always creates the struct, so it would hide every function with that name, and one of the stage
         // would do that in every sprite.
         let is_built_in = BUILT_IN.contains(&name.text.as_str())
-            || name.text == WAIT_UNTIL
+            || [WAIT_UNTIL, SHOW, HIDE].contains(&name.text.as_str())
             || self.functions.iter().any(|function| function.in_library && function.name == name.text)
             || LIST_FUNCTIONS.iter().any(|(function, _)| *function == name.text);
         if is_built_in {
@@ -1596,6 +1603,7 @@ impl Checker<'_> {
                 self.need_refresh(WAIT_UNTIL, WAIT_UNTIL, call.name.span)?;
                 Stmt::WaitUntil(self.expect(condition, Type::Bool)?)
             }
+            StmtKind::Call(call) if self.is_show(call) => self.show(call)?,
             StmtKind::Call(call)
                 if self.find_struct(&call.name.text).is_some() || self.built_in(call)?.is_some() =>
             {
@@ -1796,6 +1804,57 @@ impl Checker<'_> {
 
     fn is_wait(&self, call: &ast::Call) -> bool {
         call.name.text == WAIT_UNTIL && !self.is_replaced(WAIT_UNTIL)
+    }
+
+    /// Whether this is `show` or `hide`.
+    fn is_show(&self, call: &ast::Call) -> bool {
+        let name = call.name.text.as_str();
+        [SHOW, HIDE].contains(&name) && !self.is_replaced(name)
+    }
+
+    /// `show(...)` or `hide(...)`. A struct has a display for each value in it.
+    fn show(&self, call: &ast::Call) -> Result<Stmt> {
+        let name = &call.name.text;
+        let [arg] = &call.args[..] else {
+            let mut message = format!("`{name}` needs exactly one variable or list, as in `{name}(score)`");
+            if call.args.is_empty() {
+                message += &format!("; for the sprite itself, use `{name}_sprite()`");
+            }
+            return fail(call.name.span, message);
+        };
+        let Some(path) = arg.path() else {
+            let message = format!(
+                "`{name}` needs the name of a variable or list, as in `{name}(score)`, and not a value or an item"
+            );
+            return fail(arg.span, message);
+        };
+        let variable = &path.name;
+        let binding = self.find_variable(&variable.text);
+        let scope = binding.map(|binding| binding.scope);
+        if self.find_param(&variable.text).is_some() || matches!(scope, Some(Scope::Placeholder(_))) {
+            let message = format!(
+                "`{}` is a parameter, which only exists in this function; `{name}` needs the variable or list itself",
+                variable.text
+            );
+            return fail(variable.span, message);
+        }
+        let Some(binding) = binding else {
+            return fail(variable.span, self.missing_variable(&variable.text));
+        };
+        if !matches!(binding.scope, Scope::Stage | Scope::TopLevel) {
+            let message = format!(
+                "`{}` only exists inside the `{{ }}` that declares it, so it cannot stay on the stage; declare it \
+                 outside every `{{ }}`",
+                variable.text
+            );
+            return fail(variable.span, message);
+        }
+        let (parts, ty, used) = match self.list_at(&path) {
+            Some(ListAt { lists, ty, used }) => (lists, ty, used),
+            None => (binding.parts.clone(), binding.ty, 0),
+        };
+        let (range, _) = self.fields(ty, &path.fields[used..])?;
+        Ok(Stmt::Show(parts[range].to_vec(), name == SHOW))
     }
 
     /// Whether this is one of the functions for lists. They only count as that if they are given one, so scripts can
@@ -2425,7 +2484,7 @@ impl Checker<'_> {
     /// Checks a call to a function that is part of the language. Returns nothing for any other call.
     fn built_in(&mut self, call: &ast::Call) -> Result<Option<(Expr, Type)>> {
         let name = call.name.text.as_str();
-        if self.is_wait(call) {
+        if self.is_wait(call) || self.is_show(call) {
             return fail(call.name.span, format!("`{name}` does not return a value"));
         }
         if !matches!(name, "num" | "str" | "is_num" | PLACE_IN_ALPHABET | LOWER_LETTER | UPPER_LETTER) {

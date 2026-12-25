@@ -85,9 +85,10 @@ pub fn build(dir: &Path) -> Result<(), String> {
     }
     builder.add_letters(&mut targets, &programs);
 
+    let names = std::iter::once(None).chain(sprites.iter().map(|(_, name, _)| Some(name.as_str())));
     let json = json!({
         "targets": &targets,
-        "monitors": [],
+        "monitors": monitors(names.zip(programs.iter().copied())),
         "extensions": extensions(&targets),
         "meta": {
             "semver": "3.0.0",
@@ -108,6 +109,43 @@ pub fn build(dir: &Path) -> Result<(), String> {
         warn_about_names(&scripts, script, &targets[..scripts.len()], index);
     }
     Ok(())
+}
+
+/// What can be on the stage: the variables and lists that a script shows at some point. The blocks for that do nothing
+/// in a project without these, unless someone has opened it in the editor. All of them start hidden, and Scratch finds a
+/// free place for each one when it shows up. The programs come with the names of their sprites.
+fn monitors<'a>(programs: impl Iterator<Item = (Option<&'a str>, &'a Program)>) -> Vec<Json> {
+    let mut monitors = BTreeMap::new();
+    for (sprite, program) in programs {
+        for shown in &program.shown {
+            let is_own = program.variables.contains(shown) || program.lists.contains(shown);
+            let (opcode, mode, key, value) = match shown.is_list {
+                true => ("data_listcontents", "list", "LIST", json!([])),
+                false => ("data_variable", "default", "VARIABLE", json!("")),
+            };
+            let mut monitor = json!({
+                "id": shown.id,
+                "mode": mode,
+                "opcode": opcode,
+                "params": { key: shown.name },
+                "spriteName": sprite.filter(|_| is_own),
+                "value": value,
+                "width": 0,
+                "height": 0,
+                "x": null,
+                "y": null,
+                "visible": false,
+            });
+            if !shown.is_list {
+                monitor["sliderMin"] = json!(0);
+                monitor["sliderMax"] = json!(100);
+                monitor["isDiscrete"] = json!(true);
+            }
+            // Several scripts can show the same variable of the stage.
+            monitors.insert(shown.id.clone(), monitor);
+        }
+    }
+    monitors.into_values().collect()
 }
 
 /// A script and what is needed to show problems in it.

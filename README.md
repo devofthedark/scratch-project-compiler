@@ -474,6 +474,32 @@ stage the ones in the `sounds/` folder of the project. Sounds can also be played
 | `send(str)` | Run every `on received(...)` with this message |
 | `send_and_wait(str)` | The same, and wait until they are done |
 
+### Variables on the stage
+
+`show(score);` puts a small display on the stage, which always has the newest value. `hide(score);` takes it away again:
+
+```
+let score = 0;
+
+on started { show(score); }
+on clicked { score++; }
+```
+
+| Code | What it does |
+|---|---|
+| `show(score);` | Show a variable or list on the stage |
+| `hide(score);` | Hide it |
+
+- The variable has to be outside every `{ }`. A sprite can also show one of the stage's. One of its own comes with the
+  name of the sprite, as in `cat: hp`, and does not show the values of clones.
+- A struct gets a display for each value in it. To show only one, write `show(player.hp)`. A list of structs gets one for
+  each field, and `show(enemies.name)` shows only the names. One item of a list cannot be shown.
+- Displays stay as they are when the project starts again, so a script that shows something later should begin with
+  `hide(...)`.
+- Everything is hidden at first. Scratch chooses a place for each display. You can drag them in the editor, but the next
+  `spc` starts over.
+- If a script has its own function called `show` or `hide`, it uses that one.
+
 ### Sensing
 
 | Function | What it does |
