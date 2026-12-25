@@ -1,1 +1,1 @@
-2:26: `pop` changes the list that it is given, but this row is only a copy
+2:26: `pop` changes what it is given, but this is only a copy; put it in a variable first, and store that here after the call

@@ -1,1 +1,1 @@
-2:40: `x` cannot be a list, because the items of a list never have fields that are lists
+2:39: `all[...].x` is not a list

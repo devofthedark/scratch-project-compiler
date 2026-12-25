@@ -23,7 +23,7 @@ use crate::project::{
     CONFIG_FILE, COSTUMES_DIR, OUTPUT_FILE, SCRIPT_FILE, SOUNDS_DIR, is_own_folder, is_reserved_name,
     require_project,
 };
-use crate::sema::{MessageUse, MessageValue, NameKind, NameUse, STARTED_MESSAGE, Shared, Type};
+use crate::sema::{MessageUse, MessageValue, NameKind, NameUse, STARTED_MESSAGE, Shared, Sprites, Type};
 use crate::syntax::lexer::decode;
 
 /// The pictures that Scratch can show.
@@ -45,15 +45,8 @@ pub fn build(dir: &Path) -> Result<(), String> {
     require_project(dir)?;
     let project: ProjectConfig = config::read(&dir.join(CONFIG_FILE))?;
 
-    let (compiled, shared) = compile(dir, ".", SCRIPT_FILE, None)?;
-    let program = &compiled.program;
-    let taken =
-        program.variables.iter().chain(&program.lists).map(|variable| variable.name.clone()).collect();
-    let stage = Stage { shared, taken };
-    let mut scripts = vec![compiled];
-    let mut sprites = Vec::new();
-
     let mut seen = BTreeSet::new();
+    let mut sprites = Vec::new();
     for name in &project.sprites {
         if is_reserved_name(name) {
             eprintln!("warning: skipping sprite \"{name}\": Scratch reserves that name");
@@ -67,11 +60,12 @@ pub fn build(dir: &Path) -> Result<(), String> {
         }
         let folder = dir.join(name);
         let sprite: SpriteConfig = config::read(&folder.join(CONFIG_FILE))?;
-        scripts.push(compile(&folder, name, &format!("{name}/{SCRIPT_FILE}"), Some(&stage))?.0);
         sprites.push((folder, name, sprite));
     }
+    let scripts = compile_all(dir, &sprites.iter().map(|(_, name, _)| name.as_str()).collect::<Vec<_>>())?;
 
     check_messages(&scripts)?;
+    check_clones(&scripts, &sprites.iter().map(|(_, name, _)| name.as_str()).collect::<Vec<_>>())?;
 
     let programs: Vec<&Program> = scripts.iter().map(|script| &script.program).collect();
     let mut builder = Builder {
@@ -109,9 +103,11 @@ pub fn build(dir: &Path) -> Result<(), String> {
     warn_about_lost_changes(&scripts);
     warn_about_messages(&scripts);
     suggest_no_refresh(&scripts);
+    // Several scripts can have versions of the same function.
+    let mut shown = BTreeSet::new();
     for (index, script) in scripts.iter().enumerate() {
         // Without the sprite for comparing letters.
-        warn_about_names(&scripts, script, &targets[..scripts.len()], index);
+        warn_about_names(&scripts, script, &targets[..scripts.len()], index, &mut shown);
     }
     Ok(())
 }
@@ -218,6 +214,7 @@ fn check_messages(scripts: &[Compiled]) -> Result<(), String> {
         if first.values == message.values {
             continue;
         }
+        let other = if first.from_stage { &scripts[0] } else { other };
         let place = Diagnostic { span: first.span, message: String::new() };
         let place = format!("{}:{}", other.shown_path, place.position(&other.source).0);
         let (found, wanted) = (types(&message.values), types(&first.values));
@@ -229,7 +226,33 @@ fn check_messages(scripts: &[Compiled]) -> Result<(), String> {
             format!("this takes {found} from \"{name}\", but `on received` in {place} takes {wanted}")
         };
         let error = Diagnostic { span: message.span, message: message_text };
-        return Err(error.render(&script.shown_path, &script.source));
+        let file = if message.from_stage { &scripts[0] } else { script };
+        return Err(error.render(&file.shown_path, &file.source));
+    }
+    Ok(())
+}
+
+/// Checks that nothing creates a clone without the values that its `on cloned` takes. `sprites` are the names that go with
+/// the scripts after the one of the stage.
+fn check_clones(scripts: &[Compiled], sprites: &[&str]) -> Result<(), String> {
+    for script in scripts {
+        for NameUse { name, span, from_stage, .. } in
+            script.program.names.iter().filter(|name| name.is_cloned)
+        {
+            let sprite = sprites.iter().zip(&scripts[1..]).find(|(sprite, _)| *sprite == name);
+            let Some((_, Compiled { program: Program { clone_values, .. }, .. })) = sprite else { continue };
+            if clone_values.is_empty() {
+                continue;
+            }
+            let types: Vec<String> = clone_values.iter().map(|ty| format!("`{ty}`")).collect();
+            let message = format!(
+                "this creates a clone of \"{name}\" without values, but its `on cloned` takes {}; send it a message, \
+                 and let it use `create_clone(...)` itself",
+                types.join(" and ")
+            );
+            let file = if *from_stage { &scripts[0] } else { script };
+            return Err(Diagnostic { span: *span, message }.render(&file.shown_path, &file.source));
+        }
     }
     Ok(())
 }
@@ -352,7 +375,9 @@ fn suggest_no_refresh(scripts: &[Compiled]) {
 fn warn_about_messages(scripts: &[Compiled]) {
     let sent = || scripts.iter().flat_map(|script| &script.program.sent);
     let received = || scripts.iter().flat_map(|script| &script.program.received);
-    for Compiled { program, shown_path, source } in scripts {
+    // Several sprites can use the same function of the stage, and there can be several versions of a function.
+    let mut shown = BTreeSet::new();
+    for (own, Compiled { program, .. }) in scripts.iter().enumerate() {
         let mut warnings = Vec::new();
         for message in &program.sent {
             let mut receivers =
@@ -376,33 +401,44 @@ fn warn_about_messages(scripts: &[Compiled]) {
                 }
                 _ => continue,
             };
-            warnings.push(Diagnostic { span: message.span, message: problem });
+            let file = if message.from_stage { 0 } else { own };
+            warnings.push((file, Diagnostic { span: message.span, message: problem }));
         }
         for message in &program.received {
             if let Some(name) = message.text()
                 && !sent().any(|other| fits(other, name))
             {
                 let problem = format!("\"{name}\" is never sent");
-                warnings.push(Diagnostic { span: message.span, message: problem });
+                warnings.push((own, Diagnostic { span: message.span, message: problem }));
             }
         }
-        warnings.sort_by_key(|warning| warning.span.start);
-        for warning in warnings {
-            eprintln!("warning: {}", warning.render(shown_path, source));
+        warnings.sort_by_key(|(file, warning)| (*file, warning.span.start));
+        for (file, warning) in warnings {
+            let Compiled { shown_path, source, .. } = &scripts[file];
+            let warning = warning.render(shown_path, source);
+            if shown.insert(warning.clone()) {
+                eprintln!("warning: {warning}");
+            }
         }
     }
 }
 
 /// Scratch does nothing if a sprite, costume, backdrop or sound does not exist. `own` is the position of the script's
 /// target.
-fn warn_about_names(scripts: &[Compiled], script: &Compiled, targets: &[Json], own: usize) {
+fn warn_about_names(
+    scripts: &[Compiled],
+    script: &Compiled,
+    targets: &[Json],
+    own: usize,
+    shown: &mut BTreeSet<String>,
+) {
     let names = |list: &[Json]| -> Vec<String> {
         list.iter().filter_map(|entry| entry["name"].as_str()).map(str::to_owned).collect()
     };
     let assets =
         |target: usize, kind: &str| names(targets[target][kind].as_array().map_or(&[], Vec::as_slice));
     let folder = |name: &str| Path::new(&script.shown_path).with_file_name(name).display().to_string();
-    for NameUse { kind, name, span, function, from_stage } in &script.program.names {
+    for NameUse { kind, name, span, function, from_stage, .. } in &script.program.names {
         let is_left_out = |span: &Span| script.program.unused.iter().any(|(_, other)| other == span);
         // The stage has no costumes of its own, so this is in a function for sprites, which are the ones to check.
         if own == 0 && *kind == NameKind::Costume {
@@ -442,22 +478,72 @@ fn warn_about_names(scripts: &[Compiled], script: &Compiled, targets: &[Json], o
         let message = format!("there is no {what} \"{name}\"; {place} has {known}");
         let warning = Diagnostic { span: *span, message };
         let file = if *from_stage { &scripts[0] } else { script };
-        eprintln!("warning: {}", warning.render(&file.shown_path, &file.source));
+        let warning = warning.render(&file.shown_path, &file.source);
+        if shown.insert(warning.clone()) {
+            eprintln!("warning: {warning}");
+        }
     }
 }
 
-fn compile(
-    folder: &Path,
-    name: &str,
-    shown_path: &str,
-    stage: Option<&Stage>,
-) -> Result<(Compiled, Shared), String> {
-    let source = fs::read(folder.join(SCRIPT_FILE)).map_err(|e| format!("cannot read {shown_path}: {e}"))?;
-    let source = decode(&source);
-    match crate::compile_script(&source, name, stage) {
-        Ok((program, shared)) => Ok((Compiled { program, shown_path: shown_path.into(), source }, shared)),
-        Err(e) => Err(e.render(shown_path, &source)),
+/// Compiles the script of the stage, and the ones of the sprites with these names, in this order.
+fn compile_all(dir: &Path, sprites: &[&str]) -> Result<Vec<Compiled>, String> {
+    let read = |folder: &Path, shown_path: &str| match fs::read(folder.join(SCRIPT_FILE)) {
+        Ok(source) => Ok(decode(&source)),
+        Err(e) => Err(format!("cannot read {shown_path}: {e}")),
+    };
+    let stage_source = read(dir, SCRIPT_FILE)?;
+    let mut sources = Vec::new();
+    for name in sprites {
+        let shown_path = format!("{name}/{SCRIPT_FILE}");
+        sources.push((*name, read(&dir.join(name), &shown_path)?, shown_path));
     }
+    let mut known = known_sprites(&stage_source, &sources);
+    loop {
+        let compile = |name: &str, source: &str, shown_path: &str, stage: Option<&Stage>| {
+            crate::compile_script(source, name, stage, &known).map_err(|e| e.render(shown_path, source))
+        };
+        let (program, shared) = compile(".", &stage_source, SCRIPT_FILE, None)?;
+        let taken = program.variables.iter().chain(&program.lists).map(|variable| variable.name.clone());
+        let stage = Stage { shared, taken: taken.collect() };
+        let source = stage_source.clone();
+        let mut scripts = vec![Compiled { program, shown_path: SCRIPT_FILE.into(), source }];
+        let mut renamed = BTreeMap::new();
+        for (name, source, shown_path) in &sources {
+            let (program, _) = compile(name, source, shown_path, Some(&stage))?;
+            if !program.renamed.is_empty() {
+                renamed.insert((*name).to_owned(), program.renamed.clone());
+            }
+            scripts.push(Compiled { program, shown_path: shown_path.clone(), source: source.clone() });
+        }
+        // What the others read does not change these names, so the second time is right.
+        if !known.has_sprites() || known.renamed == renamed {
+            return Ok(scripts);
+        }
+        known.renamed = renamed;
+    }
+}
+
+/// The variables of the sprites that some script could read. `sources` has their names and scripts.
+fn known_sprites(stage: &str, sources: &[(&str, String, String)]) -> Sprites {
+    let mut known = Sprites::default();
+    // Working these out takes time, and most projects do not need them.
+    let is_named = |name: &str| {
+        std::iter::once(stage).chain(sources.iter().map(|(_, source, _)| source.as_str())).any(|source| {
+            source
+                .match_indices(name)
+                .any(|(start, _)| source[start + name.len()..].trim_start().starts_with('.'))
+        })
+    };
+    let mut shared = None;
+    for (name, source, _) in sources.iter().filter(|(name, ..)| is_named(name)) {
+        let shared = shared.get_or_insert_with(|| crate::declarations(stage, None));
+        // If the stage has an error in its declarations, that is the one to show.
+        match shared {
+            Ok(shared) => known.add(name, crate::declarations(source, Some(shared)).ok().as_ref(), shared),
+            Err(_) => known.add(name, None, &Shared::default()),
+        }
+    }
+    known
 }
 
 struct Builder {

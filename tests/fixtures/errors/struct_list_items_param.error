@@ -1,1 +1,1 @@
-2:6: the items of a list cannot have lists in them
+2:6: the items of a list can have lists in them, but those cannot have any more, and `rows` in `Rows` does

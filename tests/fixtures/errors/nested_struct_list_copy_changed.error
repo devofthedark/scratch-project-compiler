@@ -1,0 +1,1 @@
+2:74: `hit` changes what it is given, but this is only a copy; put it in a variable first, and store that here after the call

@@ -1,1 +1,1 @@
-1:16: `on started` does not get any values; only `on received(...)` can
+1:16: `on started` does not get any values; only `on received(...)` and `on cloned(...)` can

@@ -1,1 +1,1 @@
-2:22: `pop` cannot take a list of lists; go through its rows with `for (let row in rows) { }`
+2:22: `pop` cannot take a list with lists in it; go through it with `for (let item in rows) { }`

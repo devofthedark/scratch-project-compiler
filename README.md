@@ -88,7 +88,7 @@ A script holds variables, [constants and enums](#constants-and-enums), functions
 | `on backdrop("night") { }` | The stage switches to that backdrop |
 | `on timer_above(10) { }` | The timer goes above 10 seconds |
 | `on loudness_above(50) { }` | The microphone hears something louder than 50, from 0 to 100 |
-| `on cloned { }` | In sprites: this sprite is copied, and the code runs in the copy |
+| `on cloned { }` | In sprites: this sprite is copied, and the code runs in the copy. It can also [take values](#control) |
 
 The timer starts at 0 when the green flag is clicked. `timer_above` and `loudness_above` run once each time the number is
 passed. To run `on timer_above(10)` every ten seconds, call `reset_timer();` in it. Scratch also runs these two while the
@@ -102,6 +102,11 @@ project is stopped, for example in the editor before the green flag is clicked.
   `4 == num("4")`.
 - Two texts are equal if they have exactly the same characters, so `"07" == "7"` and `"A" == "a"` are `false`.
   Scratch's own blocks ignore upper and lower case, so this takes [more than one block](#comparing-texts).
+- `<`, `>`, `<=` and `>=` compare two numbers, or two texts by alphabetical order. For these, `"A"` and `"a"` count as
+  the same, and digits come first, so `"10" < "9"` is `true`.
+- `word[0]` is the first letter of a text, and `word[length(word) - 1]` the last one. A letter that does not exist is
+  empty. The letters cannot be changed one by one. The functions for text, such as `letter_of` and `substring`,
+  count from 1 instead.
 - `+` adds two numbers, or joins two texts: `1 + 2` is `3`, and `"1" + "2"` is `"12"`. It does not mix them, so turn a
   number into text first, as in `"Score: " + str(score)`.
 - `num(...)` turns text into a number, but gives 0 if it is not one, so check it with `is_num(...)` first. `str(...)` turns
@@ -117,6 +122,7 @@ project is stopped, for example in the editor before the green flag is clicked.
   If all three parts only use written-out whole numbers, as here, the loop becomes a "repeat 10" block, which is faster.
   That needs a loop without `break` that does not change `i` itself. If the loop does not use `i`, it is left out.
 - `for (let score in scores) { }` goes through the items of a [list](#lists), and `score` is a copy of each one in turn.
+  `for (let letter in word) { }` does the same with the letters of a text.
 - `repeat (10) { }` runs its block ten times, and `forever { }` runs it until a `break;` or `return`, or until the
   project stops. `repeat` works out the number once, before the first round, and rounds it.
 - `break;` leaves the innermost loop around it, and `continue;` goes on to its next round. In a `for` loop, `continue`
@@ -130,6 +136,7 @@ project is stopped, for example in the editor before the green flag is clicked.
 - A parameter can have a value for calls that leave it out: `fn jump(num height = 50) { }` works as `jump()` and
   `jump(80)`. The parameters after it need one too. It has to be [known in advance](#constants-and-enums), and lists and
   `ref` parameters cannot have one.
+- `fn first<T>(T[] list) -> T { }` creates a function [for every type](#functions-for-every-type).
 - `player.move(5)` is another way to write `move(player, 5)`, for every function. That includes the
   built-in ones, as in `scores.add(5)`.
 - A call to a function that only returns a small calculation, such as `add` at the top, costs nothing: the calculation
@@ -159,6 +166,10 @@ project is stopped, for example in the editor before the green flag is clicked.
   calls it, so it can move that sprite, and a costume or sound it uses has to be one of the sprite's. The stage itself can
   only call it if it uses nothing that is just for sprites. If a sprite has its own function with the same name and types, it uses that one. The
   editor shows the function in every sprite that uses it, because Scratch has no custom blocks that sprites can share.
+- `cat.hp` is the variable `hp` of the sprite `cat`, for the stage and all other sprites. They can only read it, and only
+  single values: numbers, texts, enums and so on, also in a struct, as in `cat.pos.x`, but no lists. It has to be outside
+  every `{ }`, and is the one of the sprite itself, and not of its clones. A variable, constant or
+  enum of your own with the name `cat` comes first. For its position and the like, there are [functions](#sensing) such as `x_of("cat")`.
 - The names of keys, messages and backdrops in `on` have to be [known in advance](#constants-and-enums). `spc` warns about a message that is only sent
   or only received. Messages can also [bring values](#messages).
 - `[stdcall]` functions stand for a single Scratch block, like most of the ones below.
@@ -211,14 +222,17 @@ on received(GAME_OVER) { say("Bye!"); }
 ```
 
 - A constant needs a value that is known in advance, before anything runs: a written-out one, another constant, or a
-  calculation with these, such as `"Level " + str(FIRST + 1)`. It can be a `num`, `str`, `bool`, enum or struct, but have
-  no lists in it. The same goes for other places that need such a value.
+  calculation with these, such as `"Level " + str(FIRST + 1)`. It can be a `num`, `str`, `bool`, enum or struct.
+  The same goes for other places that need such a value.
+- A constant can also be a list, as in `const LEVELS = ["cave", "castle"];`, or have lists in it. Nothing can change it, so
+  copy it first if you need to, as in `let levels = LEVELS;`. The editor shows it as a list. Other constants cannot use its
+  items, because Scratch only looks them up while the project runs.
 - Constants can be outside every `{ }` or in a block. One that uses another constant or a struct comes after it.
 - Enums have to be outside every `{ }`. Each one is a type of its own, so `State.menu` can only be compared with another
   `State`, and a typing mistake such as `State.meun` is an error. `str(state)` gives its name as text, and `say` shows it.
 - Values of an enum cannot only differ in upper and lower case, because Scratch cannot tell these apart.
 - Sprites can use the constants and enums of the stage.
-- Scratch has neither, so the editor shows the value of a constant, and an enum is a text such as `menu`.
+- Scratch has neither, so the editor shows the value of a constant that is not a list, and an enum is a text such as `menu`.
 
 ### Variables that outlast the green flag
 
@@ -268,7 +282,37 @@ on started {
 - The number of an item is worked out once, before the function starts.
 - Scratch cannot do this, so the editor shows a custom block for each variable or list that the script gives to the
   function, such as `hurt (boss)` and `hurt (enemies)`. The one for a list takes the number of the item.
-- A function that calls itself has to pass on its own `ref` parameters. `[stdcall]` functions cannot have any.
+- `[stdcall]` functions cannot have any.
+
+### Functions for every type
+
+A function that does the same for numbers, texts and everything else can leave the type open. Give it a name in `< >`:
+
+```
+struct Enemy { str name; num hp; }
+Enemy[] enemies = [Enemy("bat", 10), Enemy("rat", 5)];
+
+fn first<T>(T[] list) -> T { return list[0]; }
+
+fn swap<T>(ref T a, ref T b) {
+    let old = a;
+    a = b;
+    b = old;
+}
+on started {
+    swap(enemies[0], enemies[1]);
+    let names = ["Ann", "Bo"];
+    say(first(names) + " meets " + first(enemies).name);
+}
+```
+
+- Each call shows what `T` stands for: here a `str` and an `Enemy` for `first`. So `T` has to be the type of a parameter
+  without a value of its own, as in `T a`, `T[] list` or `T[][] rows`. There can be several, as in `<A, B>`.
+- `T` can be anything but a list. For lists, write `T[]` or `T[][]`.
+- `spc` checks the function for each type that something calls it with. `a * 2` is fine as long as `T` is a `num`, and an error
+  says what `T` was. If nothing calls the function, its code is not checked.
+- A function with the same name for one type comes first, such as `fn first(str[] list) -> str`.
+- The editor shows a custom block for each type, because Scratch has nothing like this.
 
 ### Functions that run at once
 
@@ -394,7 +438,8 @@ on started {
 written down: `num[]`, `str[]`, `bool[]`, or a [struct](#structs) such as `Enemy[]`.
 
 The first item is number 0, so the last one is `scores[length(scores) - 1]`. Scratch counts from 1, so in the editor
-every number is one higher. The letters of a text also start at 1, as in `letter_of(1, name)`.
+every number is one higher. The letters of a text count from 0 in
+`name[0]`, but from 1 in functions such as `letter_of(1, name)`.
 
 | Code | What it does |
 |---|---|
@@ -420,7 +465,7 @@ every number is one higher. The letters of a text also start at 1, as in `letter
 - A function can take lists, as in `fn weakest(Enemy[] list) -> Enemy { ... }`, which is called as `weakest(enemies)`. It
   gets the list itself and not a copy, so `add(list, ...)` in the function changes `enemies`. Scratch cannot give lists
   to a custom block, so the editor shows one for each list, such as `weakest (enemies)` and `weakest (pets)`.
-- A function with lists that calls itself has to pass on the same lists. `[stdcall]` functions cannot take any.
+- `[stdcall]` functions cannot take lists.
 - You can also give it a list without a name, as in `sum([1, 2, 3])` or `sum(evens(scores))`.
 - A function can return a list, as in `fn evens(num[] from) -> num[] { ... }`. What it returns is a copy, so
   `let found = evens(scores);` gives you a list of your own. `let old = scores;` copies a list too. Copying takes longer
@@ -429,7 +474,9 @@ every number is one higher. The letters of a text also start at 1, as in `letter
 - There is `sort(num[])` and `sort(str[])`, and the other functions in the table take every list. `pop`, `random_item`,
   `join` and `sort` are custom blocks in the editor. A script can have its own functions with these four names.
 - `pop` and `random_item` give an empty item if the list is empty.
-- A function that calls itself, also through another one, cannot create a list, but can use one from outside.
+- A function that calls itself, also through another one, can create lists and pass on any list. While the inner call runs,
+  the lists of the outer one are in `saved values`. Putting them there and back takes longer for longer lists, and the
+  editor shows a custom block for each, such as `save found` and `restore found`.
 - A loop through a list checks its length before each round. If you remove items in the loop, it skips the ones that move
   up, so go from the last to the first with `for (let i = length(scores) - 1; i >= 0; i--) { }` instead.
 - A list holds at most 200,000 items. Adding more does nothing.
@@ -501,8 +548,14 @@ on started {
   through the items one by one, such as `copy bag.slots to old.slots`.
 - A function can return such a struct, but has to take it
   [with `ref`](#functions-that-change-what-they-are-given). Two of them cannot be compared or turned into text, but their fields can.
-- The items of a list cannot have lists in them, so there is no `Bag[]`.
-- A function that calls itself cannot create one, as with other lists.
+- The items of a list can be such structs, as in `Bag[] bags = [];`. Then `bags[0].slots[1].name = "map";` and
+  `add(bags[0].slots, Slot("key", 1));` change one bag, and `for (let bag in bags) { }` goes through copies of them. That
+  is as deep as it goes: the lists in such an item cannot have lists in them, so there is no `Bag[][]`, and no
+  `num[][]` in the items either.
+- `contains` and `index_of` cannot look for a whole `Bag`, but for one of its fields without lists, as in `contains(bags.gold, 5)`.
+  To search a field of `bags[0].slots`, copy it first, as in `let slots = bags[0].slots;`.
+- For `Bag[]`, the editor shows a list for each value, such as `bags.gold`, and two for each list in it, as for a
+  [list of lists](#lists-of-lists).
 
 ## Scratch blocks
 
@@ -583,10 +636,28 @@ stage the ones in the `sounds/` folder of the project. Sounds can also be played
 | `sleep(num)` | Wait for some seconds |
 | `wait_until(bool)` | Wait until a condition is true, as in `wait_until(touching("cat"))` |
 | `create_clone_of(str)` | Make a copy of a sprite, which runs its `on cloned` |
-| `create_clone()` | * Make a copy of this sprite |
+| `create_clone()` | * Make a copy of this sprite. It can also give the copy values, as in `create_clone(5)` |
 | `delete_clone()` | * Remove this copy and stop its scripts. Does nothing in the sprite itself |
 | `stop_all()` | Stop every script in the project |
 | `stop_other_scripts()` | Stop the other scripts of this sprite |
+
+Values in `create_clone(...)` are for the new clone. `on cloned` gives each one a type and a name, like a function does:
+
+```
+on started {
+    for (let i = 0; i < 5; i++) { create_clone(i, "bat"); }
+}
+on cloned(num place, str name) {
+    move_to(place * 40, 0);
+    say(name);
+}
+```
+
+- They can be a `num`, `str`, `bool`, enum or struct without lists. A sprite with several `on cloned` blocks can leave them
+  out in some, but the others all have to take the same types.
+- Only the script of the sprite itself can give values. If its `on cloned` takes some, `create_clone_of("bat")` in other
+  scripts is an error, because the clone would have none. Send the sprite a message instead, and let it create the clone.
+- In the editor, the values are variables of the sprite.
 
 ### Messages
 
@@ -685,7 +756,7 @@ on clicked { score++; }
 | `position_of(str, str) -> num` | The number of the letter where the second text starts in the first, or 0 if it is not there |
 | `replace(str, str, str) -> str` | Replace a text wherever it is, as in `replace("a-b-c", "-", " ")`, which is `"a b c"` |
 | `trim(str) -> str` | Remove spaces and line breaks from the start and end |
-| `split(str, str) -> str[]` | Cut a text into a list, as in `split("Ann,Bo", ",")`. With `""`, every letter is an item, as in `for (let letter in split(word, "")) { }` |
+| `split(str, str) -> str[]` | Cut a text into a list, as in `split("Ann,Bo", ",")`. With `""`, every letter is an item |
 | `comes_before(str, str) -> bool` | Whether the first text is earlier in alphabetical order. `"A"` and `"a"` count as the same, and letters such as `"é"` come after `"z"` |
 
 `position_of`, `replace` and `split` are exact, as with `==`.

@@ -1,2 +1,2 @@
-struct Point { num x; num y; } struct Bag { str[] items; num gold; } struct Two { Bag bag; num n = 1; } Bag bag = Bag([], 0);
-struct Shop { Two[] bags; }
+struct Bag { str[] items; num gold; } struct Rows { num[][] rows; } Bag bag = Bag([], 0);
+struct Shop { Bag[] bags; } Shop[] shops = [];

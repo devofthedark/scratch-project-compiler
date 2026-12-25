@@ -27,6 +27,7 @@ pub fn fill_in(script: &Script) -> Result<Option<Script>> {
         variables: script.variables.clone(),
         functions: Vec::new(),
         known: BTreeMap::new(),
+        passed: BTreeMap::new(),
         too_many: None,
     };
     // Every version of a function gets its own.
@@ -44,7 +45,11 @@ pub fn fill_in(script: &Script) -> Result<Option<Script>> {
     }
     let mut events = script.events.clone();
     for event in &mut events {
-        event.calls = instances.fill(&mut event.body, Filled::default(), None);
+        let filled = Filled::default();
+        let mut fill =
+            Fill { instances: &mut instances, filled, calls: BTreeSet::new(), call: None, current: None };
+        each_statement(&mut event.body, &mut fill);
+        event.calls = fill.calls;
     }
     if let Some(span) = instances.too_many {
         return fail(
@@ -78,7 +83,9 @@ pub fn fill_in(script: &Script) -> Result<Option<Script>> {
         sent: script.sent.clone(),
         received: script.received.clone(),
         names: script.names.clone(),
+        clone_values: script.clone_values.clone(),
         shared: Shared::default(),
+        uncalled: script.uncalled.clone(),
         unused_structs: script.unused_structs.clone(),
         structs_from_stage: script.structs_from_stage.clone(),
         statement_calls: script.statement_calls.clone(),
@@ -95,6 +102,13 @@ struct Instances<'a> {
     functions: Vec<(usize, Option<Function>)>,
     /// By position in the script and by what the function uses.
     known: BTreeMap<(usize, Vec<Given>), usize>,
+    /// What functions that call themselves pass on instead of their own variables and lists. By function, position among
+    /// its places, and whether it is an item.
+    ///
+    /// Each version of a function has its own variables, so with these, every call would need another version. Instead,
+    /// the calls copy them to variables that are the same for all, and back. Like the function's own ones, these are
+    /// saved while it calls itself.
+    passed: BTreeMap<(usize, usize, bool), Vec<VarId>>,
     /// Where the call is that needs too many.
     too_many: Option<Span>,
 }
@@ -109,6 +123,7 @@ impl Instances<'_> {
         // Known before its body is looked at, which can have a call to itself.
         self.known.insert((original, given.clone()), id);
         let mut function = self.script.functions[original].clone();
+        function.circle = function.cycle.first().copied();
         if id >= MAX_INSTANCES + self.script.functions.len() {
             self.too_many.get_or_insert(call);
             self.functions.push((original, Some(function)));
@@ -151,9 +166,13 @@ impl Instances<'_> {
         if let FunctionBody::Block { statements, .. } = &mut function.body {
             // In a function of the stage, the call that led to it is the one in this script.
             let call = if self.script.functions[original].is_own() && is_only { None } else { Some(call) };
-            function.calls = self.fill(statements, filled, call);
+            let current = Some((original, FunctionId(id)));
+            let mut fill = Fill { instances: self, filled, calls: BTreeSet::new(), call, current };
+            each_statement(statements, &mut fill);
+            function.calls = fill.calls;
         } else {
-            let mut fill = Fill { instances: self, filled, calls: BTreeSet::new(), call: None };
+            let mut fill =
+                Fill { instances: self, filled, calls: BTreeSet::new(), call: None, current: None };
             if let FunctionBody::Binding(hook) = &mut function.body {
                 each_in_hook(hook, &mut fill);
             }
@@ -163,11 +182,58 @@ impl Instances<'_> {
         id
     }
 
-    /// Replaces placeholders, and returns the functions that are called.
-    fn fill(&mut self, statements: &mut [Stmt], filled: Filled, call: Option<Span>) -> BTreeSet<usize> {
-        let mut fill = Fill { instances: self, filled, calls: BTreeSet::new(), call };
-        each_statement(statements, &mut fill);
-        fill.calls
+    /// Replaces the function's own variables and lists in a call to one that can lead back to it.
+    fn pass(&mut self, (original, id): (usize, FunctionId), call: &mut Call) {
+        let functions = &self.script.functions;
+        let called = call.function.0;
+        if !functions[original].cycle.contains(&called) {
+            return;
+        }
+        let is_own = |variables: &[Variable], place: &Place| {
+            place.parts.first().is_some_and(|part| variables[part.0].scope == Scope::Function(id))
+        };
+        let places = call.places.iter().filter(|place| !is_own(&self.variables, place));
+        let mut taken: Vec<Vec<VarId>> = places.map(|place| place.parts.clone()).collect();
+        let mut passed: Vec<(Vec<VarId>, Vec<VarId>)> = Vec::new();
+        for (index, place) in call.places.iter_mut().enumerate() {
+            if !is_own(&self.variables, place) {
+                continue;
+            }
+            if let Some((_, same)) = passed.iter().find(|(own, _)| *own == place.parts) {
+                place.parts = same.clone();
+                continue;
+            }
+            // Another one that the function was given can be passed on in the same call, so there can be several.
+            let step = functions[called].places.len();
+            let own = place.parts.clone();
+            let mut number = index;
+            place.parts = loop {
+                let key = (called, number, place.is_item);
+                let parts = match self.passed.get(&key) {
+                    Some(parts) => parts.clone(),
+                    None => {
+                        let names = &functions[called].places[index].parts;
+                        let parts = names.iter().zip(&own).map(|(name, own)| {
+                            let name = format!("own {}", self.script.variables[name.0].name);
+                            let variable =
+                                Variable { name, scope: Scope::Passed, ..self.variables[own.0].clone() };
+                            self.variables.push(variable);
+                            VarId(self.variables.len() - 1)
+                        });
+                        let parts: Vec<VarId> = parts.collect();
+                        self.passed.insert(key, parts.clone());
+                        parts
+                    }
+                };
+                if !taken.contains(&parts) {
+                    break parts;
+                }
+                number += step;
+            };
+            taken.push(place.parts.clone());
+            passed.push((own, place.parts.clone()));
+        }
+        call.passed = passed.into_iter().flat_map(|(own, parts)| own.into_iter().zip(parts)).collect();
     }
 }
 
@@ -249,6 +315,8 @@ struct Fill<'a, 'b> {
     calls: BTreeSet<usize>,
     /// The call in the script that led here. If it is missing, this is the script itself.
     call: Option<Span>,
+    /// The function that this is in: its position in the script, and its version.
+    current: Option<(usize, FunctionId)>,
 }
 
 impl Change for Fill<'_, '_> {
@@ -269,6 +337,9 @@ impl Change for Fill<'_, '_> {
                 (place.parts, place.is_item) = (lists, true);
                 added += 1;
             }
+        }
+        if let Some(current) = self.current {
+            self.instances.pass(current, call);
         }
         let given = call.places.iter().map(|place| (place.parts.clone(), place.is_item)).collect();
         let span = self.call.unwrap_or(call.span);

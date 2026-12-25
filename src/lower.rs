@@ -69,6 +69,9 @@ pub struct Program {
     pub is_stage: bool,
     /// Variables to create in this target.
     pub variables: Vec<VarRef>,
+    /// The names of the variables outside every function and `on` block that are not called like in the script, by how the
+    /// script writes them.
+    pub renamed: BTreeMap<String, String>,
     /// The variables and lists that the scripts show on the stage at some point. Some can be the stage's.
     pub shown: BTreeSet<VarRef>,
     /// What the top-level variables start from, by identifier.
@@ -87,6 +90,8 @@ pub struct Program {
     pub message_values: BTreeSet<VarRef>,
     /// The written-out names of other things in the project.
     pub names: Vec<NameUse>,
+    /// The types of the values that clones of the sprite get.
+    pub clone_values: Vec<String>,
     /// The functions of the stage that this sprite uses, by where their name is in the stage's script.
     pub from_stage: Vec<Span>,
     /// The functions of the script that are left out because nothing needs them, and where they are.
@@ -152,8 +157,7 @@ pub enum Block {
     Call {
         proccode: String,
         args: Vec<Value>,
-        /// Variables of the current function or script that the custom block can read and change.
-        given: Vec<VarRef>,
+        uses: Uses,
     },
     Hook(HookBlock),
     /// The second list runs if the condition is false.
@@ -176,6 +180,27 @@ pub enum Block {
     Clear(VarRef),
     /// Shows a variable or list on the stage, or hides it if this is `false`.
     Show(VarRef, bool),
+}
+
+/// The variables and lists that a custom block uses besides its own.
+#[derive(Debug, Clone, Default)]
+pub struct Uses {
+    /// The ones that it can read, and maybe change.
+    pub given: Vec<VarRef>,
+    /// The lists that it fills anew.
+    pub filled: Vec<VarRef>,
+    /// What to copy right before the call, and back after it.
+    pub passed: Vec<Passed>,
+}
+
+/// A variable or list that a function which calls itself passes on.
+#[derive(Debug, Clone)]
+pub struct Passed {
+    own: VarRef,
+    /// What the called function uses in its place.
+    other: VarRef,
+    before: Block,
+    after: Block,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,20 +346,32 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
             optimize::read_results_directly(&mut body, &lowerer.results, &lowerer.temporaries);
             optimize::drop_last_stop(&mut body);
             let proccode = lowerer.proccodes[&(index, event)].clone();
-            if function.calls_itself() {
-                let owned = lowerer.owned_variables(FunctionId(index));
+            if function.calls_itself() || function.circle.is_some() {
+                let mut owned = lowerer.owned_variables(FunctionId(index));
+                let parts = function.places.iter().flat_map(|place| &place.parts);
+                let passed = parts.filter(|part| script.variables[part.0].scope == Scope::Passed);
+                let passed: BTreeSet<VarRef> = passed.map(|part| lowerer.variable(*part)).collect();
+                owned.extend(passed.iter().cloned());
                 let stack = lowerer.names.compiler(
                     "saved values",
                     Owner::Event(event),
                     lowerer.copies.owner(event),
                     true,
                 );
-                // Any of these can end up here again.
-                let copies = &lowerer.copies;
-                let circle = function.cycle.iter().map(|id| (*id, copies.copy(*id, event)));
-                let proccodes = circle.map(|copy| lowerer.proccodes[&copy].as_str()).collect();
-                let recursion = Recursion { proccodes, owned, stack: &stack };
-                if recursion.protect(&mut body, BTreeSet::new()) {
+                // Any of these can end up here again, or in another version that is passed the same.
+                let versions =
+                    script.functions.iter().enumerate().filter(|(_, other)| {
+                        !passed.is_empty() && other.used && other.circle == function.circle
+                    });
+                let circle = versions.map(|(id, _)| id).chain(function.cycle.iter().copied());
+                let copies = circle.map(|id| (id, lowerer.copies.copy(id, event)));
+                let proccodes = copies.map(|copy| lowerer.proccodes[&copy].as_str()).collect();
+                let recursion = Recursion { proccodes, owned, passed, stack: &stack };
+                let mut saved = Vec::new();
+                recursion.protect(&mut body, BTreeSet::new(), &mut saved);
+                let lists: BTreeSet<&VarRef> = saved.iter().filter(|variable| variable.is_list).collect();
+                procedures.extend(lists.into_iter().flat_map(|list| savers(list, &stack)));
+                if !saved.is_empty() {
                     stacks.insert(event, stack);
                 }
             }
@@ -403,7 +440,7 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
                 Literal::List(items.iter().map(Literal::new).collect())
             }
         };
-        if script.variables[id.0].kept.is_some() {
+        if script.variables[id.0].kept.is_some() || script.variables[id.0].is_constant {
             reset.truncate(resets);
         }
         initial.insert(variable.id, literal);
@@ -414,6 +451,15 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
     let mut shown = BTreeSet::new();
     procedures.iter().for_each(|procedure| collect_shown(&procedure.body, &mut shown));
     scripts.iter().for_each(|script| collect_shown(&script.body, &mut shown));
+    let mut renamed = BTreeMap::new();
+    for (index, variable) in script.variables.iter().enumerate() {
+        if variable.scope == Scope::TopLevel && !variable.is_constant && !variable.is_list {
+            let name = lowerer.variable(VarId(index)).name;
+            if name != variable.name {
+                renamed.insert(variable.name.clone(), name);
+            }
+        }
+    }
     let Names { mut created, compiler, .. } = lowerer.names;
     let compiler: BTreeSet<VarRef> = compiler.into_values().collect();
     used.extend(stacks.into_values());
@@ -423,6 +469,14 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
     let unused = source.functions.iter().filter(|function| {
         !function.used && function.is_own() && matches!(function.body, FunctionBody::Block { .. })
     });
+    // One for every type is a function for each type that something calls it with.
+    let is_used =
+        |span: Span| source.functions.iter().any(|other| other.used && other.is_own() && other.span == span);
+    let unused =
+        unused.map(|function| (function.name.clone(), function.span)).chain(source.uncalled.iter().cloned());
+    let mut unused: Vec<(String, Span)> = unused.filter(|(_, span)| !is_used(*span)).collect();
+    unused.sort_by_key(|(_, span)| span.start);
+    unused.dedup();
     let from_stage = script.functions.iter().filter(|function| function.used && function.from_stage);
     let from_stage: Vec<Span> = from_stage.map(|function| function.span).collect();
     // The other names in a function of the stage mean the same everywhere.
@@ -430,10 +484,18 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
         matches!(name.kind, NameKind::Costume | NameKind::Sound)
             && name.function.is_some_and(|function| from_stage.contains(&function))
     };
-    let names = script.names.iter().filter(|name| !name.from_stage || depends_on_target(name));
+    // The stage has no versions of a function for every type that only sprites call.
+    let versions = source.functions.iter().filter(|function| function.is_version && function.from_stage);
+    let versions: Vec<Span> = versions.map(|function| function.span).collect();
+    let is_in_version = |name: &NameUse| {
+        name.function.is_some_and(|function| versions.contains(&function))
+            && !matches!(name.kind, NameKind::Costume | NameKind::Sound)
+    };
+    let is_reported = |name: &&NameUse| !name.from_stage || depends_on_target(name) || is_in_version(name);
+    let names = script.names.iter().filter(is_reported);
     Ok(Program {
         is_stage: target == ".",
-        unused: unused.map(|function| (function.name.clone(), function.span)).collect(),
+        unused,
         unused_structs: source.unused_structs.clone(),
         structs_from_stage: source.structs_from_stage.clone(),
         discarded: hints::discarded(source),
@@ -448,6 +510,7 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
             .collect(),
         message_values: used.iter().filter(|variable| is_message_value(variable)).cloned().collect(),
         variables,
+        renamed,
         shown,
         initial,
         lists,
@@ -457,6 +520,7 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
         sent: script.sent.clone(),
         received: script.received.clone(),
         names: names.cloned().collect(),
+        clone_values: script.clone_values.clone(),
         from_stage,
     })
 }
@@ -489,7 +553,7 @@ impl Copies {
             // What a function uses directly can belong to one that has several copies.
             let needs_copies = |id: &VarId| match script.variables[id.0].scope {
                 Scope::Function(owner) => script.functions[owner.0].pauses,
-                Scope::Returned => true,
+                Scope::Returned | Scope::Passed => true,
                 _ => false,
             };
             if !function.pauses && !function.places.iter().flat_map(|place| &place.parts).any(needs_copies) {
@@ -567,6 +631,15 @@ fn create_variables(script: &Script, copies: &Copies, names: &mut Names) -> BTre
                 let owner = if event == 0 { "" } else { copies.owner(event) };
                 let (name, ty, is_list) = (&variable.name, variable.ty, variable.is_list);
                 let reference = names.typed(name, Owner::Event(event), owner, ty, is_list);
+                created.insert((id, event), reference);
+            }
+        }
+        if variable.scope == Scope::Passed {
+            for event in 0..copies.labels.len() {
+                let owner = if event == 0 { "script" } else { copies.owner(event) };
+                let reference = names.create(&variable.name, owner, variable.ty, variable.is_list);
+                // Scripts that never get here do not need theirs.
+                names.compiler.insert((format!("passed {}", id.0), Owner::Event(event)), reference.clone());
                 created.insert((id, event), reference);
             }
         }
@@ -788,7 +861,7 @@ impl Lowerer<'_> {
     fn variable(&self, id: VarId) -> VarRef {
         let copy = match self.script.variables[id.0].scope {
             Scope::Function(function) => self.copies.copy(function.0, self.event),
-            Scope::Returned => self.event,
+            Scope::Returned | Scope::Passed => self.event,
             _ => 0,
         };
         self.variables[&(id, copy)].clone()
@@ -798,15 +871,24 @@ impl Lowerer<'_> {
         ids.iter().map(|id| self.variable(*id)).collect()
     }
 
-    fn call(&self, call: &Call, args: Vec<Value>) -> Block {
+    fn call(&mut self, call: &Call, mut args: Vec<Value>, out: &mut Vec<Block>) -> Block {
         let FunctionId(function) = call.function;
-        let given = call.places.iter().flat_map(|place| &place.parts);
-        let given = given.filter(|id| !self.script.variables[id.0].is_list).map(|id| self.variable(*id));
-        Block::Call {
-            proccode: self.proccodes[&(function, self.copies.copy(function, self.event))].clone(),
-            args,
-            given: given.collect(),
+        let given = call.places.iter().flat_map(|place| &place.parts).map(|id| self.variable(*id)).collect();
+        let mut passed = Vec::new();
+        for (own, other) in &call.passed {
+            let (own, other) = (self.variable(*own), self.variable(*other));
+            let mut copy = |from: &VarRef, to: &VarRef| match from.is_list {
+                true => self.copy_lists(std::slice::from_ref(from), std::slice::from_ref(to)),
+                false => Block::Set(to.clone(), Value::Variable(from.clone())),
+            };
+            let (before, after) = (copy(&own, &other), copy(&other, &own));
+            passed.push(Passed { own, other, before, after });
         }
+        // The arguments are read after the copying.
+        let others: Vec<VarRef> = passed.iter().map(|passed| passed.other.clone()).collect();
+        args.iter_mut().for_each(|arg| self.keep(arg, &others, out));
+        let proccode = self.proccodes[&(function, self.copies.copy(function, self.event))].clone();
+        Block::Call { proccode, args, uses: Uses { given, passed, ..Uses::default() } }
     }
 
     /// Copies the values that came with a message, because the next one with this name has others.
@@ -920,7 +1002,8 @@ impl Lowerer<'_> {
                     FunctionBody::Block { .. } => {
                         self.release_all(out);
                         self.before(&call.before, params, out);
-                        out.push(self.call(call, args));
+                        let call = self.call(call, args, out);
+                        out.push(call);
                     }
                 }
             }
@@ -1115,7 +1198,7 @@ impl Lowerer<'_> {
             return same_value(left, right, Type::Str);
         }
         let (proccode, _) = self.comparison();
-        self.hold_back(Block::Call { proccode, args: vec![left, right], given: Vec::new() })
+        self.hold_back(Block::Call { proccode, args: vec![left, right], uses: Uses::default() })
     }
 
     /// Returns the result of a custom block that changes nothing, and so does not have to run yet.
@@ -1216,7 +1299,7 @@ impl Lowerer<'_> {
             let here = || Value::Variable(at.clone());
             let item = Value::Item(list.clone(), Box::new(here()));
             let is_past_end = || operator(Operator::Greater, here(), Value::Length(list.clone()));
-            let compare = Block::Call { proccode, args: vec![param(), item], given: Vec::new() };
+            let compare = Block::Call { proccode, args: vec![param(), item], uses: Uses::default() };
             let next = operator(Operator::Add, here(), Value::Number(1.0));
             let look = vec![
                 compare.clone(),
@@ -1281,7 +1364,7 @@ impl Lowerer<'_> {
                     let compare = Block::Call {
                         proccode: proccode.clone(),
                         args: vec![param, item],
-                        given: Vec::new(),
+                        uses: Uses::default(),
                     };
                     round.push(Block::If(is_same(), vec![compare], Vec::new()));
                 }
@@ -1313,7 +1396,8 @@ impl Lowerer<'_> {
     /// Runs one of these custom blocks. Returns the position that it finds, or 0.
     fn call_search(&mut self, key: &(Vec<VarRef>, usize), args: Vec<Value>) -> Value {
         let proccode = self.searches[key].proccode.clone();
-        self.hold_back(Block::Call { proccode, args, given: Vec::new() })
+        let uses = Uses { given: key.0.clone(), ..Uses::default() };
+        self.hold_back(Block::Call { proccode, args, uses })
     }
 
     /// Like `expr`, for the last value a statement needs before its own block.
@@ -1474,7 +1558,9 @@ impl Lowerer<'_> {
             let proccode = proccode.expect("there are enough numbers");
             self.copiers.insert(key.clone(), Procedure { proccode, params: Vec::new(), body, warp: true });
         }
-        Block::Call { proccode: self.copiers[&key].proccode.clone(), args: Vec::new(), given: Vec::new() }
+        let proccode = self.copiers[&key].proccode.clone();
+        let uses = Uses { given: key.0, filled: key.1, ..Uses::default() };
+        Block::Call { proccode, args: Vec::new(), uses }
     }
 
     fn release_all(&mut self, out: &mut Vec<Block>) {
@@ -1560,7 +1646,8 @@ impl Lowerer<'_> {
                 }
                 self.release_for(&args, out);
                 self.before(&call.before, params, out);
-                out.push(self.call(call, args));
+                let call = self.call(call, args, out);
+                out.push(call);
                 let results = self.results(function.results);
                 if is_last && self.delayed.is_empty() {
                     // Nothing else can run before these are read.
@@ -1595,13 +1682,14 @@ impl Lowerer<'_> {
                         self.inlined(function, args, out).swap_remove(0)
                     }
                     FunctionBody::Block { .. } if function.is_text_search() => {
-                        let search = self.call(call, args);
+                        let search = self.call(call, args, out);
                         self.hold_back(search)
                     }
                     FunctionBody::Block { .. } => {
                         self.release_for(&args, out);
                         self.before(&call.before, params, out);
-                        out.push(self.call(call, args));
+                        let call = self.call(call, args, out);
+                        out.push(call);
                         let temporary = self.temporary();
                         out.push(Block::Set(temporary.clone(), Value::Variable(self.results[0].clone())));
                         Value::Variable(temporary)
@@ -2174,7 +2262,9 @@ fn rounds(first: f64, op: BinaryOp, last: f64, step: f64) -> Option<u32> {
 fn changes(blocks: &[Block], variable: &VarRef) -> bool {
     blocks.iter().any(|block| match block {
         Block::Set(other, _) | Block::Change(other, _) | Block::Restore(_, other) => other == variable,
-        Block::Call { given, .. } => given.contains(variable),
+        Block::Call { uses, .. } => {
+            uses.given.contains(variable) || uses.passed.iter().any(|passed| passed.own == *variable)
+        }
         Block::If(_, body, otherwise) => changes(body, variable) || changes(otherwise, variable),
         Block::RepeatUntil(_, body) | Block::Repeat(_, body) => changes(body, variable),
         _ => false,
@@ -2502,8 +2592,8 @@ fn collect_used(blocks: &[Block], used: &mut BTreeSet<VarRef>) {
                 collect_reads(value, used);
                 collect_used(body, used);
             }
-            Block::Call { args, given, .. } => {
-                used.extend(given.iter().cloned());
+            Block::Call { args, uses, .. } => {
+                used.extend(uses.given.iter().chain(uses.passed.iter().map(|passed| &passed.own)).cloned());
                 args.iter().for_each(|arg| collect_reads(arg, used));
             }
             Block::Hook(hook) => collect_hook_reads(hook, used),
@@ -2543,6 +2633,8 @@ struct Recursion<'a> {
     /// The custom blocks that can lead to the current one.
     proccodes: BTreeSet<&'a str>,
     owned: BTreeSet<VarRef>,
+    /// The owned ones that the function was given, so that whatever called it still needs them.
+    passed: BTreeSet<VarRef>,
     /// The list to save them in.
     stack: &'a VarRef,
 }
@@ -2550,29 +2642,95 @@ struct Recursion<'a> {
 /// Variables whose values are still needed.
 pub type Live = BTreeSet<VarRef>;
 
+/// The label of the custom block that saves a list, or that restores it.
+fn saver(list: &VarRef, restores: bool) -> String {
+    format!("{} {}", if restores { "restore" } else { "save" }, list.name)
+}
+
+/// The custom blocks that put the items of a list on the list with saved values, and that take them off again.
+fn savers(list: &VarRef, stack: &VarRef) -> [Procedure; 2] {
+    let last = || Value::Length(stack.clone());
+    let end = || Value::Item(stack.clone(), Box::new(last()));
+    // Goes backwards through the list. The number of items left to do is on top of the ones that are done.
+    let number = || Value::Number(1.0);
+    let round = vec![
+        Block::Insert(stack.clone(), last(), Value::Item(list.clone(), Box::new(end()))),
+        Block::Replace(stack.clone(), last(), operator(Operator::Subtract, end(), number())),
+    ];
+    let save = vec![
+        Block::Append(stack.clone(), Value::Length(list.clone())),
+        Block::Repeat(Value::Length(list.clone()), round),
+        Block::Replace(stack.clone(), last(), Value::Length(list.clone())),
+    ];
+    // The number of items goes to the front of the list while it fills up.
+    let count = || Value::Item(list.clone(), Box::new(number()));
+    let restore = vec![
+        Block::Clear(list.clone()),
+        Block::Append(list.clone(), end()),
+        Block::RemoveLast(stack.clone()),
+        Block::Repeat(count(), vec![Block::Append(list.clone(), end()), Block::RemoveLast(stack.clone())]),
+        Block::Remove(list.clone(), number()),
+    ];
+    let procedure =
+        |body, restores| Procedure { proccode: saver(list, restores), params: Vec::new(), body, warp: true };
+    [procedure(save, false), procedure(restore, true)]
+}
+
 impl Recursion<'_> {
-    /// Adds the saving and restoring. `live` is what is still needed after `blocks`. Returns whether any was added.
-    fn protect(&self, blocks: &mut Vec<Block>, mut live: Live) -> bool {
-        let mut changed = false;
+    /// Adds the saving and restoring. `live` is what is still needed after `blocks`. Adds what is saved to `all_saved`.
+    fn protect(&self, blocks: &mut Vec<Block>, mut live: Live, all_saved: &mut Vec<VarRef>) {
         for mut block in std::mem::take(blocks).into_iter().rev() {
             // Built back to front, and reversed at the end.
             match &mut block {
-                Block::Call { proccode, .. } if self.proccodes.contains(proccode.as_str()) => {
-                    let saved: Vec<VarRef> = live.intersection(&self.owned).cloned().collect();
-                    changed |= !saved.is_empty();
-                    live = needed_before(&block, live);
-                    for variable in &saved {
-                        blocks.push(Block::RemoveLast(self.stack.clone()));
-                        blocks.push(Block::Restore(self.stack.clone(), variable.clone()));
+                Block::Call { proccode, uses, .. }
+                    if !uses.passed.is_empty() || self.proccodes.contains(proccode.as_str()) =>
+                {
+                    live.extend(self.passed.iter().cloned());
+                    let passed = std::mem::take(&mut uses.passed);
+                    let mut saved = Vec::new();
+                    if self.proccodes.contains(proccode.as_str()) {
+                        saved.extend(live.intersection(&self.owned).cloned());
+                        // What the call changes stays like that.
+                        saved.retain(|variable| {
+                            passed.iter().all(|passed| passed.own != *variable)
+                                && (!uses.given.contains(variable)
+                                    || passed.iter().any(|passed| passed.other == *variable))
+                        });
                     }
+                    all_saved.extend(saved.iter().cloned());
+                    let call = |list: &VarRef, restores| {
+                        let (proccode, uses) = (saver(list, restores), Uses::default());
+                        Block::Call { proccode, args: Vec::new(), uses }
+                    };
+                    for variable in &saved {
+                        if variable.is_list {
+                            blocks.push(call(variable, true));
+                        } else {
+                            blocks.push(Block::RemoveLast(self.stack.clone()));
+                            blocks.push(Block::Restore(self.stack.clone(), variable.clone()));
+                        }
+                    }
+                    // Copying them back is only needed if anything reads them.
+                    let mut before = Vec::new();
+                    for Passed { own, before: copy, after, .. } in passed {
+                        if live.contains(&own) {
+                            blocks.push(after);
+                        }
+                        live.insert(own);
+                        before.push(copy);
+                    }
+                    live = needed_before(&block, live);
                     blocks.push(block);
-                    let push = |variable| Block::Append(self.stack.clone(), Value::Variable(variable));
-                    blocks.extend(saved.into_iter().rev().map(push));
+                    blocks.append(&mut before);
+                    blocks.extend(saved.into_iter().rev().map(|variable| match variable.is_list {
+                        true => call(&variable, false),
+                        false => Block::Append(self.stack.clone(), Value::Variable(variable)),
+                    }));
                     continue;
                 }
                 Block::If(_, body, otherwise) => {
-                    changed |= self.protect(body, live.clone());
-                    changed |= self.protect(otherwise, live.clone());
+                    self.protect(body, live.clone(), all_saved);
+                    self.protect(otherwise, live.clone(), all_saved);
                 }
                 Block::RepeatUntil(..) | Block::Repeat(..) => {
                     let mut at_check = needed_before(&block, live.clone());
@@ -2582,7 +2740,7 @@ impl Recursion<'_> {
                         at_check.append(&mut needed_before_all(body, Live::new()));
                     }
                     if let Block::RepeatUntil(_, body) | Block::Repeat(_, body) = &mut block {
-                        changed |= self.protect(body, at_check);
+                        self.protect(body, at_check, all_saved);
                     }
                 }
                 _ => {}
@@ -2591,7 +2749,6 @@ impl Recursion<'_> {
             blocks.push(block);
         }
         blocks.reverse();
-        changed
     }
 }
 
@@ -2610,8 +2767,11 @@ pub fn needed_before(block: &Block, mut live: Live) -> Live {
             live.insert(variable.clone());
             collect_reads(value, &mut live);
         }
-        Block::Call { args, given, .. } => {
-            live.extend(given.iter().cloned());
+        Block::Call { args, uses, .. } => {
+            uses.filled.iter().for_each(|list| {
+                live.remove(list);
+            });
+            live.extend(uses.given.iter().chain(uses.passed.iter().map(|passed| &passed.own)).cloned());
             args.iter().for_each(|arg| collect_reads(arg, &mut live));
         }
         Block::Hook(hook) => collect_hook_reads(hook, &mut live),
@@ -2640,7 +2800,10 @@ pub fn needed_before(block: &Block, mut live: Live) -> Live {
         Block::Restore(_, variable) => {
             live.remove(variable);
         }
-        Block::RemoveLast(_) | Block::Clear(_) | Block::Show(..) => {}
+        Block::Clear(list) => {
+            live.remove(list);
+        }
+        Block::RemoveLast(_) | Block::Show(..) => {}
     }
     live
 }

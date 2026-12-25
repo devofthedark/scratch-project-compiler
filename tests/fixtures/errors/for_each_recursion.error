@@ -1,1 +1,0 @@
-1:29: `f` calls itself, and every call would use the same list here; declare the list outside the function

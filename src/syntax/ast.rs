@@ -94,6 +94,8 @@ pub struct Event {
 #[derive(Debug, Clone)]
 pub struct Function {
     pub name: Name,
+    /// The names that stand for any type, as in `fn first<T>(...)`.
+    pub types: Vec<Name>,
     pub params: Vec<Param>,
     pub returns: Option<TypeName>,
     /// Whether it returns a list of these.
@@ -131,6 +133,16 @@ pub struct Path {
 }
 
 impl Path {
+    /// The same as a value.
+    pub fn expr(&self) -> Expr {
+        let name = Expr { kind: ExprKind::Variable(self.name.text.clone()), span: self.name.span, depth: 0 };
+        self.fields.iter().fold(name, |object, field| Expr {
+            span: object.span.to(field.span),
+            depth: object.depth + 1,
+            kind: ExprKind::Field { object: Box::new(object), field: field.clone() },
+        })
+    }
+
     /// How the script writes its first fields, as in `name.a`.
     pub fn text(&self, fields: usize) -> String {
         self.name.text.clone() + &fields_text(&self.fields[..fields])
@@ -152,8 +164,10 @@ pub fn fields_text(fields: &[Name]) -> String {
 pub struct Place {
     pub path: Path,
     pub index: Option<Expr>,
-    /// Only for a list of lists, and only with an index.
+    /// Only for a list in a list, and only with an index.
     pub column: Option<Box<Expr>>,
+    /// The fields between the index and the column.
+    pub between: Vec<Name>,
     /// The ones after the index and column.
     pub fields: Vec<Name>,
 }
@@ -372,6 +386,12 @@ impl fmt::Display for BinaryOp {
 }
 
 impl BinaryOp {
+    /// Whether this is `<`, `>`, `<=` or `>=`.
+    pub fn is_order(self) -> bool {
+        use BinaryOp::{Greater, GreaterEqual, Less, LessEqual};
+        matches!(self, Greater | Less | GreaterEqual | LessEqual)
+    }
+
     /// The operator for a symbol, and how tightly it binds.
     pub fn from_symbol(symbol: &str) -> Option<(BinaryOp, u8)> {
         Some(match symbol {

@@ -39,7 +39,9 @@ pub struct Calculation {
 /// are lists in it. These are copied, so `moved(p);` does not change `p`, which is easy to forget.
 pub fn discarded(script: &Script) -> Vec<(String, Span, bool)> {
     let finder = Finder::new(script);
-    let is_own = |id: &VarId| matches!(script.variables[id.0].scope, Scope::Function(_) | Scope::Returned);
+    let is_own = |id: &VarId| {
+        matches!(script.variables[id.0].scope, Scope::Function(_) | Scope::Returned | Scope::Passed)
+    };
     let is_useless = |function: usize| {
         let facts = &finder.functions[function];
         script.functions[function].returns_copy() && !facts.has_effects && facts.changes.iter().all(is_own)
@@ -96,7 +98,11 @@ pub fn timing(script: &Script, is_stage: bool) -> Timing {
             && match variable.scope {
                 Scope::Stage => true,
                 Scope::TopLevel => is_stage || others.any(|(_, facts)| facts.reads.contains(id)),
-                Scope::Event(_) | Scope::Function(_) | Scope::Placeholder(_) | Scope::Returned => false,
+                Scope::Event(_)
+                | Scope::Function(_)
+                | Scope::Placeholder(_)
+                | Scope::Returned
+                | Scope::Passed => false,
             }
     };
     let mut timing = Timing::default();
@@ -412,7 +418,8 @@ fn variables(value: Piece) -> Vec<VarId> {
 
 /// The variables and lists that a function gets to use directly.
 pub fn given(call: &Call) -> Vec<VarId> {
-    call.places.iter().flat_map(|place| &place.parts).copied().collect()
+    let own = call.passed.iter().map(|(own, _)| *own);
+    call.places.iter().flat_map(|place| &place.parts).copied().chain(own).collect()
 }
 
 /// Adds what a value reads without the functions that it calls.

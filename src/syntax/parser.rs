@@ -188,6 +188,16 @@ impl Parser {
     fn function(&mut self) -> Result<Function> {
         self.expect("fn")?;
         let name = self.expect_name("a function name")?;
+        let mut types = Vec::new();
+        if self.accept("<").is_some() {
+            loop {
+                types.push(self.expect_name("a name for a type, as in `<T>`")?);
+                if self.accept(",").is_none() {
+                    break;
+                }
+            }
+            self.expect(">")?;
+        }
         self.expect("(")?;
         let mut params = Vec::new();
         while self.accept(")").is_none() {
@@ -225,7 +235,7 @@ impl Parser {
             }
             self.expect("]")?;
         }
-        Ok(Function { name, params, returns, returns_list, stdcall, no_refresh, body: self.block()? })
+        Ok(Function { name, types, params, returns, returns_list, stdcall, no_refresh, body: self.block()? })
     }
 
     /// One parameter of a function, or one value that comes with a message.
@@ -688,7 +698,7 @@ impl Parser {
         let mut path = Path { name, fields: Vec::new() };
         let mut index = if self.at("[") { Some(self.index()?) } else { None };
         let mut column = if index.is_some() { self.column()? } else { None };
-        let mut fields = Vec::new();
+        let (mut between, mut fields) = (Vec::new(), Vec::new());
         while self.accept(".").is_some() {
             let field = self.field()?;
             if self.at("(") {
@@ -699,25 +709,24 @@ impl Parser {
                 None => path.fields.push(field),
             }
             if self.at("[") {
-                if index.is_some() {
-                    return self.nested_list(&fields[fields.len() - 1]);
+                if index.is_none() {
+                    index = Some(self.index()?);
+                    column = self.column()?;
+                    continue;
                 }
-                index = Some(self.index()?);
-                column = self.column()?;
+                if column.is_some() {
+                    return fail(self.peek().span, TOO_MANY_LEVELS);
+                }
+                between = std::mem::take(&mut fields);
+                column = Some(Box::new(self.index()?));
+                if self.at("[") {
+                    return fail(self.peek().span, TOO_MANY_LEVELS);
+                }
             }
         }
         let is_variable = index.is_none() && path.fields.is_empty();
         let (op, value) = self.assigned(if is_variable { "`=` or `(`" } else { "`=`" })?;
-        Ok(StmtKind::Assign { place: Place { path, index, column, fields }, op, value })
-    }
-
-    /// The error for `list[0].field[0]` and the like.
-    fn nested_list<T>(&self, field: &Name) -> Result<T> {
-        let message = format!(
-            "`{}` cannot be a list, because the items of a list never have fields that are lists",
-            field.text
-        );
-        fail(self.peek().span, message)
+        Ok(StmtKind::Assign { place: Place { path, index, column, between, fields }, op, value })
     }
 
     /// A statement such as `x.f();` or `f().g();`, which starts at this token. Only the last part shows what it is.
@@ -902,18 +911,6 @@ impl Parser {
 
     /// The item of `list` with the number that comes next.
     fn item_of(&mut self, list: Expr) -> Result<Expr> {
-        let mut inner = &list;
-        while let ExprKind::Field { object, field } = &inner.kind {
-            if matches!(object.kind, ExprKind::Item { .. }) {
-                return self.nested_list(field);
-            }
-            inner = object;
-        }
-        if let ExprKind::Item { list: outer, .. } = &list.kind
-            && matches!(outer.kind, ExprKind::Item { .. })
-        {
-            return fail(self.peek().span, TOO_MANY_LEVELS);
-        }
         let index = self.index()?;
         let (start, depth) = (list.span, index.depth.max(list.depth));
         let kind = ExprKind::Item { list: Box::new(list), index: Box::new(index) };
@@ -1140,8 +1137,12 @@ mod tests {
             parse("x = a.b[1].c + a.b.c[d.e[0]]; a.b[1] = 2; a.b.c[1].d.e += 2; a.b[0].c(); a.b.c();")
                 .is_ok()
         );
-        for nested in ["x = a[0].b[1];", "a[0].b[1] = 2;", "x = a[0][1].b.c[1];", "a.b[0].c.d[1]++;"] {
-            assert!(error(nested).contains("cannot be a list, because"), "{nested}");
+        // For the letters of texts.
+        assert!(parse("x = a[0].b[1] + a[0][1].b.c[1] + a[0][1][2] + \"a\"[0];").is_ok());
+        // For lists in the items of lists.
+        assert!(parse("a[0].b[1] = 2; a.b[0].c.d[1].e++;").is_ok());
+        for nested in ["a[0][1].b[2] = 2;", "a[0].b[1][2] = 2;", "a[0][1][2] = 2;"] {
+            assert!(error(nested).contains("cannot have lists in them"), "{nested}");
         }
         assert!(error("x = a.;").starts_with("expected the name of a field"));
         assert!(error("a.x;").starts_with("expected `=`, found `;`"));
@@ -1151,7 +1152,7 @@ mod tests {
             parse("A[][] a = [[b]]; a[0][1].x = 1; a[0][1]++; x = a[0][1].x + f()[0] + [1, 2][a[0][1]];")
                 .is_ok()
         );
-        for three in ["x = a[0][1][2];", "a[0][1][2] = 1;", "num[][][] a = [];"] {
+        for three in ["a[0][1][2] = 1;", "num[][][] a = [];"] {
             assert!(error(three).contains("those cannot have lists in them"), "{three}");
         }
         assert!(error("a\nb = 1;").starts_with("expected `=` or `(`, found `b`"));

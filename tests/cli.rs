@@ -1461,3 +1461,70 @@ fn values_of_messages_are_variables_of_the_stage() {
     let json = read_sb3(path).0;
     assert_eq!(json["targets"][0]["broadcasts"], serde_json::json!({ "message:message1": "message1" }));
 }
+
+/// `cat.hp` reads a variable of the sprite `cat`.
+#[test]
+fn variables_of_other_sprites_have_to_exist() {
+    let first = |stage: &str, cat: &str| problems(stage, cat, "").into_iter().next();
+    let cat = "let hp = 5; num[] scores = [];";
+    assert_eq!(first("on started { if (cat.hp > 1) { stop_all(); } }", cat), None);
+    let error = |stage: &str, place: &str, message: &str| {
+        let found = first(stage, cat).unwrap_or_default();
+        assert!(found.starts_with(&format!("error: {place}: ")) && found.contains(message), "{found}");
+    };
+    error("on started { let a = cat.lives; }", "script.spc:1:26", "lives");
+    error("on started { let a = cat.scores[0]; }", "script.spc:1:22", "`cat.scores` is a list");
+    error("on started { cat.hp = 1; }", "script.spc:1:14", "cat");
+    error("let a = cat.hp;", "script.spc:1:9", "before anything runs");
+}
+
+#[test]
+fn values_of_clones_have_to_fit() {
+    let first = |stage: &str, cat: &str| problems(stage, cat, "").into_iter().next();
+    let taking = "on cloned(num id) { say(str(id)); }\n";
+    assert_eq!(first("", &format!("{taking}on started {{ create_clone(5); }}")), None);
+    assert_eq!(
+        first("", &format!("{taking}on started {{ create_clone(); }}")).unwrap(),
+        "error: cat/script.spc:2:14: `on cloned` takes `num`, but this gives it no values"
+    );
+    // The ones that come from outside of the sprite have none.
+    for stage in [
+        "on started { create_clone_of(\"cat\"); }",
+        "fn copy() { create_clone(); }",
+        "fn copy<T>(T a) { create_clone(); }",
+    ] {
+        let start = if stage.contains("<T>") { "on started { copy(1); }" } else { "on started { copy(); }" };
+        let start = if stage.starts_with("fn") { start } else { "" };
+        let found = first(stage, &format!("{taking}{start}")).unwrap_or_default();
+        assert!(found.starts_with("error: ") && found.contains("without values"), "{stage}: {found}");
+    }
+}
+
+/// A function for every type is checked once for each type, and for each sprite if it is the stage's.
+#[test]
+fn problems_in_functions_for_every_type_are_reported_once() {
+    let note = "fn note<T>(T a) { send(\"nobody\"); switch_backdrop(\"missing\"); }\n";
+    let calls = "on started { note(1); note(\"a\"); }";
+    let expected = |file: &str| {
+        vec![
+            format!("warning: {file}:1:24: \"nobody\" is sent, but no `on received(...)` waits for it"),
+            format!("warning: {file}:1:51: there is no backdrop \"missing\"; costumes has \"backdrop1\""),
+        ]
+    };
+    assert_eq!(problems(&format!("{note}{calls}"), "", ""), expected("script.spc"));
+    assert_eq!(problems("", &format!("{note}{calls}"), ""), expected("cat/script.spc"));
+    assert_eq!(problems(note, calls, ""), expected("script.spc"));
+    assert_eq!(problems(note, "", "").len(), 1);
+
+    // What is wrong for one type is shown where a sprite uses it.
+    let found =
+        problems("fn double<T>(T a) -> num { return a * 2; }", "on started { let a = double(\"x\"); }", "");
+    assert!(found[0].starts_with("error: cat/script.spc:1:22: `double` in the stage's script"), "{found:?}");
+
+    let send = "// The same file for all of them.\nfn hit<T>(T a) { send(\"hit\", a); }";
+    let found = problems(send, "on started { hit(1); }", "on received(\"hit\", str by) { say(by); }");
+    assert!(found[0].contains("script.spc:2:23: this sends") && !found[0].contains("cat"), "{found:?}");
+    let copy = "// The same file for all of them.\nfn copy<T>(T a) { create_clone_of(\"dog\"); }";
+    let found = problems(copy, "on started { copy(1); }", "on cloned(num id) { say(str(id)); }");
+    assert!(found[0].starts_with("error: script.spc:2:35: this creates a clone"), "{found:?}");
+}

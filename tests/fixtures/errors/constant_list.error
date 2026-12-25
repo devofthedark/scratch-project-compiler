@@ -1,1 +1,1 @@
-1:11: a constant cannot have a list in it; use a variable, which starts from the list
+1:24: `a` is a variable, and this has to be known before anything runs

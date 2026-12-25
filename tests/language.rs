@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use serde_json::{Map, Value};
 use spc::codegen::{self, AssetNames, BlockIds, Start};
 use spc::lower::Stage;
+use spc::sema::Sprites;
 
 /// The `.spc` files of a fixture folder, with the text of the matching `.{expected}` file.
 fn fixtures(folder: &str, expected: &str) -> Vec<(String, String, String)> {
@@ -41,7 +42,7 @@ fn compile_with(source: &str, names: &AssetNames) -> Result<Map<String, Value>, 
 fn compile_here(source: &str, names: &AssetNames) -> Result<Map<String, Value>, String> {
     let nothing = Stage::default();
     let stage = (!source.starts_with("// stage")).then_some(&nothing);
-    let (program, _) = spc::compile_script(source, ".", stage).map_err(|e| {
+    let (program, _) = spc::compile_script(source, ".", stage, &Sprites::default()).map_err(|e| {
         let (line, column) = e.position(source);
         format!("{line}:{column}: {}", e.message)
     })?;
@@ -103,11 +104,16 @@ fn compiler_variables_of_sprites_and_the_stage_have_different_names() {
     let names = |program: &spc::lower::Program| -> BTreeSet<String> {
         program.variables.iter().map(|variable| variable.name.clone()).collect()
     };
-    let (stage, shared) = spc::compile_script(&source("a"), ".", None).unwrap();
+    let (stage, shared) = spc::compile_script(&source("a"), ".", None, &Sprites::default()).unwrap();
     let taken = names(&stage);
     assert!(taken.contains("return value") && taken.contains("temp 1"), "{taken:?}");
-    let (sprite, _) =
-        spc::compile_script(&source("b"), "cat", Some(&Stage { shared, taken: taken.clone() })).unwrap();
+    let (sprite, _) = spc::compile_script(
+        &source("b"),
+        "cat",
+        Some(&Stage { shared, taken: taken.clone() }),
+        &Sprites::default(),
+    )
+    .unwrap();
     let own = names(&sprite);
     assert!(own.contains("cat.return value") && own.contains("cat.temp 1"), "{own:?}");
     assert!(own.is_disjoint(&taken), "{own:?} {taken:?}");
@@ -119,12 +125,14 @@ fn sprites_share_the_structs_of_the_stage() {
     let source = "struct Point { num x; num y; } struct Marker { Point at; } \
                   Point place = Point(1, 2); Point[] path = [Point(3, 4)]; Marker other = Marker(place);";
     // The last value is not written out.
-    assert!(spc::compile_script(source, ".", None).is_err());
+    assert!(spc::compile_script(source, ".", None, &Sprites::default()).is_err());
     let source = source.replace("Marker(place)", "Marker(Point(5, 6))");
     let compile = |sprite: &str| {
-        let (_, shared) = spc::compile_script(&source, ".", None).unwrap();
+        let (_, shared) = spc::compile_script(&source, ".", None, &Sprites::default()).unwrap();
         let stage = Stage { shared, taken: BTreeSet::new() };
-        spc::compile_script(sprite, "cat", Some(&stage)).map(|(program, _)| program).map_err(|e| e.message)
+        spc::compile_script(sprite, "cat", Some(&stage), &Sprites::default())
+            .map(|(program, _)| program)
+            .map_err(|e| e.message)
     };
     let program = compile(
         "struct Line { Point from; Point to; } on started { \

@@ -22,19 +22,34 @@ pub mod syntax;
 pub const LIBRARY: &str = include_str!("library.spc");
 
 /// Compiles the script of one target. `name` is the sprite's name, or `.` for the stage. `stage` is what a sprite
-/// needs to know about the stage, and nothing for the stage itself.
+/// needs to know about the stage, and nothing for the stage itself. `sprites` has the variables of all sprites.
 ///
 /// Also returns what the script shares with other targets if it is the stage's.
 pub fn compile_script(
     source: &str,
     name: &str,
     stage: Option<&lower::Stage>,
+    sprites: &sema::Sprites,
 ) -> diagnostics::Result<(lower::Program, sema::Shared)> {
     let items = syntax::parser::parse(source)?;
     let library = syntax::parser::parse(LIBRARY).expect("the library is valid");
-    let script = sema::check(&items, &library, stage.map(|stage| &stage.shared))?;
+    let script = sema::check(&items, &library, stage.map(|stage| &stage.shared), sprites)?;
     let nothing = lower::Stage::default();
     Ok((lower::lower(&script, name, stage.unwrap_or(&nothing))?, script.shared))
+}
+
+/// What the script of a target declares outside every function and `on` block. Finds the errors in that, but in nothing
+/// else.
+pub fn declarations(source: &str, stage: Option<&sema::Shared>) -> diagnostics::Result<sema::Shared> {
+    let mut items = syntax::parser::parse(source)?;
+    items.retain(|item| {
+        matches!(
+            item,
+            syntax::ast::Item::Struct(_) | syntax::ast::Item::Enum(_) | syntax::ast::Item::Statement(_)
+        )
+    });
+    let library = syntax::parser::parse(LIBRARY).expect("the library is valid");
+    Ok(sema::check(&items, &library, stage, &sema::Sprites::default())?.shared)
 }
 
 /// Runs `work` with enough stack for the deepest program the parser accepts.

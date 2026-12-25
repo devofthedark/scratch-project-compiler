@@ -1,0 +1,1 @@
+2:27: the items of `all` have lists in them, so `contains` cannot compare them; look for the value of one field, as in `contains(all.hp, ...)`, or use `for (let item in all) { }`

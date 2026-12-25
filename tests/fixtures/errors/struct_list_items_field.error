@@ -1,1 +1,1 @@
-2:15: the items of a list cannot have lists in them, and a `Two` has one
+2:29: the items of a list can have lists in them, but those cannot have any more, and `bags` in `Shop` does

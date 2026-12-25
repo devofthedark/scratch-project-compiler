@@ -1,1 +1,1 @@
-2:7: the items of a list cannot have lists in them, and a `Bag` has one
+2:1: the lists in a list cannot have items with lists in them, and a `Bag` has one

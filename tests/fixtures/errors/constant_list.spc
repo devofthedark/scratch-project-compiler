@@ -1,1 +1,1 @@
-const A = [1, 2]; on started { }
+let a = [1]; const A = a; on started { }

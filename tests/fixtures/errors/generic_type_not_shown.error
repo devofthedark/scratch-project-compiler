@@ -1,0 +1,1 @@
+1:6: nothing would show what `T` is; it has to be the type of a parameter, as in `fn f<T>(T[] list)`
