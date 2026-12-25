@@ -1,0 +1,1 @@
+2:22: a Bag is a struct, which cannot be used here; use one of its fields, as in `bag.gold`

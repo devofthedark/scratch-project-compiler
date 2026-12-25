@@ -1,0 +1,1 @@
+2:14: `bag.items` is a list; change one item with `bag.items[0] = ...`, or use `clear(bag.items)` and `add(bag.items, ...)`

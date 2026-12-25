@@ -1,65 +1,50 @@
-define "around %s" (angle)
-  data_setvariableto VALUE=10 VARIABLE=size
-  data_setvariableto VALUE=(operator_multiply NUM1=(operator_mathop NUM=@angle OPERATOR="cos") NUM2=$size) VARIABLE=return value
-  data_setvariableto VALUE=$size VARIABLE=return value 2
+define "copy bag.marks to old.marks" () at once
+  data_deletealloflist LIST=old.marks
+  data_setvariableto VALUE=1 VARIABLE=copied position
+  control_repeat_until CONDITION=(operator_gt OPERAND1=$copied position OPERAND2=(data_lengthoflist LIST=bag.marks))
+    data_addtolist ITEM=(data_itemoflist INDEX=$copied position LIST=bag.marks) LIST=old.marks
+    data_changevariableby VALUE=1 VARIABLE=copied position
+define "copy bag.slots to old.slots" () at once
+  data_deletealloflist LIST=old.slots.name
+  data_deletealloflist LIST=old.slots.count
+  data_setvariableto VALUE=1 VARIABLE=copied position
+  control_repeat_until CONDITION=(operator_gt OPERAND1=$copied position OPERAND2=(data_lengthoflist LIST=bag.slots.name))
+    data_addtolist ITEM=(data_itemoflist INDEX=$copied position LIST=bag.slots.name) LIST=old.slots.name
+    data_addtolist ITEM=(data_itemoflist INDEX=$copied position LIST=bag.slots.count) LIST=old.slots.count
+    data_changevariableby VALUE=1 VARIABLE=copied position
+define "copy old.marks to bag.marks" () at once
+  data_deletealloflist LIST=bag.marks
+  data_setvariableto VALUE=1 VARIABLE=copied position
+  control_repeat_until CONDITION=(operator_gt OPERAND1=$copied position OPERAND2=(data_lengthoflist LIST=old.marks))
+    data_addtolist ITEM=(data_itemoflist INDEX=$copied position LIST=old.marks) LIST=bag.marks
+    data_changevariableby VALUE=1 VARIABLE=copied position
+define "drop %s" (index)
+  data_deleteoflist INDEX=(operator_add NUM1=@index NUM2=1) LIST=bag.slots.name
+  data_deleteoflist INDEX=(operator_add NUM1=@index NUM2=1) LIST=bag.slots.count
 event_whenflagclicked
-  data_deletealloflist LIST=enemies.pos.x
-  data_addtolist ITEM=1 LIST=enemies.pos.x
-  data_addtolist ITEM=3 LIST=enemies.pos.x
-  data_deletealloflist LIST=enemies.pos.y
-  data_addtolist ITEM=2 LIST=enemies.pos.y
-  data_addtolist ITEM=4 LIST=enemies.pos.y
-  data_deletealloflist LIST=enemies.name
-  data_addtolist ITEM="bat" LIST=enemies.name
-  data_addtolist ITEM="rat" LIST=enemies.name
-  data_deletealloflist LIST=points.x
-  data_deletealloflist LIST=points.y
-  data_setvariableto VALUE=0 VARIABLE=i
-  data_addtolist ITEM=1 LIST=points.x
-  data_addtolist ITEM=2 LIST=points.y
-  procedures_call "around %s" arg_0=30
-  data_addtolist ITEM=$return value LIST=points.x
-  data_addtolist ITEM=$return value 2 LIST=points.y
-  data_setvariableto VALUE=(data_lengthoflist LIST=points.x) VARIABLE=temp 1
-  data_addtolist ITEM=(data_lengthoflist LIST=points.x) LIST=points.x
-  data_addtolist ITEM=$temp 1 LIST=points.y
-  data_setvariableto VALUE=(operator_add NUM1=(operator_random FROM=0 TO=1) NUM2=1) VARIABLE=temp 1
-  data_insertatlist INDEX=$temp 1 ITEM=(data_itemoflist INDEX=(operator_add NUM1=$i NUM2=1) LIST=enemies.pos.x) LIST=points.x
-  data_insertatlist INDEX=$temp 1 ITEM=(data_itemoflist INDEX=(operator_add NUM1=$i NUM2=1) LIST=enemies.pos.y) LIST=points.y
-  data_setvariableto VALUE=(operator_add NUM1=(data_itemoflist INDEX=1 LIST=points.y) NUM2=1) VARIABLE=temp 1
-  data_deleteoflist INDEX=$temp 1 LIST=points.x
-  data_deleteoflist INDEX=$temp 1 LIST=points.y
-  data_deleteoflist INDEX=(operator_add NUM1=$i NUM2=1) LIST=points.x
-  data_deleteoflist INDEX=(operator_add NUM1=$i NUM2=1) LIST=points.y
-  data_setvariableto VALUE=(data_itemoflist INDEX=1 LIST=points.x) VARIABLE=temp 1
-  data_replaceitemoflist INDEX=1 ITEM=(data_itemoflist INDEX=1 LIST=points.y) LIST=points.x
-  data_replaceitemoflist INDEX=1 ITEM=$temp 1 LIST=points.y
-  procedures_call "around %s" arg_0=60
-  data_setvariableto VALUE=$return value VARIABLE=temp 2
-  data_setvariableto VALUE=$return value 2 VARIABLE=temp 3
-  data_setvariableto VALUE=(operator_add NUM1=(operator_add NUM1=$i NUM2=1) NUM2=1) VARIABLE=temp 1
-  data_replaceitemoflist INDEX=$temp 1 ITEM=$temp 2 LIST=points.x
-  data_replaceitemoflist INDEX=$temp 1 ITEM=$temp 3 LIST=points.y
-  procedures_call "around %s" arg_0=90
-  data_setvariableto VALUE=$return value VARIABLE=temp 2
-  data_setvariableto VALUE=$return value 2 VARIABLE=temp 3
-  data_setvariableto VALUE=(operator_add NUM1=(operator_random FROM=0 TO=1) NUM2=1) VARIABLE=temp 1
-  data_replaceitemoflist INDEX=$temp 1 ITEM=$temp 2 LIST=points.x
-  data_replaceitemoflist INDEX=$temp 1 ITEM=$temp 3 LIST=points.y
-  data_replaceitemoflist INDEX=2 ITEM=(operator_add NUM1=(data_itemoflist INDEX=2 LIST=points.x) NUM2=2) LIST=points.x
-  data_replaceitemoflist INDEX=1 ITEM=(operator_join STRING1=(data_itemoflist INDEX=1 LIST=enemies.name) STRING2="!") LIST=enemies.name
-  data_replaceitemoflist INDEX=(operator_add NUM1=$i NUM2=1) ITEM=(data_itemoflist INDEX=(data_lengthoflist LIST=points.x) LIST=points.x) LIST=enemies.pos.x
-  data_replaceitemoflist INDEX=(operator_add NUM1=$i NUM2=1) ITEM=(data_itemoflist INDEX=(data_lengthoflist LIST=points.x) LIST=points.y) LIST=enemies.pos.y
-  data_setvariableto VALUE=(operator_add NUM1=(operator_random FROM=0 TO=1) NUM2=1) VARIABLE=temp 1
-  data_setvariableto VALUE=(data_itemoflist INDEX=$temp 1 LIST=enemies.pos.x) VARIABLE=enemy.pos.x
-  data_setvariableto VALUE=(data_itemoflist INDEX=$temp 1 LIST=enemies.pos.y) VARIABLE=enemy.pos.y
-  data_setvariableto VALUE=(data_itemoflist INDEX=$temp 1 LIST=enemies.name) VARIABLE=enemy.name
-  data_setvariableto VALUE=(operator_add NUM1=(operator_add NUM1=(operator_multiply NUM1=$i NUM2=2) NUM2=1) NUM2=1) VARIABLE=temp 1
-  data_setvariableto VALUE=(data_itemoflist INDEX=$temp 1 LIST=enemies.pos.x) VARIABLE=enemy.pos.x
-  data_setvariableto VALUE=(data_itemoflist INDEX=$temp 1 LIST=enemies.pos.y) VARIABLE=enemy.pos.y
-  data_setvariableto VALUE=(data_itemoflist INDEX=$temp 1 LIST=enemies.name) VARIABLE=enemy.name
-  looks_say MESSAGE=(data_itemoflist INDEX=(operator_add NUM1=(operator_random FROM=0 TO=1) NUM2=1) LIST=enemies.name)
-  looks_say MESSAGE=(data_lengthoflist LIST=enemies.pos.x)
-  data_deletealloflist LIST=enemies.pos.x
-  data_deletealloflist LIST=enemies.pos.y
-  data_deletealloflist LIST=enemies.name
+  data_deletealloflist LIST=bag.slots.name
+  data_addtolist ITEM="rope" LIST=bag.slots.name
+  data_deletealloflist LIST=bag.slots.count
+  data_addtolist ITEM=1 LIST=bag.slots.count
+  data_setvariableto VALUE=5 VARIABLE=bag.gold
+  data_deletealloflist LIST=bag.marks
+  data_addtolist ITEM="map" LIST=bag.slots.name
+  data_addtolist ITEM=1 LIST=bag.slots.count
+  data_replaceitemoflist INDEX=1 ITEM=(operator_add NUM1=(data_itemoflist INDEX=1 LIST=bag.slots.count) NUM2=1) LIST=bag.slots.count
+  procedures_call "drop %s" arg_0=(operator_subtract NUM1=(data_lengthoflist LIST=bag.slots.name) NUM2=1)
+  procedures_call "copy bag.slots to old.slots"
+  procedures_call "copy bag.marks to old.marks"
+  data_setvariableto VALUE=$bag.gold VARIABLE=old.gold
+  data_deletealloflist LIST=bag.slots.name
+  data_deletealloflist LIST=bag.slots.count
+  procedures_call "copy old.marks to bag.marks"
+  data_setvariableto VALUE=1 VARIABLE=bag.gold
+  data_setvariableto VALUE=(data_itemoflist INDEX=1 LIST=bag.slots.name) VARIABLE=temp 1
+  data_setvariableto VALUE=(data_itemoflist INDEX=1 LIST=bag.slots.count) VARIABLE=temp 2
+  data_setvariableto VALUE=(data_lengthoflist LIST=bag.marks) VARIABLE=temp 3
+  data_deletealloflist LIST=bag.slots.name
+  data_deletealloflist LIST=bag.slots.count
+  data_addtolist ITEM=$temp 1 LIST=bag.slots.name
+  data_addtolist ITEM=$temp 2 LIST=bag.slots.count
+  data_deletealloflist LIST=bag.marks
+  data_setvariableto VALUE=$temp 3 VARIABLE=bag.gold

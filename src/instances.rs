@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostics::{Result, Span, fail};
 use crate::sema::{
-    Call, Expr, Function, FunctionBody, FunctionId, Hook, Operand, Place, Scope, Script, Shared, Stmt,
-    StructValue, Type, VarId, Variable,
+    Call, Expr, Function, FunctionBody, FunctionId, Hook, Operand, Place, Scope, Script, Shared, Source,
+    Stmt, Stored, StructValue, Type, VarId, Variable,
 };
 use crate::syntax::ast::BinaryOp;
 
@@ -346,6 +346,16 @@ fn in_statement(statement: &mut Stmt, change: &mut impl Change) {
         Stmt::Set(ids, value, _) | Stmt::Add(ids, value) => {
             ids.iter_mut().for_each(|id| change.variable(id));
             in_operand(value, change);
+        }
+        Stmt::Store(stored) => {
+            for Stored { ids, value } in stored {
+                ids.iter_mut().for_each(|id| change.variable(id));
+                match value {
+                    Source::Value(value) => in_operand(value, change),
+                    Source::Items(items) => items.iter_mut().for_each(|item| in_operand(item, change)),
+                    Source::List(lists) => lists.iter_mut().for_each(|id| change.variable(id)),
+                }
+            }
         }
         Stmt::Change(id, value, _) => {
             change.variable(id);

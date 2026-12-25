@@ -276,7 +276,7 @@ on started {
   `Enemy("bat")` has 10 `hp`, and `Enemy("rat", hp: 5)` has 5. The value has to be written out, such as `0`, `"hi"` or
   `Point(0, 0)`.
 - Declare structs outside every `{ }`, and above the code that uses them. If the stage declares one, every sprite can use
-  it too. A struct can have others in it, but not itself and no lists.
+  it too. A struct can have others in it, but not itself. It can also have [lists](#lists-in-structs).
 - A struct cannot have the name of a built-in function, such as `size`.
 - Setting a variable to a struct, or giving one to a function, makes a copy. Changing the copy does not change the
   original. A function that should change a struct can return the new one, as in `p = moved(p);`, or
@@ -289,7 +289,7 @@ on started {
   Comparing a struct with anything else is an error.
 - `str(player)` turns a struct into text that looks like it does in a script, as in `Player(Point(0, 0), "Ann")`. `say`,
   `think`, `say_for` and `think_for` also take a struct and show the same, which helps to find mistakes.
-- A struct has at most 100 values, counting the ones of the structs in it. `[stdcall]` functions cannot take or
+- A struct has at most 100 values and lists, counting the ones of the structs in it. `[stdcall]` functions cannot take or
   return one.
 - Scratch has no structs, so the editor shows a variable for each value, such as `player.pos.x`. A function has an input
   for each value too, and leaves the ones it returns in `return value`, `return value 2` and so on.
@@ -336,7 +336,8 @@ every number is one higher. The letters of a text also start at 1, as in `letter
   gets the list itself and not a copy, so `add(list, ...)` in the function changes `enemies`. Scratch cannot give lists
   to a custom block, so the editor shows one for each list, such as `weakest (enemies)` and `weakest (pets)`.
 - A function with lists that calls itself has to pass on the same lists. `[stdcall]` functions cannot take any.
-- A list cannot be copied, compared or returned by a function. Instead of returning one, take a list and change it.
+- A list cannot be copied, compared or returned by a function, except for copies of
+  [structs with lists in them](#lists-in-structs). Instead of returning one, take a list and change it.
 - A function that calls itself cannot create a list, but can use one from outside.
 - A list holds at most 200,000 items. Adding more does nothing.
 - A list of structs works the same way, and `enemies[0].hp -= 1` changes one field of an item. The editor shows a
@@ -346,6 +347,38 @@ every number is one higher. The letters of a text also start at 1, as in `letter
 - To look for one field, write it behind the list: `index_of(enemies.name, "Bo")` is the number of the first enemy with
   that name, or -1. The field can be a struct too, as in `contains(enemies.pos, Point(0, 0))`. Only `contains` and
   `index_of` can do this.
+
+### Lists in structs
+
+A field of a struct can be a list:
+
+```
+struct Slot { str name; num count; }
+struct Bag { Slot[] slots = []; num gold = 0; }
+
+Bag bag = Bag([Slot("rope", 1)], 5);
+
+fn buy(ref Bag bag, str name, num price) {
+    bag.gold -= price;
+    bag.slots.add(Slot(name, 1));
+}
+
+on started {
+    bag.buy("map", 3);
+    bag.slots[0].count += 1;
+    say(bag.slots[length(bag.slots) - 1].name);
+}
+```
+
+- Everything that works with a list also works with `bag.slots`, such as `add`, `contains(bag.slots.name, "map")`, and
+  giving it to a function that takes a `Slot[]`.
+- When you create the struct, write the items there, or the name of a list to copy, as in `Bag(old_slots, 5)`.
+- `let old = bag;` copies the lists too, and so does `bag = old;`. For that, the editor shows a custom block that goes
+  through the items one by one, such as `copy bag.slots to old.slots`.
+- A function has to take such a struct [with `ref`](#functions-that-change-what-they-are-given), and cannot return one.
+  Two of them cannot be compared or turned into text, but their fields can.
+- The items of a list cannot have lists in them, so there is no `Bag[]`.
+- A function that calls itself cannot create one, as with other lists.
 
 ## Scratch blocks
 

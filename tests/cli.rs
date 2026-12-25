@@ -734,6 +734,24 @@ fn copies_that_functions_change_are_used() {
     assert_eq!(problems(&stage("let e = all[0]; lost(e); hurt(e); e.hp = 3;"), "", ""), [lost, after]);
 }
 
+/// The same goes for structs with lists in them, which are set in another way.
+#[test]
+fn changes_to_copies_of_structs_with_lists_are_reported() {
+    let stage = |body: &str| {
+        format!(
+            "struct Bag {{ num[] items; num gold; }} Bag bag = Bag([], 1);\n\
+             on started {{ {body} }}\n"
+        )
+    };
+    let lost = "warning: script.spc:2:27: `b` is a copy of `bag`, and nothing uses this change to it; to keep the \
+        change, add `bag = b;` after it";
+    assert_eq!(problems(&stage("let b = bag; b.gold = 2;"), "", ""), [lost]);
+    let nothing: [&str; 0] = [];
+    assert_eq!(problems(&stage("let b = bag; b.gold = 2; bag = b;"), "", ""), nothing);
+    // This only starts from some of the same values.
+    assert_eq!(problems(&stage("let b = Bag([], bag.gold); b.gold = 2;"), "", ""), nothing);
+}
+
 /// Setting a variable to a struct copies it, so changing a field of the variable is not enough.
 #[test]
 fn changes_to_copies_that_nothing_uses_are_reported() {

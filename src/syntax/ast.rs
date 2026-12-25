@@ -28,13 +28,23 @@ pub enum TypeName {
     Struct(Name),
 }
 
+impl TypeName {
+    /// Where the name of a struct is.
+    pub fn span(&self) -> Option<Span> {
+        match self {
+            TypeName::Plain(_) => None,
+            TypeName::Struct(name) => Some(name.span),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Item {
     Struct(Struct),
     Function(Function),
     Event(Event),
     /// Only declarations of variables are allowed here, which is checked later to give a better error.
-    Statement(Stmt),
+    Statement(Box<Stmt>),
 }
 
 /// `struct name { fields }`
@@ -49,6 +59,8 @@ pub struct Struct {
 pub struct Field {
     pub name: Name,
     pub ty: TypeName,
+    /// Whether it is a list of these, as in `num[] scores;`.
+    pub is_list: bool,
     pub default: Option<Expr>,
 }
 
@@ -88,11 +100,35 @@ pub struct Param {
     pub is_ref: bool,
 }
 
-/// What an assignment changes: `name`, `name[index]`, or a field of either, as in `name[index].a.b`.
+/// `name`, or a field of it, as in `name.a.b`.
+#[derive(Debug, Clone)]
+pub struct Path {
+    pub name: Name,
+    pub fields: Vec<Name>,
+}
+
+impl Path {
+    /// How the script writes its first fields, as in `name.a`.
+    pub fn text(&self, fields: usize) -> String {
+        self.name.text.clone() + &fields_text(&self.fields[..fields])
+    }
+
+    pub fn span(&self) -> Span {
+        self.fields.last().map_or(self.name.span, |field| self.name.span.to(field.span))
+    }
+}
+
+/// How the script writes these behind something, as in `.a.b`.
+pub fn fields_text(fields: &[Name]) -> String {
+    fields.iter().map(|field| format!(".{}", field.text)).collect()
+}
+
+/// What an assignment changes: `path`, `path[index]`, or a field of that, as in `path[index].a.b`.
 #[derive(Debug, Clone)]
 pub struct Place {
-    pub name: Name,
+    pub path: Path,
     pub index: Option<Expr>,
+    /// The ones after the index.
     pub fields: Vec<Name>,
 }
 
@@ -163,17 +199,36 @@ pub struct Expr {
     pub depth: usize,
 }
 
+impl Expr {
+    /// The path that this is, if it is one.
+    pub fn path(&self) -> Option<Path> {
+        let mut fields = Vec::new();
+        let mut inner = self;
+        while let ExprKind::Field { object, field } = &inner.kind {
+            fields.push(field.clone());
+            inner = object;
+        }
+        fields.reverse();
+        match &inner.kind {
+            ExprKind::Variable(text) => {
+                Some(Path { name: Name { text: text.clone(), span: inner.span }, fields })
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     Number(f64),
     Text(String),
     Bool(bool),
     Variable(String),
-    /// `[a, b, c]`, which is only allowed where a list is declared.
+    /// `[a, b, c]`, which is only allowed where a list is declared, or for the field of a new struct.
     List(Vec<Expr>),
     /// `list[index]`
     Item {
-        list: Name,
+        list: Path,
         index: Box<Expr>,
     },
     /// `object.field`

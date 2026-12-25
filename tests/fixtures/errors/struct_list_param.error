@@ -1,0 +1,1 @@
+2:10: a `Bag` has a list in it, which a function cannot get a copy of; take it as `ref Bag b`

@@ -1,1 +1,1 @@
-2:23: the items of a list outside an `on` block have to be written out
+2:13: a variable outside an `on` block has to start from a written-out value

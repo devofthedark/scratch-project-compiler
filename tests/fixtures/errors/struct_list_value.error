@@ -1,0 +1,1 @@
+2:22: `bag.items` is a list, which cannot be used as a value; use one of its items, as in `bag.items[0]`

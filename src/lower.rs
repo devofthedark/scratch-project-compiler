@@ -26,7 +26,7 @@ use crate::lost::{self, LostChange};
 use crate::optimize;
 use crate::sema::{
     self, Call, Case, Event, Expr, FunctionBody, FunctionId, Hook, Initial, NameKind, NameUse, Operand,
-    Piece, Scope, Script, Search, Shared, SlotKind, Stmt, StructValue, Type, VarId,
+    Piece, Scope, Script, Search, Shared, SlotKind, Source, Stmt, Stored, StructValue, Type, VarId,
 };
 use crate::syntax::ast::{BinaryOp, number_text};
 use crate::syntax::parser::MAX_EXPR_DEPTH;
@@ -253,6 +253,7 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
         results: vec![names.compiler("return value", Owner::Target, "", false)],
         names,
         searches: BTreeMap::new(),
+        copiers: BTreeMap::new(),
         comparisons: BTreeMap::new(),
         event: 0,
         function: None,
@@ -347,6 +348,7 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
         return Err(Diagnostic { span: first_call.unwrap_or(error.span), ..error });
     }
     procedures.extend(std::mem::take(&mut lowerer.searches).into_values());
+    procedures.extend(std::mem::take(&mut lowerer.copiers).into_values());
     procedures.extend(std::mem::take(&mut lowerer.comparisons).into_values());
     optimize::drop_uncalled(&mut procedures, &scripts);
     let mut initial = BTreeMap::new();
@@ -674,6 +676,8 @@ struct Lowerer<'a> {
     names: Names<'a>,
     /// Custom blocks that look for a text or struct in a list, by list and script. Structs have several lists.
     searches: BTreeMap<(Vec<VarRef>, usize), Procedure>,
+    /// Custom blocks that copy lists, by what they copy, where to, and script.
+    copiers: BTreeMap<(Vec<VarRef>, Vec<VarRef>, usize), Procedure>,
     /// Custom blocks that find out whether two texts are the same, by script.
     comparisons: BTreeMap<usize, Procedure>,
     /// The script that the current code is for, by position.
@@ -745,6 +749,7 @@ impl Lowerer<'_> {
                 let variables = self.variables(variables);
                 self.write_together(&variables, values, out, Block::Set);
             }
+            Stmt::Store(stored) => self.store(stored, params, out),
             Stmt::Change(variable, value, _) => {
                 let value = self.last_expr(value, params, out);
                 out.push(Block::Change(self.variable(*variable), value));
@@ -1221,16 +1226,8 @@ impl Lowerer<'_> {
         block: impl Fn(VarRef, Value) -> Block,
     ) {
         debug_assert_eq!(targets.len(), values.len());
-        for (index, value) in values.iter_mut().enumerate().skip(1) {
-            let mut reads = BTreeSet::new();
-            collect_reads(value, &mut reads);
-            // By the time this one is needed, the blocks before it have changed what it reads.
-            let is_changed = targets[..index].iter().any(|target| reads.contains(target));
-            if is_changed || contains_hook(value, &|hook| blocks::pauses(&hook.opcode)) {
-                let temporary = self.temporary();
-                let value = std::mem::replace(value, Value::Variable(temporary.clone()));
-                out.push(Block::Set(temporary, value));
-            }
+        for (index, value) in values.iter_mut().enumerate() {
+            self.keep(value, &targets[..index], out);
         }
         for (target, value) in targets.iter().zip(values) {
             // Often only some of the values in a struct change.
@@ -1239,6 +1236,119 @@ impl Lowerer<'_> {
                 out.push(block(target.clone(), value));
             }
         }
+    }
+
+    /// Works out a value early if it would be different once the blocks before it have changed these, or if it would
+    /// let other scripts run between them.
+    fn keep(&mut self, value: &mut Value, changed: &[VarRef], out: &mut Vec<Block>) {
+        if changed.is_empty() {
+            return;
+        }
+        let mut reads = BTreeSet::new();
+        collect_reads(value, &mut reads);
+        let is_changed = changed.iter().any(|target| reads.contains(target));
+        if is_changed || contains_hook(value, &|hook| blocks::pauses(&hook.opcode)) {
+            let temporary = self.temporary();
+            let value = std::mem::replace(value, Value::Variable(temporary.clone()));
+            out.push(Block::Set(temporary, value));
+        }
+    }
+
+    /// Sets a struct with lists in it. As with others, all of it is worked out from what was there before.
+    fn store(&mut self, stored: &[Stored], params: &Params, out: &mut Vec<Block>) {
+        // The values of each part. For lists, these are the ones of all items.
+        let mut values = Vec::new();
+        for Stored { value, .. } in stored {
+            values.push(match value {
+                Source::Value(value) => self.operand(value, params, out),
+                Source::Items(items) => self.operands(items, params, out),
+                Source::List(_) => Vec::new(),
+            });
+        }
+        self.release_all(out);
+        let mut changed: Vec<VarRef> = Vec::new();
+        let mut writes = Vec::new();
+        let mut kept_lists = 0;
+        for (Stored { ids, value }, values) in stored.iter().zip(values) {
+            let targets = self.variables(ids);
+            match value {
+                Source::Value(_) => {
+                    for (target, mut value) in targets.into_iter().zip(values) {
+                        self.keep(&mut value, &changed, out);
+                        if !matches!(&value, Value::Variable(variable) if *variable == target) {
+                            changed.push(target.clone());
+                            writes.push(Block::Set(target, value));
+                        }
+                    }
+                }
+                Source::Items(_) => {
+                    changed.extend(targets.iter().cloned());
+                    writes.extend(targets.iter().cloned().map(Block::Clear));
+                    for (mut value, target) in values.into_iter().zip(targets.iter().cycle()) {
+                        self.keep(&mut value, &changed, out);
+                        writes.push(Block::Append(target.clone(), value));
+                    }
+                }
+                Source::List(sources) => {
+                    let sources = self.variables(sources);
+                    if sources == targets {
+                        continue;
+                    }
+                    if sources.iter().any(|source| changed.contains(source)) {
+                        let label = self.copies.owner(self.event).to_owned();
+                        let mut kept = Vec::new();
+                        for _ in &sources {
+                            kept_lists += 1;
+                            let purpose = format!("copied list {kept_lists}");
+                            let owner = Owner::Event(self.event);
+                            kept.push(self.names.compiler(&purpose, owner, &label, true));
+                        }
+                        out.push(self.copy_lists(&sources, &kept));
+                        writes.push(self.copy_lists(&kept, &targets));
+                        writes.extend(kept.into_iter().map(Block::Clear));
+                    } else {
+                        writes.push(self.copy_lists(&sources, &targets));
+                    }
+                    changed.extend(targets);
+                }
+            }
+        }
+        out.append(&mut writes);
+    }
+
+    /// A call to the custom block that replaces everything in some lists by what is in others. They belong together, so
+    /// the others are equally long.
+    fn copy_lists(&mut self, from: &[VarRef], to: &[VarRef]) -> Block {
+        let key = (from.to_vec(), to.to_vec(), self.event);
+        if !self.copiers.contains_key(&key) {
+            let owner = Owner::Event(self.event);
+            let at = self.names.compiler("copied position", owner, self.copies.owner(self.event), false);
+            let here = || Value::Variable(at.clone());
+            let mut body: Vec<Block> = to.iter().cloned().map(Block::Clear).collect();
+            body.push(Block::Set(at.clone(), Value::Number(1.0)));
+            let mut round: Vec<Block> = Vec::new();
+            for (from, to) in from.iter().zip(to) {
+                round.push(Block::Append(to.clone(), Value::Item(from.clone(), Box::new(here()))));
+            }
+            round.push(Block::Change(at.clone(), Value::Number(1.0)));
+            let is_past_end = operator(Operator::Greater, here(), Value::Length(from[0].clone()));
+            body.push(Block::RepeatUntil(is_past_end, round));
+            let name = |lists: &[VarRef]| match lists {
+                [list] => list.name.clone(),
+                _ => shared_path(&lists.iter().map(|list| list.name.as_str()).collect::<Vec<_>>()).to_owned(),
+            };
+            // Like for searches, scripts cannot share one.
+            let is_first = !self.copiers.keys().any(|(other, target, _)| other == from && target == to);
+            let suffix =
+                if is_first { String::new() } else { format!(" ({})", self.copies.labels[self.event]) };
+            let label = format!("copy {} to {}{suffix}", name(from), name(to));
+            let numbered = (2..).map(|number| format!("{label} {number}"));
+            let is_free = |label: &String| !self.copiers.values().any(|other| other.proccode == *label);
+            let proccode = std::iter::once(label.clone()).chain(numbered).find(is_free);
+            let proccode = proccode.expect("there are enough numbers");
+            self.copiers.insert(key.clone(), Procedure { proccode, params: Vec::new(), body, warp: true });
+        }
+        Block::Call { proccode: self.copiers[&key].proccode.clone(), args: Vec::new(), given: Vec::new() }
     }
 
     fn release_all(&mut self, out: &mut Vec<Block>) {
@@ -1596,6 +1706,14 @@ impl Lowerer<'_> {
             }
             Stmt::Update(_, index, _, value) => vec![index.into(), value.into()],
             Stmt::Fill(_, items) => items.iter().map(Piece::from).collect(),
+            Stmt::Store(stored) => {
+                let values = stored.iter().flat_map(|stored| match &stored.value {
+                    Source::Value(value) => std::slice::from_ref(value),
+                    Source::Items(items) => items,
+                    Source::List(_) => &[],
+                });
+                values.map(Piece::from).collect()
+            }
             Stmt::Call(call) => match &self.script.functions[call.function.0].body {
                 FunctionBody::Binding(hook) if checks_again(hook) => return false,
                 FunctionBody::Binding(hook) => {

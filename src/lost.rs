@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostics::Span;
 use crate::hints::{given, own_reads};
-use crate::sema::{Function, FunctionBody, Operand, Piece, Scope, Script, Stmt, StructValue, VarId};
+use crate::sema::{
+    Expr, Function, FunctionBody, Operand, Piece, Scope, Script, Source, Stmt, Stored, StructValue, VarId,
+};
 
 #[derive(Debug)]
 pub struct LostChange {
@@ -19,7 +21,7 @@ pub struct LostChange {
 }
 
 /// What a struct was copied from, as in the script.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Original {
     /// A variable or item, or a field of one. The number of an item is left out, as in `enemies[...].pos`.
     Place(String),
@@ -76,6 +78,20 @@ fn live_before(
                     });
                 }
                 own_reads(value.into(), &mut live);
+            }
+            Stmt::Store(stored) => {
+                for id in stored.iter().flat_map(|stored| &stored.ids) {
+                    live.remove(id);
+                }
+                for Stored { value, .. } in stored {
+                    match value {
+                        Source::Value(value) => own_reads(value.into(), &mut live),
+                        Source::Items(items) => {
+                            items.iter().for_each(|item| own_reads(item.into(), &mut live));
+                        }
+                        Source::List(lists) => live.extend(lists),
+                    }
+                }
             }
             Stmt::Change(id, value, field) => {
                 changes(&live, &[*id], field, unused);
@@ -157,7 +173,8 @@ impl Finder<'_> {
     fn statements(&mut self, statements: &[Stmt]) {
         for statement in statements {
             match statement {
-                Stmt::Set(ids, Operand::Struct(value), None) => self.set(ids, value),
+                Stmt::Set(ids, Operand::Struct(value), None) => self.set(ids, self.original(ids[0], value)),
+                Stmt::Store(stored) => self.store(stored),
                 Stmt::Set(ids, _, Some(field)) => self.change(ids[0], *field),
                 Stmt::Change(id, _, Some(field)) => self.change(*id, *field),
                 Stmt::If(_, body, otherwise) => {
@@ -175,17 +192,13 @@ impl Finder<'_> {
         }
     }
 
-    /// Remembers what a variable is a copy of, if it is one.
-    fn set(&mut self, ids: &[VarId], value: &StructValue) {
-        let first = &self.script.variables[ids[0].0];
-        // Other scripts and functions could read the others.
-        if !matches!(first.scope, Scope::Event(_) | Scope::Function(_)) {
-            return;
-        }
+    /// What a variable with this first part is a copy of, if it gets this value.
+    fn original(&self, first: VarId, value: &StructValue) -> Option<Original> {
+        let first = &self.script.variables[first.0];
         // Without the name of the variable, as in `.pos.x`.
         let path = &first.name[root(&first.name).len()..];
         let place = |id: &VarId| self.script.variables[id.0].name.strip_suffix(path);
-        let original = match value {
+        match value {
             StructValue::Variables(from) => place(&from[0]).map(|name| Original::Place(name.into())),
             StructValue::Item(lists, _) => place(&lists[0]).map(|name| {
                 let list = root(name);
@@ -196,7 +209,31 @@ impl Finder<'_> {
                 .and_then(|function| function.params[range.start].0.strip_suffix(path))
                 .map(|name| Original::Param(name.into())),
             StructValue::New(..) | StructValue::Call(_) | StructValue::Part(..) => None,
-        };
+        }
+    }
+
+    /// The same as `set`, for a struct with lists in it. It is only a copy if all of its parts are from the same one.
+    fn store(&mut self, stored: &[Stored]) {
+        let originals = stored.iter().map(|Stored { ids, value }| match value {
+            Source::Value(Operand::One(Expr::Variable(id))) => {
+                self.original(ids[0], &StructValue::Variables(vec![*id]))
+            }
+            Source::Value(Operand::Struct(value)) => self.original(ids[0], value),
+            Source::List(lists) => self.original(ids[0], &StructValue::Variables(lists.clone())),
+            Source::Value(_) | Source::Items(_) => None,
+        });
+        let originals: Option<Vec<Original>> = originals.collect();
+        let original = originals.filter(|all| all.iter().all(|other| *other == all[0]));
+        let ids: Vec<VarId> = stored.iter().flat_map(|stored| &stored.ids).copied().collect();
+        self.set(&ids, original.map(|all| all[0].clone()));
+    }
+
+    /// Remembers what a variable is a copy of, if it is one.
+    fn set(&mut self, ids: &[VarId], original: Option<Original>) {
+        // Other scripts and functions could read the others.
+        if !matches!(self.script.variables[ids[0].0].scope, Scope::Event(_) | Scope::Function(_)) {
+            return;
+        }
         self.count += 1;
         for id in ids {
             match &original {

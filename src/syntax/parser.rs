@@ -1,8 +1,8 @@
 //! Recursive descent, with precedence climbing for operators.
 
 use super::ast::{
-    BinaryOp, Call, Event, Expr, ExprKind, Field, Function, Item, Name, Param, Place, Stmt, StmtKind, Struct,
-    Type, TypeName,
+    BinaryOp, Call, Event, Expr, ExprKind, Field, Function, Item, Name, Param, Path, Place, Stmt, StmtKind,
+    Struct, Type, TypeName,
 };
 use super::lexer::tokenize;
 use super::token::{Token, TokenKind};
@@ -23,7 +23,7 @@ pub fn parse(source: &str) -> Result<Vec<Item>> {
         } else if parser.at("struct") {
             Item::Struct(parser.structure()?)
         } else {
-            Item::Statement(parser.statement()?)
+            Item::Statement(Box::new(parser.statement()?))
         });
     }
     Ok(items)
@@ -106,12 +106,13 @@ impl Parser {
                     self.expect_name("the type of a field (`num`, `str`, `bool` or a struct)")?,
                 ),
             };
-            if self.at("[") {
-                return fail(self.peek().span, "a struct cannot hold a list");
+            let is_list = self.accept("[").is_some();
+            if is_list {
+                self.expect("]")?;
             }
             let name = self.expect_name("the name of the field")?;
             let default = self.accept("=").map(|_| self.expression()).transpose()?;
-            fields.push(Field { name, ty, default });
+            fields.push(Field { name, ty, is_list, default });
             self.end_of_statement()?;
         }
         if fields.is_empty() {
@@ -398,17 +399,37 @@ impl Parser {
             // Reads it again, together with what follows.
             return if self.at(".") { self.method_statement(start) } else { Ok(StmtKind::Call(call)) };
         }
-        let index = if self.at("[") { Some(self.index()?) } else { None };
+        let mut path = Path { name, fields: Vec::new() };
+        let mut index = if self.at("[") { Some(self.index()?) } else { None };
         let mut fields = Vec::new();
         while self.accept(".").is_some() {
-            fields.push(self.field()?);
+            let field = self.field()?;
             if self.at("(") {
                 return self.method_statement(start);
             }
+            match index {
+                Some(_) => fields.push(field),
+                None => path.fields.push(field),
+            }
+            if self.at("[") {
+                if index.is_some() {
+                    return self.nested_list(&fields[fields.len() - 1]);
+                }
+                index = Some(self.index()?);
+            }
         }
-        let is_variable = index.is_none() && fields.is_empty();
+        let is_variable = index.is_none() && path.fields.is_empty();
         let (op, value) = self.assigned(if is_variable { "`=` or `(`" } else { "`=`" })?;
-        Ok(StmtKind::Assign { place: Place { name, index, fields }, op, value })
+        Ok(StmtKind::Assign { place: Place { path, index, fields }, op, value })
+    }
+
+    /// The error for `list[0].field[0]` and the like.
+    fn nested_list<T>(&self, field: &Name) -> Result<T> {
+        let message = format!(
+            "`{}` cannot be a list, because the items of lists and the results of functions never have lists in them",
+            field.text
+        );
+        fail(self.peek().span, message)
     }
 
     /// A statement such as `x.f();` or `f().g();`, which starts at this token. Only the last part shows what it is.
@@ -478,12 +499,7 @@ impl Parser {
 
     /// The name of a field after its `.`.
     fn field(&mut self) -> Result<Name> {
-        let field = self.expect_name("the name of a field")?;
-        if self.at("[") {
-            let message = format!("`{}` is a field, and fields cannot hold a list", field.text);
-            return fail(self.peek().span, message);
-        }
-        Ok(field)
+        self.expect_name("the name of a field")
     }
 
     /// The items of a list after its `[`. A comma after the last one is fine.
@@ -570,7 +586,15 @@ impl Parser {
                 continue;
             }
             let (span, depth) = (value.span.to(field.span), value.depth);
+            let name = field.clone();
             value = node(ExprKind::Field { object: Box::new(value), field }, span, depth)?;
+            if self.at("[") {
+                let Some(list) = value.path() else { return self.nested_list(&name) };
+                let index = self.index()?;
+                let depth = index.depth;
+                let kind = ExprKind::Item { list, index: Box::new(index) };
+                value = node(kind, span.to(self.previous_span()), depth)?;
+            }
         }
         Ok(value)
     }
@@ -596,7 +620,10 @@ impl Parser {
                 } else if self.at("[") {
                     let index = self.index()?;
                     depth = index.depth;
-                    ExprKind::Item { list: Name { text, span }, index: Box::new(index) }
+                    ExprKind::Item {
+                        list: Path { name: Name { text, span }, fields: Vec::new() },
+                        index: Box::new(index),
+                    }
                 } else {
                     ExprKind::Variable(text)
                 }
@@ -665,7 +692,7 @@ mod tests {
             ExprKind::Bool(value) => value.to_string(),
             ExprKind::Variable(name) => name.clone(),
             ExprKind::List(items) => format!("[{}]", items.iter().map(show).collect::<Vec<_>>().join(" ")),
-            ExprKind::Item { list, index } => format!("{}@{}", list.text, show(index)),
+            ExprKind::Item { list, index } => format!("{}@{}", list.text(list.fields.len()), show(index)),
             ExprKind::Field { object, field } => format!("{}.{}", show(object), field.text),
             ExprKind::Call(call) => {
                 format!("{}[{}]", call.name.text, call.args.iter().map(show).collect::<Vec<_>>().join(" "))
@@ -678,9 +705,8 @@ mod tests {
 
     fn expr(source: &str) -> String {
         let items = parse(&format!("x = {source};")).unwrap_or_else(|e| panic!("{source}: {}", e.message));
-        let [Item::Statement(Stmt { kind: StmtKind::Assign { value, .. }, .. })] = &items[..] else {
-            panic!("{source}")
-        };
+        let [Item::Statement(statement)] = &items[..] else { panic!("expected one statement") };
+        let StmtKind::Assign { value, .. } = &statement.kind else { panic!("{source}") };
         show(value)
     }
 
@@ -787,7 +813,8 @@ mod tests {
         assert!(error("a = A(x: );").starts_with("expected a value"));
         assert!(error("a = A(x: y: 1);").starts_with("expected `,` or `)`, found `:`"));
         assert!(error("on received(x: \"a\") { }").contains("does not take names"));
-        assert!(error("struct A { num[] x; }").contains("cannot hold a list"));
+        assert!(parse("struct A { num[] x; B[] y = []; }").is_ok());
+        assert!(error("struct A { num[ x; }").starts_with("expected `]`"));
         assert!(error("struct A { x; }").starts_with("expected the name of the field, found `;`"));
         assert!(error("on started { struct A { num x; } }").contains("at the top level"));
         assert!(error("A a;").starts_with("expected `=`, found `;`"));
@@ -797,7 +824,13 @@ mod tests {
         assert!(parse("fn f(ref num a, ref A b, ref ref, ref c) { } ref = 1; fn ref(num ref) { }").is_ok());
         assert!(error("fn f(ref num[] a) { }").contains("no `ref` for lists"));
         assert!(error("fn f(ref A[] a) { }").contains("no `ref` for lists"));
-        assert!(error("x = a.b[1];").contains("is a field"));
+        assert!(
+            parse("x = a.b[1].c + a.b.c[d.e[0]]; a.b[1] = 2; a.b.c[1].d.e += 2; a.b[0].c(); a.b.c();")
+                .is_ok()
+        );
+        for nested in ["x = a[0].b[1];", "a[0].b[1] = 2;", "x = a().b[1];", "a.b[0].c.d[1]++;"] {
+            assert!(error(nested).contains("cannot be a list, because"), "{nested}");
+        }
         assert!(error("x = a.;").starts_with("expected the name of a field"));
         assert!(error("a.x;").starts_with("expected `=`, found `;`"));
         assert!(parse("fn f(A[] a, B b) { }").is_ok());

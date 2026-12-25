@@ -10,7 +10,8 @@ use std::collections::BTreeSet;
 use crate::blocks;
 use crate::diagnostics::Span;
 use crate::sema::{
-    Call, Event, Expr, Function, FunctionBody, Hook, Operand, Piece, Scope, Script, Stmt, StructValue, VarId,
+    Call, Event, Expr, Function, FunctionBody, Hook, Operand, Piece, Scope, Script, Source, Stmt, Stored,
+    StructValue, VarId,
 };
 
 /// What matters about the `on` blocks of a script. They are known by their position.
@@ -225,6 +226,16 @@ impl Finder {
             Stmt::Set(ids, value, _) | Stmt::Add(ids, value) => {
                 facts.changes.extend(ids);
                 self.value(value, facts);
+            }
+            Stmt::Store(stored) => {
+                for Stored { ids, value } in stored {
+                    facts.changes.extend(ids);
+                    match value {
+                        Source::Value(value) => self.value(value, facts),
+                        Source::Items(items) => items.iter().for_each(|item| self.value(item, facts)),
+                        Source::List(lists) => facts.reads.extend(lists),
+                    }
+                }
             }
             Stmt::Change(id, value, _) => {
                 facts.changes.insert(*id);

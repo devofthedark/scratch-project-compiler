@@ -1,5 +1,6 @@
 //! Checks names and types, and resolves every name to the thing it refers to.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -67,11 +68,39 @@ enum Ty {
 #[derive(Debug, Clone)]
 struct Struct {
     name: String,
-    fields: Vec<(String, Ty)>,
-    /// What each field is if it is left out, for the ones that can be. Always written out.
-    defaults: Vec<Option<Operand>>,
-    /// The single values in it, which includes the ones of the structs in it, and how to get to them, as in `.a.b`.
-    parts: Vec<(String, Type)>,
+    fields: Vec<Field>,
+    /// What is in it, which includes what is in the structs in it.
+    parts: Vec<Part>,
+}
+
+#[derive(Debug, Clone)]
+struct Field {
+    name: String,
+    /// For a list, the type of its items.
+    ty: Ty,
+    is_list: bool,
+    /// What it is if it is left out, if it can be. Always written out.
+    default: Option<ast::Expr>,
+}
+
+/// What a single Scratch variable or list holds.
+#[derive(Debug, Clone)]
+struct Part {
+    /// How to get to it, as in `.a.b`.
+    path: String,
+    /// For a list, the type of its items.
+    ty: Type,
+    is_list: bool,
+}
+
+/// A list that a path leads to.
+struct ListAt {
+    /// The Scratch lists that hold it.
+    lists: Vec<VarId>,
+    /// The type of its items.
+    ty: Ty,
+    /// How many fields of the path lead to it. The others are fields of its items.
+    used: usize,
 }
 
 /// What a function takes, or what a call gives it.
@@ -443,6 +472,8 @@ pub enum Stmt {
     Set(Vec<VarId>, Operand, Option<Span>),
     /// Adds to a variable. The last part is as in `Set`.
     Change(VarId, Expr, Option<Span>),
+    /// Sets a struct with lists in it, or a field that is one. Everything is worked out before anything changes.
+    Store(Vec<Stored>),
     /// Replaces everything in a list. If its items are structs, there is a Scratch list for each part of them.
     Fill(Vec<VarId>, Vec<Operand>),
     Add(Vec<VarId>, Operand),
@@ -470,6 +501,24 @@ pub enum Stmt {
         /// Whether `start` creates the variable, so that nothing outside the loop can use it.
         is_own: bool,
     },
+}
+
+/// One part of `Stmt::Store`.
+#[derive(Debug, Clone)]
+pub struct Stored {
+    /// The Scratch variables or lists that hold it.
+    pub ids: Vec<VarId>,
+    pub value: Source,
+}
+
+#[derive(Debug, Clone)]
+pub enum Source {
+    /// For variables.
+    Value(Operand),
+    /// For lists, all of their items.
+    Items(Vec<Operand>),
+    /// For lists, the ones that they become a copy of.
+    List(Vec<VarId>),
 }
 
 #[derive(Debug, Clone)]
@@ -532,9 +581,10 @@ pub fn check(items: &[ast::Item], library: &[ast::Item], stage: Option<&Shared>)
         _ => None,
     });
     let declared_variables = items.iter().filter_map(|item| match item {
-        ast::Item::Statement(ast::Stmt { kind: ast::StmtKind::Declare { name, .. }, .. }) => {
-            Some(name.text.as_str())
-        }
+        ast::Item::Statement(statement) => match &statement.kind {
+            ast::StmtKind::Declare { name, .. } => Some(name.text.as_str()),
+            _ => None,
+        },
         _ => None,
     });
     let declared_structs = items.iter().filter_map(|item| match item {
@@ -707,12 +757,11 @@ impl Checker<'_> {
                 format!("there is a function `{0}`, but `{0}(...)` also has to create the struct", name.text);
             return fail(name.span, message);
         }
-        let mut fields: Vec<(String, Ty)> = Vec::new();
-        let mut defaults = Vec::new();
+        let mut fields: Vec<Field> = Vec::new();
         let mut parts = Vec::new();
         for field in &structure.fields {
             check_reserved(&field.name, &["__"])?;
-            if fields.iter().any(|(other, _)| *other == field.name.text) {
+            if fields.iter().any(|other| other.name == field.name.text) {
                 return fail(field.name.span, format!("field `{}` already exists", field.name.text));
             }
             if let ast::TypeName::Struct(ty) = &field.ty
@@ -732,28 +781,38 @@ impl Checker<'_> {
                 return fail(ty.span, message);
             }
             let ty = self.resolve(&field.ty)?;
-            parts.extend(self.parts(&format!(".{}", field.name.text), ty));
+            if field.is_list {
+                self.check_items(ty, field.ty.span().unwrap_or(field.name.span))?;
+            }
+            parts.extend(self.parts(&format!(".{}", field.name.text), ty, field.is_list));
             if parts.len() > MAX_STRUCT_SIZE {
                 let message = format!(
                     "this struct is too large: with the structs in it, it can have at most {MAX_STRUCT_SIZE} values"
                 );
                 return fail(field.name.span, message);
             }
-            defaults.push(match &field.default {
-                None => None,
-                Some(value) => match self.declared_value(&field.name, ty, value)? {
-                    checked if is_written_out(&checked) => Some(checked),
-                    _ => {
-                        return fail(
-                            value.span,
-                            "a field has to start from a written-out value, such as 0 or \"\"",
-                        );
-                    }
-                },
-            });
-            fields.push((field.name.text.clone(), ty));
+            if let Some(value) = &field.default {
+                let mut stored = Vec::new();
+                if field.is_list {
+                    self.store_list(value, ty, 0, &mut stored)?;
+                } else if self.has_lists(ty) {
+                    self.store(value, ty, 0, &mut stored)?;
+                } else {
+                    let checked = self.declared_value(&field.name, ty, value)?;
+                    stored.push((0..0, Source::Value(checked)));
+                }
+                if !stored.iter().all(|(_, source)| source.is_written_out()) {
+                    let example = if field.is_list { "`[]` or `[1, 2]`" } else { "0 or \"\"" };
+                    return fail(
+                        value.span,
+                        format!("a field has to start from a written-out value, such as {example}"),
+                    );
+                }
+            }
+            let (name, default) = (field.name.text.clone(), field.default.clone());
+            fields.push(Field { name, ty, is_list: field.is_list, default });
         }
-        self.structs.push(Struct { name: name.text.clone(), fields, defaults, parts });
+        self.structs.push(Struct { name: name.text.clone(), fields, parts });
         Ok(())
     }
 
@@ -809,18 +868,51 @@ impl Checker<'_> {
         }
     }
 
-    /// The single values of something with this name and type.
-    fn parts(&self, name: &str, ty: Ty) -> Vec<(String, Type)> {
+    /// What something with this name and type consists of. If it is a list, `ty` is that of its items.
+    fn parts(&self, name: &str, ty: Ty, is_list: bool) -> Vec<Part> {
         match ty {
-            Ty::One(ty) => vec![(name.into(), ty)],
+            Ty::One(ty) => vec![Part { path: name.into(), ty, is_list }],
             Ty::Struct(index) => {
-                self.structs[index].parts.iter().map(|(path, ty)| (format!("{name}{path}"), *ty)).collect()
+                let parts = self.structs[index].parts.iter();
+                parts
+                    .map(|part| Part {
+                        path: format!("{name}{}", part.path),
+                        is_list: is_list || part.is_list,
+                        ..*part
+                    })
+                    .collect()
             }
         }
     }
 
-    /// Where the values of a field are among those of a struct, and the type of the field.
-    fn field(&self, ty: Ty, field: &ast::Name) -> Result<(Range<usize>, Ty)> {
+    /// The types of the single values in this.
+    fn types(&self, ty: Ty) -> Vec<Type> {
+        match ty {
+            Ty::One(ty) => vec![ty],
+            Ty::Struct(index) => self.structs[index].parts.iter().map(|part| part.ty).collect(),
+        }
+    }
+
+    /// Whether this is a struct with a list in it, directly or in one of its structs. These cannot be a value like
+    /// others, because there is no Scratch block that gives a whole list.
+    fn has_lists(&self, ty: Ty) -> bool {
+        matches!(ty, Ty::Struct(index) if self.structs[index].parts.iter().any(|part| part.is_list))
+    }
+
+    /// Fails if this cannot be the type of the items of a list.
+    fn check_items(&self, ty: Ty, span: Span) -> Result<()> {
+        if self.has_lists(ty) {
+            let message = format!(
+                "the items of a list cannot have lists in them, and a `{}` has one",
+                self.type_name(ty)
+            );
+            return fail(span, message);
+        }
+        Ok(())
+    }
+
+    /// Where a field is among the parts of a struct, and what it is.
+    fn field(&self, ty: Ty, field: &ast::Name) -> Result<(Range<usize>, &Field)> {
         let Ty::Struct(index) = ty else {
             let message =
                 format!("a {} has no fields, so `.{}` cannot be used on it", self.type_name(ty), field.text);
@@ -828,39 +920,67 @@ impl Checker<'_> {
         };
         let Struct { name, fields, .. } = &self.structs[index];
         let mut start = 0;
-        for (other, ty) in fields {
-            let end = start + self.parts("", *ty).len();
-            if *other == field.text {
-                return Ok((start..end, *ty));
+        for other in fields {
+            let end = start + self.types(other.ty).len();
+            if other.name == field.text {
+                return Ok((start..end, other));
             }
             start = end;
         }
-        let names: Vec<String> = fields.iter().map(|(name, _)| format!("`{name}`")).collect();
+        let names: Vec<String> = fields.iter().map(|field| format!("`{}`", field.name)).collect();
         fail(field.span, format!("`{name}` has no field `{}`; it has {}", field.text, names.join(" and ")))
     }
 
-    /// The same for the field of a field, and so on.
+    /// The same for the field of a field, and so on, but with the type. Only for paths without a list.
     fn fields(&self, mut ty: Ty, fields: &[ast::Name]) -> Result<(Range<usize>, Ty)> {
-        let mut range = 0..self.parts("", ty).len();
+        let mut range = 0..self.types(ty).len();
         for field in fields {
-            let (inner, field_type) = self.field(ty, field)?;
-            (range, ty) = (range.start + inner.start..range.start + inner.end, field_type);
+            let (inner, field) = self.field(ty, field)?;
+            (range, ty) = (range.start + inner.start..range.start + inner.end, field.ty);
         }
         Ok((range, ty))
+    }
+
+    /// The list that a path leads to or through, if there is one.
+    fn list_at(&self, path: &ast::Path) -> Option<ListAt> {
+        if self.find_param(&path.name.text).is_some() {
+            return None;
+        }
+        let Binding { ty, is_list, parts, .. } = self.find_variable(&path.name.text)?;
+        if *is_list {
+            return Some(ListAt { lists: parts.clone(), ty: *ty, used: 0 });
+        }
+        let (mut ty, mut start) = (*ty, 0);
+        for (index, name) in path.fields.iter().enumerate() {
+            let (range, field) = self.field(ty, name).ok()?;
+            if field.is_list {
+                let lists = parts[start + range.start..start + range.end].to_vec();
+                return Some(ListAt { lists, ty: field.ty, used: index + 1 });
+            }
+            (ty, start) = (field.ty, start + range.start);
+        }
+        None
     }
 
     /// How to create this struct, as in `Point(x, y)`.
     fn example(&self, index: usize) -> String {
         let Struct { name, fields, .. } = &self.structs[index];
-        let fields: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+        let fields: Vec<&str> = fields.iter().map(|field| field.name.as_str()).collect();
         format!("{name}({})", fields.join(", "))
     }
 
     /// A struct as text, written like it is in a script.
-    fn struct_text(&self, value: StructValue, ty: Ty) -> Expr {
+    fn struct_text(&self, value: StructValue, ty: Ty, span: Span) -> Result<Expr> {
+        if self.has_lists(ty) {
+            let message = format!(
+                "a `{}` has a list in it, so it cannot be turned into text; use its fields",
+                self.type_name(ty)
+            );
+            return fail(span, message);
+        }
         let mut texts = vec![String::new()];
         self.add_texts(ty, &mut texts);
-        Expr::StructText(Box::new(value), texts)
+        Ok(Expr::StructText(Box::new(value), texts))
     }
 
     /// Adds what is around the values of something with this type. The last text goes on.
@@ -875,9 +995,9 @@ impl Checker<'_> {
             Ty::Struct(index) => {
                 let Struct { name, fields, .. } = &self.structs[index];
                 add(texts, &format!("{name}("));
-                for (index, (_, ty)) in fields.iter().enumerate() {
+                for (index, field) in fields.iter().enumerate() {
                     add(texts, if index == 0 { "" } else { ", " });
-                    self.add_texts(*ty, texts);
+                    self.add_texts(field.ty, texts);
                 }
                 add(texts, ")");
             }
@@ -939,6 +1059,9 @@ impl Checker<'_> {
             types.push(Taken { ty, kind });
             if kind != TakenKind::Value {
                 let is_list = kind == TakenKind::List;
+                if is_list {
+                    self.check_items(ty, param.ty.span().unwrap_or(param.name.span))?;
+                }
                 if function.stdcall {
                     let what = if is_list { "take a list" } else { "change what it is given" };
                     return fail(param.name.span, format!("a [stdcall] function cannot {what}"));
@@ -959,7 +1082,19 @@ impl Checker<'_> {
                 continue;
             }
             let start = parts.len();
-            parts.extend(self.parts(&name, ty));
+            if self.has_lists(ty) {
+                let type_name = self.type_name(ty);
+                let message = if function.stdcall {
+                    format!("a [stdcall] function cannot take a `{type_name}`, because it has a list in it")
+                } else {
+                    format!(
+                        "a `{type_name}` has a list in it, which a function cannot get a copy of; take it as \
+                         `ref {type_name} {name}`"
+                    )
+                };
+                return fail(param.name.span, message);
+            }
+            parts.extend(self.parts(&name, ty, false).into_iter().map(|part| (part.path, part.ty)));
             params.push(Param { name, ty, start });
         }
         let returns = match &function.returns {
@@ -967,6 +1102,14 @@ impl Checker<'_> {
             Some(ty) => match self.resolve(ty)? {
                 Ty::Struct(_) if function.stdcall => {
                     return fail(name.span, "a [stdcall] function cannot return a struct");
+                }
+                returned if self.has_lists(returned) => {
+                    let message = format!(
+                        "a function cannot return a `{0}`, because it has a list in it; it can take one with \
+                         `ref {0}`, and change that",
+                        self.type_name(returned)
+                    );
+                    return fail(ty.span().unwrap_or(name.span), message);
                 }
                 ty => Some(ty),
             },
@@ -1003,7 +1146,7 @@ impl Checker<'_> {
             places,
             instance: String::new(),
             returns,
-            results: returns.map_or(0, |ty| self.parts("", ty).len()),
+            results: returns.map_or(0, |ty| self.types(ty).len()),
             body: FunctionBody::Block { statements: Vec::new(), calls_itself: false },
             in_library: self.in_library,
             from_stage: self.from_stage,
@@ -1071,20 +1214,20 @@ impl Checker<'_> {
             Stmt::Set(ids, checked, _) if is_written_out(&checked) => {
                 Ok(ids.into_iter().zip(single_values(checked).into_iter().map(Initial::Value)).collect())
             }
+            Stmt::Store(stored) if stored.iter().all(|stored| stored.value.is_written_out()) => {
+                let initial = stored.into_iter().flat_map(|Stored { ids, value }| match value {
+                    Source::Value(value) => {
+                        ids.into_iter().zip(single_values(value).into_iter().map(Initial::Value)).collect()
+                    }
+                    Source::Items(items) => initial_lists(ids, items),
+                    Source::List(_) => unreachable!("not written out"),
+                });
+                Ok(initial.collect())
+            }
             Stmt::Fill(ids, items) => {
                 let ast::ExprKind::List(written) = &value.kind else { unreachable!("only a list fills one") };
                 match items.iter().position(|item| !is_written_out(item)) {
-                    None => {
-                        let mut lists: Vec<(VarId, Vec<Expr>)> =
-                            ids.into_iter().map(|id| (id, Vec::new())).collect();
-                        for item in items {
-                            lists
-                                .iter_mut()
-                                .zip(single_values(item))
-                                .for_each(|((_, list), value)| list.push(value));
-                        }
-                        Ok(lists.into_iter().map(|(id, items)| (id, Initial::List(items))).collect())
-                    }
+                    None => Ok(initial_lists(ids, items)),
                     Some(index) => fail(
                         written[index].span,
                         "the items of a list outside an `on` block have to be written out, such as 0 or \"\"; \
@@ -1301,22 +1444,39 @@ impl Checker<'_> {
                     }
                     return Ok(Stmt::Fill(self.declare(&name.text, ty, true, scope), items));
                 }
-                if *is_list {
+                if let Some(ty) = ty.filter(|_| *is_list) {
+                    self.check_items(ty, name.span)?;
                     let message =
                         "expected a list, such as `[]` or `[1, 2]`; to copy a list, add its items one by one";
                     return fail(value.span, message);
                 }
-                let (value, ty) = match ty {
+                let created = match &value.kind {
+                    ast::ExprKind::Call(call) => self.find_struct(&call.name.text).map(Ty::Struct),
+                    _ => None,
+                };
+                let (value, ty) = match ty.or(created.filter(|ty| self.has_lists(*ty))) {
+                    Some(ty) if self.has_lists(ty) => {
+                        let mut stored = Vec::new();
+                        self.store(value, ty, 0, &mut stored)?;
+                        return Ok(self.declare_with_lists(name, ty, scope, stored));
+                    }
                     Some(ty) => (self.declared_value(name, ty, value)?, ty),
-                    None => self.value(value)?,
+                    None => match self.value(value)? {
+                        (Operand::Struct(StructValue::Variables(ids)), ty) if self.has_lists(ty) => {
+                            let mut stored = Vec::new();
+                            self.copy(&ids, ty, 0, &mut stored);
+                            return Ok(self.declare_with_lists(name, ty, scope, stored));
+                        }
+                        other => other,
+                    },
                 };
                 Stmt::Set(self.declare(&name.text, ty, false, scope), value, None)
             }
-            StmtKind::Assign { place: ast::Place { name, index: Some(index), fields }, op, value } => {
-                self.assign_item(name, index, fields, *op, value)?
+            StmtKind::Assign { place: ast::Place { path, index: Some(index), fields }, op, value } => {
+                self.assign_item(path, index, fields, *op, value)?
             }
-            StmtKind::Assign { place: ast::Place { name, index: None, fields }, op, value } => {
-                let path: String = fields.iter().map(|field| format!(".{}", field.text)).collect();
+            StmtKind::Assign { place: ast::Place { path, index: None, .. }, op, value } => {
+                let ast::Path { name, fields } = path;
                 if self.find_param(&name.text).is_some() {
                     let ty = self.find_param(&name.text).map(|param| self.type_name(param.ty));
                     let hint = format!(
@@ -1330,23 +1490,29 @@ impl Checker<'_> {
                     }
                     return fail(name.span, message);
                 }
-                let Some(binding) = self.find_variable(&name.text) else {
-                    return fail(name.span, self.missing_variable(&name.text));
-                };
-                if binding.is_list {
+                if let Some(ListAt { used, .. }) = self.list_at(path) {
                     let message = format!(
-                        "`{0}` is a list; change one item with `{0}[0]{path} = ...`, or use `clear({0})` and `add({0}, ...)`",
-                        name.text
+                        "`{0}` is a list; change one item with `{0}[0]{1} = ...`, or use `clear({0})` and `add({0}, ...)`",
+                        path.text(used),
+                        ast::fields_text(&fields[used..])
                     );
                     return fail(name.span, message);
                 }
+                let Some(binding) = self.find_variable(&name.text) else {
+                    return fail(name.span, self.missing_variable(&name.text));
+                };
                 let (range, ty) = self.fields(binding.ty, fields)?;
                 let variables = binding.parts[range].to_vec();
                 let changed = fields.last().map(|field| name.span.to(field.span));
                 let Some(op) = op else {
+                    if self.has_lists(ty) {
+                        let mut stored = Vec::new();
+                        self.store(value, ty, 0, &mut stored)?;
+                        return Ok(store_in(&variables, stored));
+                    }
                     return Ok(Stmt::Set(variables, self.expect_any(value, ty)?, changed));
                 };
-                let (variable, shown) = (variables[0], format!("{}{path}", name.text));
+                let (variable, shown) = (variables[0], path.text(fields.len()));
                 if (op, ty) == (&BinaryOp::Add, Ty::One(Type::Str)) {
                     let added = self.added_text(value, &shown)?;
                     let current = Box::new(Expr::Variable(variable));
@@ -1433,7 +1599,7 @@ impl Checker<'_> {
     /// `list[index] = value`, or with an operator. `fields` are the names behind the `]`.
     fn assign_item(
         &mut self,
-        list: &ast::Name,
+        list: &ast::Path,
         index: &ast::Expr,
         fields: &[ast::Name],
         op: Option<BinaryOp>,
@@ -1446,11 +1612,10 @@ impl Checker<'_> {
             let index = self.list_index(list, index)?;
             return Ok(Stmt::Replace(lists, index, self.expect_any(value, ty)?));
         };
-        let path: String = fields.iter().map(|field| format!(".{}", field.text)).collect();
-        let item = format!("{}[...]{path}", list.text);
+        let item = format!("{}[...]{}", list.text(list.fields.len()), ast::fields_text(fields));
         let adds_text = (op, ty) == (BinaryOp::Add, Ty::One(Type::Str));
         if !adds_text {
-            self.check_changes_number(ty, list.span, &item)?;
+            self.check_changes_number(ty, list.span(), &item)?;
         }
         let index = self.list_index(list, index)?;
         let value = if adds_text { self.added_text(value, &item)? } else { self.expect(value, Type::Num)? };
@@ -1520,7 +1685,10 @@ impl Checker<'_> {
             });
         }
         match ty {
-            Some(ty) => Ok((checked, ty)),
+            Some(ty) => {
+                self.check_items(ty, items.first().map_or(name.span, |item| item.span))?;
+                Ok((checked, ty))
+            }
             None => fail(
                 span,
                 format!(
@@ -1531,25 +1699,37 @@ impl Checker<'_> {
         }
     }
 
-    /// The Scratch lists for the list with this name, and the type of its items.
-    fn list_variable(&self, name: &ast::Name) -> Result<(Vec<VarId>, Ty)> {
+    /// The Scratch lists for the list at this path, and the type of its items.
+    fn list_variable(&self, path: &ast::Path) -> Result<(Vec<VarId>, Ty)> {
+        if let Some(ListAt { lists, ty, used }) = self.list_at(path) {
+            if used < path.fields.len() {
+                let message = format!(
+                    "`{0}` is a list, so the number of the item comes first, as in `{0}[0]{1}`",
+                    path.text(used),
+                    ast::fields_text(&path.fields[used..])
+                );
+                return fail(path.span(), message);
+            }
+            return Ok((lists, ty));
+        }
+        let name = &path.name;
         let param = self.find_param(&name.text).map(|param| param.ty);
-        let ty = match (param, self.find_variable(&name.text)) {
-            (Some(ty), _) => ty,
-            (None, Some(Binding { ty, is_list: true, parts, .. })) => return Ok((parts.clone(), *ty)),
-            (None, Some(binding)) => binding.ty,
-            (None, None) => return fail(name.span, self.missing_variable(&name.text)),
+        let Some(ty) = param.or_else(|| self.find_variable(&name.text).map(|binding| binding.ty)) else {
+            return fail(name.span, self.missing_variable(&name.text));
         };
+        let (_, ty) = self.fields(ty, &path.fields)?;
         let hint =
             if ty == Ty::One(Type::Str) { "; use `letter_of(1, ...)` to get a letter of a text" } else { "" };
-        fail(name.span, format!("`{}` is not a list{hint}", name.text))
+        fail(path.span(), format!("`{}` is not a list{hint}", path.text(path.fields.len())))
     }
 
-    fn list_index(&mut self, list: &ast::Name, index: &ast::Expr) -> Result<Expr> {
+    fn list_index(&mut self, list: &ast::Path, index: &ast::Expr) -> Result<Expr> {
         let checked = self.expect(index, Type::Num)?;
         if matches!(checked, Expr::Number(number) if number < 0.0) {
-            let message =
-                format!("the first item is number 0, and the last one is `{0}[length({0}) - 1]`", list.text);
+            let message = format!(
+                "the first item is number 0, and the last one is `{0}[length({0}) - 1]`",
+                list.text(list.fields.len())
+            );
             return fail(index.span, message);
         }
         Ok(checked)
@@ -1563,37 +1743,34 @@ impl Checker<'_> {
     }
 
     fn is_list_call(&self, call: &ast::Call) -> bool {
-        let is_list = |arg: &ast::Expr| {
-            list_path(arg).is_some_and(|(name, _)| {
-                self.find_param(&name.text).is_none()
-                    && self.find_variable(&name.text).is_some_and(|binding| binding.is_list)
-            })
-        };
+        let is_list = |arg: &ast::Expr| arg.path().is_some_and(|path| self.list_at(&path).is_some());
         LIST_FUNCTIONS.iter().any(|(name, _)| *name == call.name.text)
             && call.args.first().is_some_and(is_list)
     }
 
     /// The list that a call is about, the type of its items, and the other arguments. If it is about a field of the
     /// items, these are the Scratch lists for that field, and its type.
-    fn list_call<'c>(&self, call: &'c ast::Call) -> Result<(ast::Name, Vec<VarId>, Ty, &'c [ast::Expr])> {
+    fn list_call<'c>(&self, call: &'c ast::Call) -> Result<(ast::Path, Vec<VarId>, Ty, &'c [ast::Expr])> {
         let (first, args) = call.args.split_first().expect("`is_list_call` found a list");
-        let (list, fields) = list_path(first).expect("`is_list_call` found a list");
-        let (lists, ty) = self.list_variable(&list)?;
+        let mut list = first.path().expect("`is_list_call` found a list");
+        let ListAt { lists, ty, used } = self.list_at(&list).expect("`is_list_call` found a list");
+        let fields = list.fields.split_off(used);
         let (range, ty) = self.fields(ty, &fields)?;
         let lists = lists[range].to_vec();
         if !fields.is_empty() && !FIELD_FUNCTIONS.contains(&call.name.text.as_str()) {
             let message = format!(
                 "`{0}` needs the whole list `{1}`, and not a field of its items; only `contains` and `index_of` can \
                  take one",
-                call.name.text, list.text
+                call.name.text,
+                list.text(used)
             );
             return fail(first.span, message);
         }
         let (_, params) = LIST_FUNCTIONS.iter().find(|(name, _)| *name == call.name.text).expect("checked");
         if args.len() != params.len() {
             let params: String = params.iter().map(|param| format!(", {param}")).collect();
-            let path: String = fields.iter().map(|field| format!(".{}", field.text)).collect();
-            let message = format!("write this as `{}({}{path}{params})`", call.name.text, list.text);
+            let path = list.text(used) + &ast::fields_text(&fields);
+            let message = format!("write this as `{}({path}{params})`", call.name.text);
             return fail(call.name.span, message);
         }
         Ok((list, lists, ty, args))
@@ -1620,9 +1797,9 @@ impl Checker<'_> {
             ("length", []) => (Expr::Length(lists[0]), Type::Num),
             (name @ ("contains" | "index_of"), [value]) => {
                 let value = self.expect_any(value, ty)?;
-                let is_exact = match (&value, &self.parts("", ty)[..]) {
-                    (Operand::One(value), [(_, Type::Str)]) => may_be_number(value) || !has_no_case(value),
-                    (_, [(_, ty)]) => *ty == Type::Str,
+                let is_exact = match (&value, &self.types(ty)[..]) {
+                    (Operand::One(value), [Type::Str]) => may_be_number(value) || !has_no_case(value),
+                    (_, [ty]) => *ty == Type::Str,
                     _ => true,
                 };
                 let search = if is_exact {
@@ -1664,9 +1841,12 @@ impl Checker<'_> {
             Ty::Struct(index) => index,
         };
         let (checked, found) = self.value(expr)?;
-        if found == expected {
-            return Ok(checked);
-        }
+        if found == expected { Ok(checked) } else { self.wrong_struct(expr, index, found) }
+    }
+
+    /// The error for a value of another type where this struct is needed.
+    fn wrong_struct<T>(&self, expr: &ast::Expr, index: usize, found: Ty) -> Result<T> {
+        let expected = Ty::Struct(index);
         let mut message = format!("expected {}, found {}", self.type_name(expected), self.type_name(found));
         if matches!(found, Ty::One(_)) {
             message += &format!("; create one, as in `{}`", self.example(index));
@@ -1689,9 +1869,10 @@ impl Checker<'_> {
     fn field_hint(&self, expr: &ast::Expr, ty: Ty, expected: Option<Type>) -> String {
         let Ty::Struct(index) = ty else { return String::new() };
         // These are never structs themselves.
-        let parts = &self.structs[index].parts;
-        let fitting = parts.iter().find(|(_, ty)| expected.is_none_or(|expected| *ty == expected));
-        let (path, _) = fitting.unwrap_or(&parts[0]);
+        let mut parts = self.structs[index].parts.iter().filter(|part| !part.is_list);
+        let Some(first) = parts.clone().next() else { return String::new() };
+        let fitting = parts.find(|part| expected.is_none_or(|expected| part.ty == expected));
+        let path = &fitting.unwrap_or(first).path;
         if expected == Some(Type::Str) && fitting.is_none() {
             return "; use `str(...)` to turn it into text".into();
         }
@@ -1746,13 +1927,18 @@ impl Checker<'_> {
             ExprKind::Variable(name) => return self.named_value(name, expr.span),
             ExprKind::Field { object, field } => {
                 let (value, ty) = self.value(object)?;
-                let (range, ty) = self.field(ty, field)?;
+                let (range, field) = self.field(ty, field)?;
+                if field.is_list {
+                    let list = expr.path().map_or(field.name.clone(), |path| path.text(path.fields.len()));
+                    return fail(expr.span, not_a_value(&list));
+                }
+                let ty = field.ty;
                 let Operand::Struct(value) = value else { unreachable!("only structs have fields") };
                 return Ok((part(value, range, ty), ty));
             }
             ExprKind::List(_) => {
-                let message =
-                    "a list can only be written where it gets its name, as in `let scores = [1, 2];`";
+                let message = "a list can only be written where it gets its name, as in `let scores = [1, 2];`, or for a field \
+                     that is a list";
                 return fail(expr.span, message);
             }
             ExprKind::Item { list, index } => {
@@ -1766,6 +1952,15 @@ impl Checker<'_> {
             }
             ExprKind::Call(call) => {
                 if let Some(index) = self.find_struct(&call.name.text) {
+                    if self.has_lists(Ty::Struct(index)) {
+                        let message = format!(
+                            "a `{0}` has a list in it, so it has to be in a variable before anything can use it, \
+                             as in `let x = {1};`",
+                            call.name.text,
+                            self.example(index)
+                        );
+                        return fail(call.name.span, message);
+                    }
                     return Ok((self.new_struct(call, index)?, Ty::Struct(index)));
                 }
                 self.check_labels(call)?;
@@ -1823,9 +2018,7 @@ impl Checker<'_> {
         if let Some(&Param { ty, start, .. }) = self.find_param(name) {
             let value = match ty {
                 Ty::One(_) => Operand::One(Expr::Param(start)),
-                Ty::Struct(_) => {
-                    Operand::Struct(StructValue::Params(start..start + self.parts("", ty).len()))
-                }
+                Ty::Struct(_) => Operand::Struct(StructValue::Params(start..start + self.types(ty).len())),
             };
             return Ok((value, ty));
         }
@@ -1833,10 +2026,7 @@ impl Checker<'_> {
             return fail(span, self.missing_variable(name));
         };
         if binding.is_list {
-            let message = format!(
-                "`{name}` is a list, which cannot be used as a value; use one of its items, as in `{name}[0]`"
-            );
-            return fail(span, message);
+            return fail(span, not_a_value(name));
         }
         let value = match binding.ty {
             Ty::One(_) => Operand::One(Expr::Variable(binding.parts[0])),
@@ -1847,18 +2037,30 @@ impl Checker<'_> {
 
     /// `Name(...)`, with a value for each field that needs one. Values with the name of a field in front come last.
     fn new_struct(&mut self, call: &ast::Call, index: usize) -> Result<Operand> {
-        let Struct { name, fields, mut defaults, .. } = self.structs[index].clone();
+        let mut values: Vec<Option<Operand>> = self.structs[index].fields.iter().map(|_| None).collect();
+        let mut order = Vec::new();
+        for (field, value) in self.new_fields(call, index)? {
+            values[field] = Some(self.expect_any(&value, self.structs[index].fields[field].ty)?);
+            order.push(field);
+        }
+        let values = values.into_iter().map(|value| value.expect("each field has a value"));
+        Ok(Operand::Struct(StructValue::New(values.collect(), order)))
+    }
+
+    /// The position of each field of a new struct and its value, in the order in which they are worked out.
+    fn new_fields<'c>(&self, call: &'c ast::Call, index: usize) -> Result<Vec<(usize, Cow<'c, ast::Expr>)>> {
+        let Struct { name, fields, .. } = &self.structs[index];
         if call.is_method {
             let message = format!("`{name}` is a struct, which is created with `{}`", self.example(index));
             return fail(call.name.span, message);
         }
-        let is_plain = call.labels.iter().all(Option::is_none) && defaults.iter().all(Option::is_none);
+        let is_plain =
+            call.labels.iter().all(Option::is_none) && fields.iter().all(|field| field.default.is_none());
         if call.args.len() > fields.len() || is_plain && call.args.len() < fields.len() {
             let example = self.example(index);
             return fail(call.name.span, format!("`{name}` needs a value for each field, as in `{example}`"));
         }
-        let mut values: Vec<Option<Operand>> = fields.iter().map(|_| None).collect();
-        let mut order = Vec::new();
+        let mut values: Vec<(usize, Cow<ast::Expr>)> = Vec::new();
         for (position, (value, label)) in call.args.iter().zip(&call.labels).enumerate() {
             let field = match label {
                 None if call.labels[..position].iter().any(Option::is_some) => {
@@ -1870,27 +2072,144 @@ impl Checker<'_> {
                 Some(label) => {
                     // For the error if there is none.
                     self.field(Ty::Struct(index), label)?;
-                    fields.iter().position(|(name, _)| *name == label.text).expect("it was just found")
+                    fields.iter().position(|field| field.name == label.text).expect("it was just found")
                 }
             };
-            if let (Some(label), Some(_)) = (label, &values[field]) {
+            if let Some(label) = label
+                && values.iter().any(|(other, _)| *other == field)
+            {
                 return fail(label.span, format!("`{}` already has a value", label.text));
             }
-            values[field] = Some(self.expect_any(value, fields[field].1)?);
-            order.push(field);
+            values.push((field, Cow::Borrowed(value)));
         }
-        for (field, value) in values.iter_mut().enumerate().filter(|(_, value)| value.is_none()) {
-            *value = defaults[field].take();
-            order.push(field);
-            if value.is_none() {
-                let field = &fields[field].0;
+        for (position, field) in fields.iter().enumerate() {
+            if values.iter().any(|(other, _)| *other == position) {
+                continue;
+            }
+            let Some(default) = &field.default else {
+                let field = &field.name;
                 let message =
                     format!("`{name}` also needs a value for `{field}`, as in `{name}({field}: ...)`");
                 return fail(call.name.span, message);
+            };
+            values.push((position, Cow::Owned(default.clone())));
+        }
+        Ok(values)
+    }
+
+    /// Works out a value that can have lists in it, and adds what each part of it becomes. `start` is where the parts
+    /// begin.
+    fn store(
+        &mut self,
+        expr: &ast::Expr,
+        ty: Ty,
+        start: usize,
+        out: &mut Vec<(Range<usize>, Source)>,
+    ) -> Result<()> {
+        let index = match ty {
+            Ty::Struct(index) if self.has_lists(ty) => index,
+            _ => {
+                let value = self.expect_any(expr, ty)?;
+                out.push((start..start + self.types(ty).len(), Source::Value(value)));
+                return Ok(());
+            }
+        };
+        if let ast::ExprKind::Call(call) = &expr.kind
+            && self.find_struct(&call.name.text) == Some(index)
+        {
+            for (field, value) in self.new_fields(call, index)? {
+                let fields = &self.structs[index].fields;
+                let before: usize = fields[..field].iter().map(|field| self.types(field.ty).len()).sum();
+                let Field { ty, is_list, .. } = fields[field];
+                if is_list {
+                    self.store_list(&value, ty, start + before, out)?;
+                } else {
+                    self.store(&value, ty, start + before, out)?;
+                }
+            }
+            return Ok(());
+        }
+        match self.value(expr)? {
+            (Operand::Struct(StructValue::Variables(ids)), found) if found == ty => {
+                self.copy(&ids, ty, start, out);
+                Ok(())
+            }
+            (_, found) => self.wrong_struct(expr, index, found),
+        }
+    }
+
+    /// The same for a field that is a list, with the type of its items.
+    fn store_list(
+        &mut self,
+        expr: &ast::Expr,
+        ty: Ty,
+        start: usize,
+        out: &mut Vec<(Range<usize>, Source)>,
+    ) -> Result<()> {
+        let range = start..start + self.types(ty).len();
+        if let ast::ExprKind::List(items) = &expr.kind {
+            let name = ast::Name { text: String::new(), span: expr.span };
+            let (items, _) = self.list(&name, Some(ty), true, items, expr.span)?;
+            out.push((range, Source::Items(items)));
+            return Ok(());
+        }
+        let path = expr.path();
+        let list =
+            path.as_ref().and_then(|path| self.list_at(path).filter(|at| at.used == path.fields.len()));
+        let expected = self.type_name(ty);
+        match list {
+            Some(list) if list.ty == ty => {
+                // This takes a loop.
+                self.pauses = true;
+                out.push((range, Source::List(list.lists)));
+                Ok(())
+            }
+            Some(list) => {
+                fail(expr.span, format!("expected {expected}[], found {}[]", self.type_name(list.ty)))
+            }
+            None => {
+                // For the error if it has one of its own.
+                let (_, found) = self.value(expr)?;
+                let found = self.type_name(found);
+                fail(expr.span, format!("expected a list, such as `[]`, or the name of one, found {found}"))
             }
         }
-        let values = values.into_iter().map(|value| value.expect("the missing ones are filled in"));
-        Ok(Operand::Struct(StructValue::New(values.collect(), order)))
+    }
+
+    /// Adds what the parts of a struct with lists become if it is a copy of the one in these variables and lists.
+    fn copy(&mut self, ids: &[VarId], ty: Ty, start: usize, out: &mut Vec<(Range<usize>, Source)>) {
+        let Ty::Struct(index) = ty else { unreachable!("only structs have lists in them") };
+        self.pauses = true;
+        let mut before = 0;
+        for field in 0..self.structs[index].fields.len() {
+            let Field { ty, is_list, .. } = self.structs[index].fields[field];
+            let range = before..before + self.types(ty).len();
+            before = range.end;
+            let ids = &ids[range.clone()];
+            let target = start + range.start..start + range.end;
+            if is_list {
+                out.push((target, Source::List(ids.to_vec())));
+            } else if self.has_lists(ty) {
+                self.copy(ids, ty, target.start, out);
+            } else {
+                let value = part(StructValue::Variables(ids.to_vec()), 0..ids.len(), ty);
+                out.push((target, Source::Value(value)));
+            }
+        }
+    }
+
+    /// Declares a variable for a struct with lists in it, which starts from this.
+    fn declare_with_lists(
+        &mut self,
+        name: &ast::Name,
+        ty: Ty,
+        scope: Scope,
+        stored: Vec<(Range<usize>, Source)>,
+    ) -> Stmt {
+        if let Some(function) = &mut self.current {
+            function.list.get_or_insert_with(|| name.clone());
+        }
+        store_in(&self.declare(&name.text, ty, false, scope), stored)
     }
 
     /// Fails if a call to a function has the names of fields in it.
@@ -1907,26 +2226,37 @@ impl Checker<'_> {
     /// `==` or `!=`. Two texts are only equal if they are exactly the same, though Scratch would say that "07" is "7"
     /// and "A" is "a". Two structs are equal if all of their values are.
     fn equality(&mut self, op: BinaryOp, left: &ast::Expr, right: &ast::Expr) -> Result<Expr> {
-        let (checked_left, checked_right, left_type, right_type) =
-            match (self.value(left)?, self.value(right)?) {
-                (
-                    (Operand::One(checked_left), Ty::One(left_type)),
-                    (Operand::One(checked_right), Ty::One(right_type)),
-                ) if left_type == right_type || is_raw_block(left) || is_raw_block(right) => {
-                    (checked_left, checked_right, left_type, right_type)
+        let (left_span, right_span) = (left.span, right.span);
+        let (checked_left, checked_right, left_type, right_type) = match (
+            self.value(left)?,
+            self.value(right)?,
+        ) {
+            (
+                (Operand::One(checked_left), Ty::One(left_type)),
+                (Operand::One(checked_right), Ty::One(right_type)),
+            ) if left_type == right_type || is_raw_block(left) || is_raw_block(right) => {
+                (checked_left, checked_right, left_type, right_type)
+            }
+            ((Operand::Struct(left), Ty::Struct(index)), (Operand::Struct(right), Ty::Struct(other)))
+                if index == other =>
+            {
+                let ty = Ty::Struct(index);
+                if self.has_lists(ty) {
+                    let message = format!(
+                        "a `{}` has a list in it, so two of them cannot be compared; compare their fields",
+                        self.type_name(ty)
+                    );
+                    return fail(left_span.to(right_span), message);
                 }
-                ((Operand::Struct(left), Ty::Struct(index)), (Operand::Struct(right), Ty::Struct(other)))
-                    if index == other =>
-                {
-                    let types: Vec<Type> = self.structs[index].parts.iter().map(|(_, ty)| *ty).collect();
-                    // Comparing texts takes a loop.
-                    self.pauses |= types.contains(&Type::Str);
-                    let same = Expr::SameStruct(Box::new(left), Box::new(right), types);
-                    return Ok(if op == BinaryOp::Equal { same } else { Expr::Not(Box::new(same)) });
-                }
-                // They are never equal, so this is always a mistake.
-                ((_, left_type), (_, right_type)) => {
-                    let hint = match (left_type, right_type) {
+                let types = self.types(ty);
+                // Comparing texts takes a loop.
+                self.pauses |= types.contains(&Type::Str);
+                let same = Expr::SameStruct(Box::new(left), Box::new(right), types);
+                return Ok(if op == BinaryOp::Equal { same } else { Expr::Not(Box::new(same)) });
+            }
+            // They are never equal, so this is always a mistake.
+            ((_, left_type), (_, right_type)) => {
+                let hint = match (left_type, right_type) {
                     (Ty::Struct(_), Ty::One(other)) => self.field_hint(left, left_type, Some(other)),
                     (Ty::One(other), Ty::Struct(_)) => self.field_hint(right, right_type, Some(other)),
                     (Ty::One(Type::Num), Ty::One(Type::Str)) | (Ty::One(Type::Str), Ty::One(Type::Num)) => {
@@ -1939,11 +2269,11 @@ impl Checker<'_> {
                     }
                     _ => String::new(),
                 };
-                    let (left_type, right_type) = (self.type_name(left_type), self.type_name(right_type));
-                    let message = format!("a {left_type} and a {right_type} cannot be compared{hint}");
-                    return fail(left.span.to(right.span), message);
-                }
-            };
+                let (left_type, right_type) = (self.type_name(left_type), self.type_name(right_type));
+                let message = format!("a {left_type} and a {right_type} cannot be compared{hint}");
+                return fail(left.span.to(right.span), message);
+            }
+        };
         // If only one is, the other is a Scratch block of the script, which could give any text.
         if left_type == Type::Str || right_type == Type::Str {
             // This takes a loop.
@@ -2053,7 +2383,7 @@ impl Checker<'_> {
         let value = self.value(arg)?;
         let value = match value {
             (Operand::Struct(value), ty) if name == "str" => {
-                return Ok(Some((self.struct_text(value, ty), Type::Str)));
+                return Ok(Some((self.struct_text(value, ty, arg.span)?, Type::Str)));
             }
             other => other,
         };
@@ -2085,13 +2415,13 @@ impl Checker<'_> {
             let takes_list = |function: &Function| {
                 function.name == name.text && function.types.get(index).is_some_and(|taken| taken.is_list())
             };
-            if let ast::ExprKind::Variable(list) = &arg.kind
-                && self.functions.iter().any(takes_list)
-                && self.find_param(list).is_none()
-                && let Some(Binding { ty, is_list: true, parts, .. }) = self.find_variable(list)
+            if self.functions.iter().any(takes_list)
+                && let Some(path) = arg.path()
+                && let Some(ListAt { lists, ty, used }) = self.list_at(&path)
+                && used == path.fields.len()
             {
-                types.push(Taken { ty: *ty, kind: TakenKind::List });
-                places.push(Place { parts: parts.clone(), is_item: false, position: args.len() });
+                types.push(Taken { ty, kind: TakenKind::List });
+                places.push(Place { parts: lists, is_item: false, position: args.len() });
                 continue;
             }
             let (arg, ty) = self.value(arg)?;
@@ -2106,7 +2436,7 @@ impl Checker<'_> {
             let as_text: Vec<Taken> = std::iter::once(&text).chain(rest).copied().collect();
             if self.find_function(&name.text, &as_text).is_some() {
                 let Operand::Struct(value) = args.remove(0) else { unreachable!("it is a struct") };
-                args.insert(0, Operand::One(self.struct_text(value, *ty)));
+                args.insert(0, Operand::One(self.struct_text(value, *ty, call.args[0].span)?));
                 types = as_text;
             }
         }
@@ -2376,9 +2706,11 @@ impl Checker<'_> {
 
     /// Makes a variable visible until the end of the current block. Returns the Scratch variables that hold it.
     fn declare(&mut self, name: &str, ty: Ty, is_list: bool, scope: Scope) -> Vec<VarId> {
-        let parts = self.parts(name, ty);
-        let parts: Vec<VarId> =
-            parts.into_iter().map(|(name, ty)| self.scratch_variable(&name, ty, is_list, scope)).collect();
+        let parts = self.parts(name, ty, is_list);
+        let parts: Vec<VarId> = parts
+            .into_iter()
+            .map(|part| self.scratch_variable(&part.path, part.ty, part.is_list, scope))
+            .collect();
         self.visible.push(self.bindings.len());
         self.bindings.push(Binding { name: name.into(), ty, is_list, scope, parts: parts.clone() });
         parts
@@ -2463,21 +2795,6 @@ impl HookArgs<'_> {
     }
 }
 
-/// The name in front of `name.a.b`, and the fields behind it. Nothing for anything else.
-fn list_path(expr: &ast::Expr) -> Option<(ast::Name, Vec<ast::Name>)> {
-    let mut fields = Vec::new();
-    let mut inner = expr;
-    while let ast::ExprKind::Field { object, field } = &inner.kind {
-        fields.push(field.clone());
-        inner = object;
-    }
-    fields.reverse();
-    match &inner.kind {
-        ast::ExprKind::Variable(text) => Some((ast::Name { text: text.clone(), span: inner.span }, fields)),
-        _ => None,
-    }
-}
-
 /// The values of a struct that belong to a field with this type, which can be a struct too.
 fn part(value: StructValue, range: Range<usize>, ty: Ty) -> Operand {
     let value = match value {
@@ -2502,6 +2819,36 @@ fn part(value: StructValue, range: Range<usize>, ty: Ty) -> Operand {
 }
 
 /// Whether every single value is written out in the script.
+impl Source {
+    fn is_written_out(&self) -> bool {
+        match self {
+            Source::Value(value) => is_written_out(value),
+            Source::Items(items) => items.iter().all(is_written_out),
+            Source::List(_) => false,
+        }
+    }
+}
+
+/// Sets these variables and lists. The ranges are positions among them.
+fn store_in(ids: &[VarId], stored: Vec<(Range<usize>, Source)>) -> Stmt {
+    let stored = stored.into_iter().map(|(range, value)| Stored { ids: ids[range].to_vec(), value });
+    Stmt::Store(stored.collect())
+}
+
+/// What Scratch lists start from, if their items are written out. Structs have a list for each part of them.
+fn initial_lists(ids: Vec<VarId>, items: Vec<Operand>) -> Vec<(VarId, Initial)> {
+    let mut lists: Vec<(VarId, Vec<Expr>)> = ids.into_iter().map(|id| (id, Vec::new())).collect();
+    for item in items {
+        lists.iter_mut().zip(single_values(item)).for_each(|((_, list), value)| list.push(value));
+    }
+    lists.into_iter().map(|(id, items)| (id, Initial::List(items))).collect()
+}
+
+/// The error for a list where only a value works.
+fn not_a_value(list: &str) -> String {
+    format!("`{list}` is a list, which cannot be used as a value; use one of its items, as in `{list}[0]`")
+}
+
 fn is_written_out(value: &Operand) -> bool {
     match value {
         Operand::One(value) => matches!(value, Expr::Number(_) | Expr::Text(_) | Expr::Bool(_)),
