@@ -1,0 +1,27 @@
+define "copy bag.items to items" () at once
+  data_deletealloflist LIST=items
+  data_setvariableto VALUE=1 VARIABLE=copied position
+  control_repeat_until CONDITION=(operator_gt OPERAND1=$copied position OPERAND2=(data_lengthoflist LIST=bag.items))
+    data_addtolist ITEM=(data_itemoflist INDEX=$copied position LIST=bag.items) LIST=items
+    data_changevariableby VALUE=1 VARIABLE=copied position
+define "copy returned Bag.items to bag.items" () at once
+  data_deletealloflist LIST=bag.items
+  data_setvariableto VALUE=1 VARIABLE=copied position
+  control_repeat_until CONDITION=(operator_gt OPERAND1=$copied position OPERAND2=(data_lengthoflist LIST=returned Bag.items))
+    data_addtolist ITEM=(data_itemoflist INDEX=$copied position LIST=returned Bag.items) LIST=bag.items
+    data_changevariableby VALUE=1 VARIABLE=copied position
+define "filled" ()
+  data_deletealloflist LIST=returned Bag.items
+  data_addtolist ITEM="a" LIST=returned Bag.items
+  data_addtolist ITEM="b" LIST=returned Bag.items
+  data_setvariableto VALUE=#6 VARIABLE=returned Bag.gold
+event_whenflagclicked
+  data_deletealloflist LIST=bag.items
+  data_setvariableto VALUE=6 VARIABLE=bag.gold
+  procedures_call "filled"
+  procedures_call "copy returned Bag.items to bag.items"
+  data_setvariableto VALUE=$returned Bag.gold VARIABLE=bag.gold
+  data_deletealloflist LIST=bag.items
+  data_addtolist ITEM="c" LIST=bag.items
+  procedures_call "copy bag.items to items"
+  data_addtolist ITEM="d" LIST=items

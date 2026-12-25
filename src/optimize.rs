@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use crate::blocks;
 use crate::lower::{
     Block, EventScript, HookBlock, HookInput, Live, Procedure, Value, VarRef, collect_reads, needed_before,
+    needed_before_all,
 };
 
 /// Lets blocks read the result of a call where the call left it, instead of from a copy in a temporary variable.
@@ -59,11 +60,18 @@ impl Results<'_> {
                     collect_reads(condition, &mut live);
                 }
                 Block::RepeatUntil(..) | Block::Repeat(..) => {
+                    // How often to repeat is only worked out once, before the first round.
+                    let mut at_check = live.clone();
+                    if let Block::Repeat(_, body) = &block {
+                        at_check.append(&mut needed_before_all(body, Live::new()));
+                    } else {
+                        at_check = needed_before(&block, live.clone());
+                    }
+                    after_reading = matches!(block, Block::Repeat(..)).then(|| at_check.clone());
                     live = needed_before(&block, live);
                     if let Block::RepeatUntil(_, body) | Block::Repeat(_, body) = &mut block {
-                        self.shorten(body, live.clone());
+                        self.shorten(body, at_check);
                     }
-                    after_reading = None;
                 }
                 _ => {
                     if let Block::Set(variable, _) = &block {
@@ -114,6 +122,7 @@ fn each_value(block: &mut Block, visit: &mut impl FnMut(&mut Value)) {
         | Block::Append(_, value)
         | Block::Remove(_, value)
         | Block::If(value, ..)
+        | Block::Repeat(value, _)
         | Block::RepeatUntil(value, _) => each_part(value, visit),
         Block::Insert(_, position, value) | Block::Replace(_, position, value) => {
             each_part(position, visit);
@@ -121,8 +130,7 @@ fn each_value(block: &mut Block, visit: &mut impl FnMut(&mut Value)) {
         }
         Block::Call { args, .. } => args.iter_mut().for_each(|arg| each_part(arg, visit)),
         Block::Hook(hook) => each_input(hook, visit),
-        Block::Repeat(..)
-        | Block::Stop
+        Block::Stop
         | Block::Jump(_)
         | Block::Restore(..)
         | Block::RemoveLast(_)

@@ -1,1 +1,1 @@
-2:20: a field has to start from a written-out value
+2:25: `bag` is a variable, and this has to be known before anything runs

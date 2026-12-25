@@ -1,0 +1,1 @@
+1:43: `g` calls itself through `f`, and every call would use the same `a`; declare the list outside the function

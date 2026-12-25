@@ -1,1 +1,1 @@
-2:34: a list can only be written where it gets its name
+2:35: expected num, found str; all items need the same type

@@ -1,0 +1,1 @@
+1:33: a `case` has its statements in `{ }`, as in `case 1 { }`, and needs no `break` at the end

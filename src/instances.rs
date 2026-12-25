@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostics::{Result, Span, fail};
+use crate::order;
 use crate::sema::{
     Call, Expr, Function, FunctionBody, FunctionId, Hook, Operand, Place, Scope, Script, Shared, Source,
     Stmt, Stored, StructValue, Type, VarId, Variable,
@@ -57,27 +58,16 @@ pub fn fill_in(script: &Script) -> Result<Option<Script>> {
         .enumerate()
         .map(|(id, (original, function))| (original, id, function.expect("every one was finished")))
         .collect();
-    // Functions only call ones that come before them, also with other lists.
+    // This is mostly the right order already, and keeps the versions of a function together.
     functions.sort_by_key(|(original, id, _)| (*original, *id));
-    let places: BTreeMap<usize, usize> =
-        functions.iter().enumerate().map(|(place, (_, id, _))| (*id, place)).collect();
+    let mut places = vec![0; functions.len()];
+    for (place, (_, id, _)) in functions.iter().enumerate() {
+        places[*id] = place;
+    }
     let mut functions: Vec<Function> = functions.into_iter().map(|(.., function)| function).collect();
-    let mut order = Order(&places);
-    for function in &mut functions {
-        function.calls = function.calls.iter().map(|id| places[id]).collect();
-        if let FunctionBody::Block { statements, .. } = &mut function.body {
-            each_statement(statements, &mut order);
-        }
-    }
-    for event in &mut events {
-        event.calls = event.calls.iter().map(|id| places[id]).collect();
-        each_statement(&mut event.body, &mut order);
-    }
-    for variable in &mut variables {
-        if let Scope::Function(FunctionId(id)) = &mut variable.scope {
-            *id = places[&*id];
-        }
-    }
+    order::renumber(&mut functions, &mut variables, &mut events, &places);
+    // With other lists, functions can call each other in another way.
+    order::arrange(&mut functions, &mut variables, &mut events);
     mark_used(&mut functions, events.iter().flat_map(|event| &event.calls).copied().collect());
     name(&mut functions, &variables, script);
     Ok(Some(Script {
@@ -91,6 +81,7 @@ pub fn fill_in(script: &Script) -> Result<Option<Script>> {
         shared: Shared::default(),
         unused_structs: script.unused_structs.clone(),
         structs_from_stage: script.structs_from_stage.clone(),
+        statement_calls: script.statement_calls.clone(),
     }))
 }
 
@@ -191,8 +182,8 @@ fn mark_used(functions: &mut [Function], mut waiting: Vec<usize>) {
 
 /// Adds the places to the names of functions with several versions, as in `weakest (enemies)`.
 fn name(functions: &mut [Function], variables: &[Variable], script: &Script) {
-    let mut count: BTreeMap<(usize, bool), usize> = BTreeMap::new();
-    let key = |function: &Function| (function.span.start, function.from_stage);
+    let mut count: BTreeMap<(usize, bool, bool), usize> = BTreeMap::new();
+    let key = |function: &Function| (function.span.start, function.from_stage, function.in_library);
     for function in functions.iter().filter(|function| function.used && !function.places.is_empty()) {
         *count.entry(key(function)).or_default() += 1;
     }
@@ -200,7 +191,8 @@ fn name(functions: &mut [Function], variables: &[Variable], script: &Script) {
         if count.get(&key(function)).is_none_or(|count| *count < 2) || function.places.is_empty() {
             continue;
         }
-        let same = |other: &&Function| other.span == function.span && other.from_stage == function.from_stage;
+        // The ones for lists of lists exist for several types.
+        let same = |other: &&Function| key(other) == key(function) && other.signature == function.signature;
         let original = script.functions.iter().find(same).expect("it was made from this");
         let name = |(placeholder, given): (&Place, &Place)| {
             // Without the field, if it is a struct.
@@ -215,7 +207,7 @@ fn name(functions: &mut [Function], variables: &[Variable], script: &Script) {
 }
 
 /// Something that goes through code and changes it. What is inside something comes before it.
-trait Change {
+pub trait Change {
     fn variable(&mut self, _: &mut VarId) {}
     fn call(&mut self, call: &mut Call);
     fn statement(&mut self, _: &mut Stmt) {}
@@ -328,16 +320,7 @@ impl Change for Fill<'_, '_> {
     }
 }
 
-/// Changes functions to their new places.
-struct Order<'a>(&'a BTreeMap<usize, usize>);
-
-impl Change for Order<'_> {
-    fn call(&mut self, call: &mut Call) {
-        call.function = FunctionId(self.0[&call.function.0]);
-    }
-}
-
-fn each_statement(statements: &mut [Stmt], change: &mut impl Change) {
+pub fn each_statement(statements: &mut [Stmt], change: &mut impl Change) {
     for statement in statements {
         in_statement(statement, change);
     }
@@ -399,6 +382,10 @@ fn in_statement(statement: &mut Stmt, change: &mut impl Change) {
             in_expr(condition, change);
             each_statement(body, change);
         }
+        Stmt::Repeat(count, body) => {
+            in_expr(count, change);
+            each_statement(body, change);
+        }
         Stmt::WaitUntil(condition) => in_expr(condition, change),
         Stmt::For { start, condition, step, body, .. } => {
             in_statement(start, change);
@@ -411,12 +398,13 @@ fn in_statement(statement: &mut Stmt, change: &mut impl Change) {
 }
 
 fn in_call(call: &mut Call, change: &mut impl Change) {
+    each_statement(&mut call.before, change);
     call.args.iter_mut().for_each(|arg| in_operand(arg, change));
     call.places.iter_mut().flat_map(|place| &mut place.parts).for_each(|id| change.variable(id));
     change.call(call);
 }
 
-fn each_in_hook(hook: &mut Hook, change: &mut impl Change) {
+pub fn each_in_hook(hook: &mut Hook, change: &mut impl Change) {
     hook.slots.iter_mut().for_each(|slot| in_expr(&mut slot.value, change));
 }
 
@@ -438,6 +426,10 @@ fn in_struct(value: &mut StructValue, change: &mut impl Change) {
         StructValue::New(fields, _) => fields.iter_mut().for_each(|field| in_operand(field, change)),
         StructValue::Call(call) => in_call(call, change),
         StructValue::Part(value, _) => in_struct(value, change),
+        StructValue::After(statements, value) => {
+            each_statement(statements, change);
+            in_struct(value, change);
+        }
     }
     change.value(value);
 }
@@ -470,6 +462,19 @@ fn in_expr(expr: &mut Expr, change: &mut impl Change) {
             in_struct(right, change);
         }
         Expr::Part(value, _) | Expr::StructText(value, _) => in_struct(value, change),
+        Expr::Cell(ends, row, column) => {
+            change.variable(ends);
+            in_expr(row, change);
+            in_expr(column, change);
+        }
+        Expr::RowLength(ends, row) => {
+            change.variable(ends);
+            in_expr(row, change);
+        }
+        Expr::After(statements, value) => {
+            each_statement(statements, change);
+            in_expr(value, change);
+        }
     }
     change.expr(expr);
 }

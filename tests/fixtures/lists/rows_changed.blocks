@@ -1,0 +1,48 @@
+define "add row" () at once
+  data_setvariableto VALUE=0 VARIABLE=add row.i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$add row.i OPERAND2=(data_lengthoflist LIST=list 1)))
+    data_addtolist ITEM=(data_itemoflist INDEX=(operator_add NUM1=$add row.i NUM2=1) LIST=list 1) LIST=grid
+    data_changevariableby VALUE=1 VARIABLE=add row.i
+  data_addtolist ITEM=(data_lengthoflist LIST=grid) LIST=grid row ends
+define "add to row %s %s" (row, value) at once
+  control_if CONDITION=(operator_and OPERAND1=(operator_not OPERAND=(operator_lt OPERAND1=@row OPERAND2=0)) OPERAND2=(operator_lt OPERAND1=@row OPERAND2=(data_lengthoflist LIST=grid row ends)))
+    data_insertatlist INDEX=(operator_add NUM1=(data_itemoflist INDEX=(operator_add NUM1=@row NUM2=1) LIST=grid row ends) NUM2=1) ITEM=@value LIST=grid
+    data_setvariableto VALUE=@row VARIABLE=add to row.i
+    control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$add to row.i OPERAND2=(data_lengthoflist LIST=grid row ends)))
+      data_replaceitemoflist INDEX=(operator_add NUM1=$add to row.i NUM2=1) ITEM=(operator_add NUM1=(data_itemoflist INDEX=(operator_add NUM1=$add to row.i NUM2=1) LIST=grid row ends) NUM2=1) LIST=grid row ends
+      data_changevariableby VALUE=1 VARIABLE=add to row.i
+define "copy row %s" (row) at once
+  data_deletealloflist LIST=row
+  data_setvariableto VALUE=(operator_add NUM1=0 NUM2=(data_itemoflist INDEX=@row LIST=grid row ends)) VARIABLE=copy row.i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$copy row.i OPERAND2=(data_itemoflist INDEX=(operator_add NUM1=@row NUM2=1) LIST=grid row ends)))
+    data_addtolist ITEM=(data_itemoflist INDEX=(operator_add NUM1=$copy row.i NUM2=1) LIST=grid) LIST=row
+    data_changevariableby VALUE=1 VARIABLE=copy row.i
+define "remove row %s" (row) at once
+  control_if CONDITION=(operator_and OPERAND1=(operator_not OPERAND=(operator_lt OPERAND1=@row OPERAND2=0)) OPERAND2=(operator_lt OPERAND1=@row OPERAND2=(data_lengthoflist LIST=grid row ends)))
+    data_setvariableto VALUE=(operator_add NUM1=0 NUM2=(data_itemoflist INDEX=@row LIST=grid row ends)) VARIABLE=remove row.start
+    data_setvariableto VALUE=(operator_subtract NUM1=(data_itemoflist INDEX=(operator_add NUM1=@row NUM2=1) LIST=grid row ends) NUM2=$remove row.start) VARIABLE=remove row.old
+    data_setvariableto VALUE=0 VARIABLE=remove row.i
+    control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$remove row.i OPERAND2=$remove row.old))
+      data_deleteoflist INDEX=(operator_add NUM1=$remove row.start NUM2=1) LIST=grid
+      data_changevariableby VALUE=1 VARIABLE=remove row.i
+    data_deleteoflist INDEX=(operator_add NUM1=@row NUM2=1) LIST=grid row ends
+    data_setvariableto VALUE=@row VARIABLE=remove row.i
+    control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$remove row.i OPERAND2=(data_lengthoflist LIST=grid row ends)))
+      data_replaceitemoflist INDEX=(operator_add NUM1=$remove row.i NUM2=1) ITEM=(operator_subtract NUM1=(data_itemoflist INDEX=(operator_add NUM1=$remove row.i NUM2=1) LIST=grid row ends) NUM2=$remove row.old) LIST=grid row ends
+      data_changevariableby VALUE=1 VARIABLE=remove row.i
+event_whenflagclicked
+  data_deletealloflist LIST=grid
+  data_deletealloflist LIST=grid row ends
+  data_deletealloflist LIST=list 1
+  data_addtolist ITEM=1 LIST=list 1
+  data_addtolist ITEM=2 LIST=list 1
+  procedures_call "add row"
+  procedures_call "add to row %s %s" arg_0=0 arg_1=3
+  procedures_call "remove row %s" arg_0=0
+  data_deletealloflist LIST=grid
+  data_deletealloflist LIST=grid row ends
+  data_setvariableto VALUE=0 VARIABLE=row number
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$row number OPERAND2=(data_lengthoflist LIST=grid row ends)))
+    procedures_call "copy row %s" arg_0=$row number
+    data_setvariableto VALUE=(data_itemoflist INDEX=1 LIST=row) VARIABLE=n
+    data_changevariableby VALUE=1 VARIABLE=row number

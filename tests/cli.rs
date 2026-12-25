@@ -662,6 +662,47 @@ fn problems_in_functions_that_take_lists_are_reported_once() {
     }
 }
 
+/// Only a call that is a statement of its own throws away what the function returns.
+#[test]
+fn lists_that_functions_return_are_used() {
+    let stage = "struct Bag { num[] items; }\nfn bag() -> Bag { return Bag([1]); }\nfn rows() -> num[][] { return [[1]]; }\n\
+        on started { let b = bag(); b = bag(); let n = length(bag().items); let r = rows()[0]; }\n\
+        on clicked { bag(); rows(); }\n";
+    let warning = |place: &str, name: &str| {
+        format!(
+            "warning: script.spc:{place}: `{name}` only works out a value, which is not used here; store it in a \
+             variable, as in `p = {name}(...)`"
+        )
+    };
+    assert_eq!(problems(stage, "", ""), [warning("5:14", "bag"), warning("5:21", "rows")]);
+}
+
+/// A loop through a list works with copies of the items.
+#[test]
+fn changes_to_items_in_a_loop_are_lost() {
+    let stage = "struct Enemy { num hp; str name; }\nEnemy[] all = [Enemy(1, \"a\")]; Enemy[][] waves = [[Enemy(1, \"b\")]];\n\
+        on started { for (let e in all) { e.hp -= 1; } let f = waves[0][0]; f.hp = 2; }\n";
+    let found = problems(stage, "", "");
+    let expected = [
+        "warning: script.spc:3:35: `e` is a copy of `all[...]`, and nothing uses this change to it; to keep the \
+         change, add `all[...] = e;` after it",
+        "warning: script.spc:3:69: `f` is a copy of `waves[...][...]`, and nothing uses this change to it; to keep \
+         the change, add `waves[...][...] = f;` after it",
+    ];
+    assert_eq!(found, expected);
+}
+
+/// Functions can call each other in a circle, and be declared in any order.
+#[test]
+fn circles_that_nothing_uses_are_reported() {
+    let stage = "on started { a(1); }\nfn a(num n) { if (n > 0) { b(n - 1); } }\nfn b(num n) { a(n); }\n\
+        fn c() { d(); }\nfn d() { c(); }\n";
+    let warning = |line: u32, name: &str| {
+        format!("warning: script.spc:{line}:4: no `on` block uses `{name}`, so it is left out of the project")
+    };
+    assert_eq!(problems(stage, "", ""), [warning(4, "c"), warning(5, "d")]);
+}
+
 /// Structs do nothing in Scratch, but one that is forgotten looks like it does.
 #[test]
 fn structs_that_nothing_uses_are_reported() {

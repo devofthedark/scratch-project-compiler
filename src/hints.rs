@@ -10,8 +10,8 @@ use std::collections::BTreeSet;
 use crate::blocks;
 use crate::diagnostics::Span;
 use crate::sema::{
-    Call, Event, Expr, Function, FunctionBody, Hook, Operand, Piece, Scope, Script, Source, Stmt, Stored,
-    StructValue, VarId,
+    Call, Event, Expr, Function, FunctionBody, Hook, Piece, Scope, Script, Source, Stmt, Stored, StructValue,
+    VarId,
 };
 
 /// What matters about the `on` blocks of a script. They are known by their position.
@@ -35,14 +35,14 @@ pub struct Calculation {
     pub events: BTreeSet<usize>,
 }
 
-/// The calls that only work out a struct, which the script then does not use, and where they are. Structs are copied, so
-/// `moved(p);` does not change `p`, which is easy to forget.
-pub fn discarded(script: &Script) -> Vec<(String, Span)> {
+/// The calls that only work out a struct or list, which the script then does not use, where they are, and whether there
+/// are lists in it. These are copied, so `moved(p);` does not change `p`, which is easy to forget.
+pub fn discarded(script: &Script) -> Vec<(String, Span, bool)> {
     let finder = Finder::new(script);
-    let is_own = |id: &VarId| matches!(script.variables[id.0].scope, Scope::Function(_));
+    let is_own = |id: &VarId| matches!(script.variables[id.0].scope, Scope::Function(_) | Scope::Returned);
     let is_useless = |function: usize| {
         let facts = &finder.functions[function];
-        script.functions[function].returns_struct() && !facts.has_effects && facts.changes.iter().all(is_own)
+        script.functions[function].returns_copy() && !facts.has_effects && facts.changes.iter().all(is_own)
     };
     let bodies = script.functions.iter().filter_map(|function| match &function.body {
         // The ones of the stage are looked at with its own script.
@@ -54,11 +54,14 @@ pub fn discarded(script: &Script) -> Vec<(String, Span)> {
         bodies.chain(script.events.iter().map(|event| &event.body)).flatten().collect();
     while let Some(statement) = waiting.pop() {
         match statement {
-            Stmt::Call(call) if is_useless(call.function.0) => {
-                found.push((script.functions[call.function.0].name.clone(), call.span));
+            Stmt::Call(call)
+                if script.statement_calls.contains(&call.span.start) && is_useless(call.function.0) =>
+            {
+                let function = &script.functions[call.function.0];
+                found.push((function.name.clone(), call.span, function.results == 0));
             }
             Stmt::If(_, body, otherwise) => waiting.extend(body.iter().chain(otherwise)),
-            Stmt::While(_, body) => waiting.extend(body),
+            Stmt::While(_, body) | Stmt::Repeat(_, body) => waiting.extend(body),
             Stmt::For { start, step, body, .. } => {
                 waiting.extend([&**start, &**step]);
                 waiting.extend(body);
@@ -66,7 +69,7 @@ pub fn discarded(script: &Script) -> Vec<(String, Span)> {
             _ => {}
         }
     }
-    found.sort_by_key(|(_, span)| span.start);
+    found.sort_by_key(|(_, span, _)| span.start);
     found
 }
 
@@ -93,7 +96,7 @@ pub fn timing(script: &Script, is_stage: bool) -> Timing {
             && match variable.scope {
                 Scope::Stage => true,
                 Scope::TopLevel => is_stage || others.any(|(_, facts)| facts.reads.contains(id)),
-                Scope::Event(_) | Scope::Function(_) | Scope::Placeholder(_) => false,
+                Scope::Event(_) | Scope::Function(_) | Scope::Placeholder(_) | Scope::Returned => false,
             }
     };
     let mut timing = Timing::default();
@@ -180,6 +183,13 @@ impl Facts {
         self.progress.extend(&other.progress);
         self.shown.extend(&other.shown);
     }
+
+    /// The screen does not update in between.
+    fn run_at_once(&mut self) {
+        self.repeats = false;
+        self.progress.clear();
+        self.animates = false;
+    }
 }
 
 struct Finder {
@@ -189,10 +199,19 @@ struct Finder {
 impl Finder {
     fn new(script: &Script) -> Self {
         let mut finder = Finder { functions: Vec::new() };
-        for function in &script.functions {
-            // Functions can only use themselves and those that come before them.
+        for (index, function) in script.functions.iter().enumerate() {
+            // Functions can only use those that come before them, and the ones that call them back.
             let facts = finder.function(function);
             finder.functions.push(facts);
+            if function.cycle.len() > 1 && function.cycle.last() == Some(&index) {
+                // Whatever one of them does, all of them can lead to.
+                let mut all = Facts::default();
+                function.cycle.iter().for_each(|id| all.add(&finder.functions[*id]));
+                for id in &function.cycle {
+                    finder.functions[*id].add(&all);
+                    script.functions[*id].runs_at_once().then(|| finder.functions[*id].run_at_once());
+                }
+            }
         }
         finder
     }
@@ -201,9 +220,9 @@ impl Finder {
         let mut facts = Facts::default();
         match &function.body {
             FunctionBody::Binding(hook) => self.hook(hook, &mut facts),
-            FunctionBody::Block { statements, calls_itself } => {
+            FunctionBody::Block { statements } => {
                 self.statements(statements, &mut facts);
-                if *calls_itself {
+                if function.calls_itself() {
                     facts.repeats = true;
                     facts.progress = facts.changes.clone();
                     facts.animates |= facts.moves && !facts.waits;
@@ -213,10 +232,8 @@ impl Finder {
             }
         }
         // Calculations of the library already run at once.
-        if function.no_refresh || function.in_library {
-            facts.repeats = false;
-            facts.progress.clear();
-            facts.animates = false;
+        if function.runs_at_once() {
+            facts.run_at_once();
         }
         facts
     }
@@ -274,9 +291,9 @@ impl Finder {
             }
             Stmt::Send { values, call, .. } => {
                 values.iter().for_each(|value| self.value(value, facts));
-                self.call(call.function.0, &call.args, facts);
+                self.call(call, facts);
             }
-            Stmt::Call(call) => self.call(call.function.0, &call.args, facts),
+            Stmt::Call(call) => self.call(call, facts),
             Stmt::Hook(hook) => self.hook(hook, facts),
             Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
             Stmt::Return(Some(value)) => self.value(value, facts),
@@ -286,6 +303,10 @@ impl Finder {
                 self.statements(otherwise, facts);
             }
             Stmt::While(condition, body) => self.repeat(condition, body, None, facts),
+            Stmt::Repeat(count, body) => {
+                self.value(count, facts);
+                self.rounds(body, facts);
+            }
             Stmt::WaitUntil(condition) => {
                 self.value(condition, facts);
                 facts.waits = true;
@@ -317,10 +338,22 @@ impl Finder {
         facts.add(&round);
     }
 
-    fn call(&self, function: usize, args: &[Operand], facts: &mut Facts) {
-        args.iter().for_each(|arg| self.value(arg, facts));
+    /// A loop that runs these a number of times.
+    fn rounds(&self, body: &[Stmt], facts: &mut Facts) {
+        let mut round = Facts::default();
+        self.statements(body, &mut round);
+        round.repeats = true;
+        round.progress = round.changes.clone();
+        round.animates |= round.glides || round.moves && !round.waits;
+        round.does_more |= body.is_empty();
+        facts.add(&round);
+    }
+
+    fn call(&self, call: &Call, facts: &mut Facts) {
+        call.args.iter().for_each(|arg| self.value(arg, facts));
+        self.statements(&call.before, facts);
         // Missing for the function itself, which adds nothing new.
-        if let Some(called) = self.functions.get(function) {
+        if let Some(called) = self.functions.get(call.function.0) {
             facts.add(called);
         }
     }
@@ -337,8 +370,16 @@ impl Finder {
 
     fn value<'a>(&self, value: impl Into<Piece<'a>>, facts: &mut Facts) {
         match value.into() {
-            Piece::One(Expr::Call(call)) | Piece::Struct(StructValue::Call(call)) => {
-                self.call(call.function.0, &call.args, facts)
+            Piece::One(Expr::Call(call)) | Piece::Struct(StructValue::Call(call)) | Piece::Call(call) => {
+                self.call(call, facts)
+            }
+            Piece::One(Expr::After(statements, value)) => {
+                self.statements(statements, facts);
+                self.value(&**value, facts);
+            }
+            Piece::Struct(StructValue::After(statements, value)) => {
+                self.statements(statements, facts);
+                self.value(Piece::Struct(value), facts);
             }
             Piece::One(Expr::Hook(hook)) => self.hook(hook, facts),
             other => {
@@ -352,10 +393,19 @@ impl Finder {
 /// The variables or lists that the outermost part of a value reads.
 fn variables(value: Piece) -> Vec<VarId> {
     match value {
-        Piece::One(Expr::Variable(id) | Expr::Length(id) | Expr::Item(id, _)) => vec![*id],
+        Piece::One(
+            Expr::Variable(id)
+            | Expr::Length(id)
+            | Expr::Item(id, _)
+            | Expr::Cell(id, ..)
+            | Expr::RowLength(id, _),
+        ) => vec![*id],
         Piece::One(Expr::Contains(ids, ..) | Expr::IndexOf(ids, ..)) => ids.clone(),
         Piece::Struct(StructValue::Variables(ids) | StructValue::Item(ids, _)) => ids.clone(),
-        Piece::One(Expr::Call(call)) | Piece::Struct(StructValue::Call(call)) => given(call),
+        Piece::One(Expr::Call(call)) | Piece::Struct(StructValue::Call(call)) | Piece::Call(call) => {
+            given(call)
+        }
+        Piece::Lists(ids) => ids.to_vec(),
         _ => Vec::new(),
     }
 }

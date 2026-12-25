@@ -76,7 +76,7 @@ in the coordinates of an SVG. If both are 0, the middle is used:
 
 ## The language
 
-A script holds variables, functions, [structs](#structs) and `on` blocks. Code that does something goes into an
+A script holds variables, [constants and enums](#constants-and-enums), functions, [structs](#structs) and `on` blocks. Code that does something goes into an
 `on` block, which says when to run it:
 
 | Event | When it runs |
@@ -116,11 +116,20 @@ project is stopped, for example in the editor before the green flag is clicked.
   round. A variable created in the first part only exists in the loop.
   If all three parts only use written-out whole numbers, as here, the loop becomes a "repeat 10" block, which is faster.
   That needs a loop without `break` that does not change `i` itself. If the loop does not use `i`, it is left out.
+- `for (let score in scores) { }` goes through the items of a [list](#lists), and `score` is a copy of each one in turn.
+- `repeat (10) { }` runs its block ten times, and `forever { }` runs it until a `break;` or `return`, or until the
+  project stops. `repeat` works out the number once, before the first round, and rounds it.
 - `break;` leaves the innermost loop around it, and `continue;` goes on to its next round. In a `for` loop, `continue`
   still runs the third part.
+- `switch (level) { case 1 { } case 2, 3 { } else { } }` runs the block of the `case` with an equal value, or the one of
+  `else`, which you can leave out. It only runs that one, so it needs no `break;`, which leaves the loop around the
+  `switch` as always. Values are compared as with `==`.
 - `&&` and `||` stop early: in `a > 0 && check(a)`, `check` only runs if `a > 0`.
-- `fn name(num a, str b) -> num { }` creates a function. Leave out `-> num` if it returns nothing. Functions have to
-  come before the code that uses them, can call themselves, and can share a name if their parameter types differ.
+- `fn name(num a, str b) -> num { }` creates a function. Leave out `-> num` if it returns nothing. Functions can
+  be anywhere in the script, can call themselves and each other, and can share a name if their parameter types differ.
+- A parameter can have a value for calls that leave it out: `fn jump(num height = 50) { }` works as `jump()` and
+  `jump(80)`. The parameters after it need one too. It has to be [known in advance](#constants-and-enums), and lists and
+  `ref` parameters cannot have one.
 - `player.move(5)` is another way to write `move(player, 5)`, for every function. That includes the
   built-in ones, as in `scores.add(5)`.
 - A call to a function that only returns a small calculation, such as `add` at the top, costs nothing: the calculation
@@ -137,18 +146,20 @@ project is stopped, for example in the editor before the green flag is clicked.
 - The editor also shows variables that `spc` needs for itself: `return value` is what the last function returned,
   `temp 1` holds a result until it is used, `loop 1` is how a round of a loop ended, `found position` is for searching
   lists, `letter number` and `place in alphabet` are for comparing texts, and the list `saved values` is for functions
-  that call themselves. The name of a function, block or sprite can come first, as in `total.temp 1`.
+  that call themselves. `score number` is where a loop through a list is, `rounds left` counts for `repeat`, `switch value`
+  is what a `switch` compares, `list 1` is a list without a name, and `returned num[]` is the last list that a function
+  returned. The name of a function, block or sprite can come first, as in `total.temp 1`.
 - A variable only exists inside the `{ }` that creates it, so two loops can both have an `i`. To use a variable after an
   `if` or a loop, create it before. A name cannot be used again while its variable still exists, except that a function
   can have its own variable with the name of one outside it.
-- To share a variable between `on` blocks, create it above them, outside every `{ }`. It has to start from a written-out
-  value such as `0`, `"hi"` or `true`, and goes back to it each time the green flag is clicked, before any `on started`
+- To share a variable between `on` blocks, create it above them, outside every `{ }`. It has to start from a value that is
+  [known in advance](#constants-and-enums), such as `0`, `"hi"` or `60 * 60`, and goes back to it each time the green flag is clicked, before any `on started`
   runs, unless it is [kept](#variables-that-outlast-the-green-flag). If the stage creates it, every sprite can use it too. Each clone has its own copy of its sprite's variables.
 - Sprites can also use the functions of the stage, which is how they share code. Such a function runs as the sprite that
   calls it, so it can move that sprite, and a costume or sound it uses has to be one of the sprite's. The stage itself can
   only call it if it uses nothing that is just for sprites. If a sprite has its own function with the same name and types, it uses that one. The
   editor shows the function in every sprite that uses it, because Scratch has no custom blocks that sprites can share.
-- The names of keys, messages and backdrops in `on` have to be written out. `spc` warns about a message that is only sent
+- The names of keys, messages and backdrops in `on` have to be [known in advance](#constants-and-enums). `spc` warns about a message that is only sent
   or only received. Messages can also [bring values](#messages).
 - `[stdcall]` functions stand for a single Scratch block, like most of the ones below.
 - `[no_refresh]` functions run all at once, without updating the screen in between. See
@@ -170,6 +181,44 @@ Some things work differently from most languages, because of how Scratch runs pr
 
 A function that calls itself keeps its variables in a Scratch list, which holds 200,000 values. Going deeper than
 that gives wrong results without an error.
+
+### Constants and enums
+
+A constant gives a name to a value that never changes. An enum is a type with a few values that have names:
+
+```
+const SPEED = 5;
+const FAST = SPEED * 2;
+const GAME_OVER = "game over";
+
+enum State { menu, playing, won }
+
+let state = State.menu;
+
+on started {
+    state = State.playing;
+    forever {
+        switch (state) {
+            case State.menu { say("Click me!"); }
+            case State.playing { move_steps(FAST); }
+            case State.won { break; }
+        }
+    }
+    send(GAME_OVER);
+}
+on clicked { state = State.won; }
+on received(GAME_OVER) { say("Bye!"); }
+```
+
+- A constant needs a value that is known in advance, before anything runs: a written-out one, another constant, or a
+  calculation with these, such as `"Level " + str(FIRST + 1)`. It can be a `num`, `str`, `bool`, enum or struct, but have
+  no lists in it. The same goes for other places that need such a value.
+- Constants can be outside every `{ }` or in a block. One that uses another constant or a struct comes after it.
+- Enums have to be outside every `{ }`. Each one is a type of its own, so `State.menu` can only be compared with another
+  `State`, and a typing mistake such as `State.meun` is an error. `str(state)` gives its name as text, and `say` shows it.
+- Values of an enum cannot only differ in upper and lower case, because Scratch cannot tell these apart.
+- Sprites can use the constants and enums of the stage.
+- Scratch has neither, so the editor shows the value of a constant, and an enum is a text such as `menu`.
 
 ### Variables that outlast the green flag
 
@@ -301,9 +350,9 @@ on started {
   also write the name of the field in front, as in `Point(y: 50, x: 100)`, and then the order does not matter. Values
   without a name come first.
 - A field can have a value to start from, as in `struct Enemy { str name; num hp = 10; }`. Then you can leave it out:
-  `Enemy("bat")` has 10 `hp`, and `Enemy("rat", hp: 5)` has 5. The value has to be written out, such as `0`, `"hi"` or
-  `Point(0, 0)`.
-- Declare structs outside every `{ }`, and above the code that uses them. If the stage declares one, every sprite can use
+  `Enemy("bat")` has 10 `hp`, and `Enemy("rat", hp: 5)` has 5. The value has to be
+  [known in advance](#constants-and-enums), such as `0`, `"hi"` or `Point(0, 0)`.
+- Declare structs outside every `{ }`. If the stage declares one, every sprite can use
   it too. A struct can have others in it, but not itself. It can also have [lists](#lists-in-structs).
 - A struct cannot have the name of a built-in function, such as `size`. `spc` warns about a struct that nothing uses.
 - Setting a variable to a struct, or giving one to a function, makes a copy. Changing the copy does not change the
@@ -335,8 +384,8 @@ on started {
     add(scores, 50);
     scores[0] = 35;
 
-    for (let i = 0; i < length(scores); i++) {
-        say_for(scores[i], 1);
+    for (let score in scores) {
+        say_for(score, 1);
     }
 }
 ```
@@ -351,6 +400,7 @@ every number is one higher. The letters of a text also start at 1, as in `letter
 |---|---|
 | `scores[0]` | Get an item |
 | `scores[0] = 5;` | Change an item |
+| `scores = [1, 2];` | Replace every item. `scores = others;` copies another list |
 | `add(scores, 5);` | Add an item to the end |
 | `insert(scores, 0, 5);` | Add an item before the one with this number |
 | `remove(scores, 0);` | Remove the item with this number |
@@ -362,14 +412,19 @@ every number is one higher. The letters of a text also start at 1, as in `letter
 - An item that does not exist is empty. It shows as nothing, and counts as 0 in calculations and as `false` in
   conditions, but is not `==` to either. Changing or removing one does nothing.
 - Lists follow the same rules as variables for where they can be used and shared. One outside every `{ }` starts with
-  written-out items, and goes back to them each time the green flag is clicked, unless it starts with `keep`.
+  items that are [known in advance](#constants-and-enums), and goes back to them each time the green flag is clicked, unless it starts with `keep`.
 - A function can take lists, as in `fn weakest(Enemy[] list) -> Enemy { ... }`, which is called as `weakest(enemies)`. It
   gets the list itself and not a copy, so `add(list, ...)` in the function changes `enemies`. Scratch cannot give lists
   to a custom block, so the editor shows one for each list, such as `weakest (enemies)` and `weakest (pets)`.
 - A function with lists that calls itself has to pass on the same lists. `[stdcall]` functions cannot take any.
-- A list cannot be copied, compared or returned by a function, except for copies of
-  [structs with lists in them](#lists-in-structs). Instead of returning one, take a list and change it.
-- A function that calls itself cannot create a list, but can use one from outside.
+- You can also give it a list without a name, as in `sum([1, 2, 3])` or `sum(evens(scores))`.
+- A function can return a list, as in `fn evens(num[] from) -> num[] { ... }`. What it returns is a copy, so
+  `let found = evens(scores);` gives you a list of your own. `let old = scores;` copies a list too. Copying takes longer
+  for longer lists, because Scratch has to go through the items.
+- Lists cannot be compared or turned into text, but their items can.
+- A function that calls itself, also through another one, cannot create a list, but can use one from outside.
+- A loop through a list checks its length before each round. If you remove items in the loop, it skips the ones that move
+  up, so go from the last to the first with `for (let i = length(scores) - 1; i >= 0; i--) { }` instead.
 - A list holds at most 200,000 items. Adding more does nothing.
 - A list of structs works the same way, and `enemies[0].hp -= 1` changes one field of an item. The editor shows a
   list for each value, such as `enemies.hp`.
@@ -378,6 +433,37 @@ every number is one higher. The letters of a text also start at 1, as in `letter
 - To look for one field, write it behind the list: `index_of(enemies.name, "Bo")` is the number of the first enemy with
   that name, or -1. The field can be a struct too, as in `contains(enemies.pos, Point(0, 0))`. Only `contains` and
   `index_of` can do this.
+
+### Lists of lists
+
+The items of a list can be lists, which is good for a map or a board:
+
+```
+num[][] board = [[0, 0, 0], [0, 1, 0], [0, 0, 0]];
+
+fn show_row(num[] cells) {
+    let text = "";
+    for (let cell in cells) { text += str(cell) + " "; }
+    say_for(text, 1);
+}
+
+on started {
+    board[1][2] = 5;
+    add(board, [7, 8]);
+    for (let row in board) { show_row(row); }
+    say(length(board) + length(board[0]));
+}
+```
+
+- The first number is the row, and the second is the item in it. Rows can have different lengths.
+- Everything in the table above works with `board` and rows, and with `board[0]` and its items, except for `contains` and
+  `index_of` on the whole. They work on a row.
+- `let row = board[0];` is a copy, and so is the row in a loop or one that you give to a function. Write
+  `board[0] = row;` to put it back. To let a function change the items, give it all of `board`.
+- The items can be anything but lists, so there is no `num[][][]`.
+- Scratch only has simple lists, so the editor shows one with the items of all rows, and `board row ends`, which says how
+  many items there are up to the end of each row. Getting or changing an item is fast. Adding or removing one in the
+  middle takes longer in a board with many rows.
 
 ### Lists in structs
 
@@ -406,8 +492,8 @@ on started {
 - When you create the struct, write the items there, or the name of a list to copy, as in `Bag(old_slots, 5)`.
 - `let old = bag;` copies the lists too, and so does `bag = old;`. For that, the editor shows a custom block that goes
   through the items one by one, such as `copy bag.slots to old.slots`.
-- A function has to take such a struct [with `ref`](#functions-that-change-what-they-are-given), and cannot return one.
-  Two of them cannot be compared or turned into text, but their fields can.
+- A function can return such a struct, but has to take it
+  [with `ref`](#functions-that-change-what-they-are-given). Two of them cannot be compared or turned into text, but their fields can.
 - The items of a list cannot have lists in them, so there is no `Bag[]`.
 - A function that calls itself cannot create one, as with other lists.
 
@@ -519,7 +605,7 @@ on received("hit", num damage, str by) {
 
 - The types have to be the same everywhere, or `spc` reports an error. An `on received("hit")` without any values is fine.
 - Values can be a `num`, `str`, `bool` or a struct without lists. Each block gets its own copy, which it can change.
-- The name of a message with values has to be written out in `send`.
+- The name of a message with values has to be [known in advance](#constants-and-enums) in `send`.
 - As in Scratch, a message that is sent again starts its `on received` blocks over. If a script sends the same one twice
   without waiting, they only get the values of the second. `send_and_wait` avoids that.
 - In the editor, the values are variables of the stage, such as `message hit 1`.

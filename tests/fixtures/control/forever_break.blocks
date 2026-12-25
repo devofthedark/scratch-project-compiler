@@ -1,0 +1,8 @@
+event_whenflagclicked
+  data_setvariableto VALUE=0 VARIABLE=n
+  data_setvariableto VALUE="" VARIABLE=loop 1
+  control_repeat_until CONDITION=(operator_equals OPERAND1=$loop 1 OPERAND2="break")
+    data_changevariableby VALUE=1 VARIABLE=n
+    control_if CONDITION=(operator_gt OPERAND1=$n OPERAND2=3)
+      data_setvariableto VALUE="break" VARIABLE=loop 1
+  looks_say MESSAGE="done"

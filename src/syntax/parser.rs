@@ -1,8 +1,8 @@
 //! Recursive descent, with precedence climbing for operators.
 
 use super::ast::{
-    BinaryOp, Call, Event, Expr, ExprKind, Field, Function, Item, Kept, Name, Param, Path, Place, Stmt,
-    StmtKind, Struct, Type, TypeName,
+    BinaryOp, Call, Case, Enum, Event, Expr, ExprKind, Field, Function, Item, Kept, Name, Param, Path, Place,
+    Stmt, StmtKind, Struct, Type, TypeName,
 };
 use super::lexer::tokenize;
 use super::token::{Token, TokenKind};
@@ -10,10 +10,11 @@ use crate::diagnostics::{Diagnostic, Result, Span, fail};
 
 /// Limits that keep recursion in every stage well inside the stack that `crate::with_large_stack` provides.
 const MAX_NESTING: usize = 500;
+const TOO_MANY_LEVELS: &str = "a list can have lists in it, but those cannot have lists in them";
 pub const MAX_EXPR_DEPTH: usize = 3000;
 
 pub fn parse(source: &str) -> Result<Vec<Item>> {
-    let mut parser = Parser { tokens: tokenize(source)?, pos: 0, nesting: 0, jumps: None };
+    let mut parser = Parser { tokens: tokenize(source)?, pos: 0, nesting: 0, jumps: None, breaks: 0 };
     let mut items = Vec::new();
     while parser.peek().kind != TokenKind::EndOfFile {
         items.push(if parser.at("fn") {
@@ -22,6 +23,8 @@ pub fn parse(source: &str) -> Result<Vec<Item>> {
             Item::Event(parser.event()?)
         } else if parser.at("struct") {
             Item::Struct(parser.structure()?)
+        } else if parser.at_enum() {
+            Item::Enum(parser.enumeration()?)
         } else {
             Item::Statement(Box::new(parser.statement()?))
         });
@@ -35,9 +38,21 @@ struct Parser {
     nesting: usize,
     /// How many `break` and `continue` statements the innermost loop has so far. Missing outside loops.
     jumps: Option<usize>,
+    /// How many of these are a `break`.
+    breaks: usize,
 }
 
 impl Parser {
+    /// What the token is that many places after the next one.
+    fn kind(&self, offset: usize) -> Option<&TokenKind> {
+        self.tokens.get(self.pos + offset).map(|token| &token.kind)
+    }
+
+    /// Whether the next token is this word, which is not a keyword, so that scripts can still use it as a name.
+    fn at_word(&self, word: &str) -> bool {
+        matches!(&self.peek().kind, TokenKind::Identifier(name) if name == word)
+    }
+
     fn peek(&self) -> &Token {
         &self.tokens[self.pos]
     }
@@ -102,14 +117,11 @@ impl Parser {
             }
             let ty = match self.accept_type() {
                 Some(ty) => ty,
-                None => TypeName::Struct(
+                None => TypeName::Named(
                     self.expect_name("the type of a field (`num`, `str`, `bool` or a struct)")?,
                 ),
             };
-            let is_list = self.accept("[").is_some();
-            if is_list {
-                self.expect("]")?;
-            }
+            let (ty, is_list) = self.list_type(ty)?;
             let name = self.expect_name("the name of the field")?;
             let default = self.accept("=").map(|_| self.expression()).transpose()?;
             fields.push(Field { name, ty, is_list, default });
@@ -125,35 +137,86 @@ impl Parser {
         Ok(Struct { name, fields })
     }
 
+    /// The `[]` or `[][]` behind a type. Also returns whether it is a list of that type.
+    fn list_type(&mut self, ty: TypeName) -> Result<(TypeName, bool)> {
+        if self.accept("[").is_none() {
+            return Ok((ty, false));
+        }
+        self.expect("]")?;
+        // Not `[no_refresh]`.
+        if !self.at("[") || self.kind(1) != Some(&TokenKind::Symbol("]")) {
+            return Ok((ty, true));
+        }
+        self.advance();
+        self.expect("]")?;
+        if self.at("[") && self.kind(1) == Some(&TokenKind::Symbol("]")) {
+            return fail(self.peek().span, TOO_MANY_LEVELS);
+        }
+        Ok((TypeName::Grid(Box::new(ty)), false))
+    }
+
+    fn at_enum(&self) -> bool {
+        self.at_word("enum")
+            && matches!(self.kind(1), Some(TokenKind::Identifier(_)))
+            && self.kind(2) == Some(&TokenKind::Symbol("{"))
+    }
+
+    fn enumeration(&mut self) -> Result<Enum> {
+        self.advance();
+        let name = self.expect_name("a name for the enum")?;
+        self.expect("{")?;
+        let mut values = Vec::new();
+        while self.accept("}").is_none() {
+            values.push(self.expect_name("a name for a value of the enum")?);
+            if self.at("=") {
+                let message = "the values of an enum are only names; for numbers or text, use `const`";
+                return fail(self.peek().span, message);
+            }
+            if !self.at("}") {
+                self.accept(",").ok_or_else(|| self.expected("`,` or `}`"))?;
+            }
+        }
+        if values.is_empty() {
+            return fail(name.span, "an enum needs at least one value, as in `enum State { menu, playing }`");
+        }
+        if self.at(";") {
+            return fail(self.peek().span, "there is no `;` after the `}` of an enum");
+        }
+        Ok(Enum { name, values })
+    }
+
     fn function(&mut self) -> Result<Function> {
         self.expect("fn")?;
         let name = self.expect_name("a function name")?;
         self.expect("(")?;
         let mut params = Vec::new();
         while self.accept(")").is_none() {
-            params.push(self.param()?);
+            let mut param = self.param()?;
+            param.default = self.accept("=").map(|_| self.expression()).transpose()?;
+            params.push(param);
             if !self.at(")") {
                 self.accept(",");
             }
         }
-        let returns = match self.accept("->") {
-            Some(_) => Some(match self.accept_type() {
+        let (mut returns, mut returns_list) = (None, false);
+        if self.accept("->").is_some() {
+            let mut ty = match self.accept_type() {
                 Some(ty) => ty,
                 None => {
-                    TypeName::Struct(self.expect_name("a return type (`num`, `str`, `bool` or a struct)")?)
+                    TypeName::Named(self.expect_name("a return type (`num`, `str`, `bool` or a struct)")?)
                 }
-            }),
-            None => None,
-        };
-        let bracket = self.accept("[");
-        let (mut stdcall, mut no_refresh) = (false, false);
-        if let Some(bracket) = bracket {
-            if self.at("]") {
-                return fail(bracket, "a function cannot return a list; it can take one, and change that");
+            };
+            // Not `[no_refresh]`.
+            if self.at("[") && self.kind(1) == Some(&TokenKind::Symbol("]")) {
+                (ty, returns_list) = self.list_type(ty)?;
             }
+            returns = Some(ty);
+        }
+        let (mut stdcall, mut no_refresh) = (false, false);
+        if self.accept("[").is_some() {
             stdcall = self.accept("stdcall").is_some();
             // Not a keyword, so that scripts can still use the name for something else.
-            no_refresh = matches!(&self.peek().kind, TokenKind::Identifier(name) if name == "no_refresh");
+            no_refresh = self.at_word("no_refresh");
             if stdcall == no_refresh {
                 return Err(self.expected(if stdcall { "`]`" } else { "`stdcall` or `no_refresh`" }));
             }
@@ -162,7 +225,7 @@ impl Parser {
             }
             self.expect("]")?;
         }
-        Ok(Function { name, params, returns, stdcall, no_refresh, body: self.block()? })
+        Ok(Function { name, params, returns, returns_list, stdcall, no_refresh, body: self.block()? })
     }
 
     /// One parameter of a function, or one value that comes with a message.
@@ -172,25 +235,23 @@ impl Parser {
             .accept_type()
             .or_else(|| self.accept_struct_type())
             .ok_or_else(|| self.expected("a parameter type (`num`, `str`, `bool` or a struct)"))?;
-        let is_list = self.accept("[").is_some();
-        if is_list {
-            self.expect("]")?;
-            if let Some(span) = reference {
-                return fail(span, "a function always gets the list itself, so there is no `ref` for lists");
-            }
+        let (ty, is_list) = self.list_type(ty)?;
+        if let Some(span) = reference
+            && (is_list || matches!(ty, TypeName::Grid(_)))
+        {
+            return fail(span, "a function always gets the list itself, so there is no `ref` for lists");
         }
         let name = self.expect_name("a parameter name")?;
-        Ok(Param { name, ty, is_list, is_ref: reference.is_some() })
+        Ok(Param { name, ty, is_list, is_ref: reference.is_some(), default: None })
     }
 
     /// Whether a type and a name come next, and not a value. `num(...)` is a value.
     fn at_param(&self) -> bool {
-        let kind = |offset| self.tokens.get(self.pos + offset).map(|token: &Token| &token.kind);
-        match kind(0) {
-            Some(TokenKind::Symbol("num" | "str" | "bool")) => kind(1) != Some(&TokenKind::Symbol("(")),
-            Some(TokenKind::Identifier(_)) => match kind(1) {
+        match self.kind(0) {
+            Some(TokenKind::Symbol("num" | "str" | "bool")) => self.kind(1) != Some(&TokenKind::Symbol("(")),
+            Some(TokenKind::Identifier(_)) => match self.kind(1) {
                 Some(TokenKind::Identifier(_) | TokenKind::Symbol("num" | "str" | "bool")) => true,
-                Some(TokenKind::Symbol("[")) => kind(2) == Some(&TokenKind::Symbol("]")),
+                Some(TokenKind::Symbol("[")) => self.kind(2) == Some(&TokenKind::Symbol("]")),
                 _ => false,
             },
             _ => false,
@@ -208,6 +269,10 @@ impl Parser {
                 } else {
                     args.push(self.expression()?);
                 }
+                if self.at("=") && !params.is_empty() {
+                    let message = "every `send` has to bring this value, so it cannot have one to start from";
+                    return fail(self.peek().span, message);
+                }
                 if self.at(":") {
                     let label = self.previous_span();
                     return fail(label, "an event does not take names in front of its values");
@@ -224,12 +289,11 @@ impl Parser {
     /// `ref` in front of the type of a parameter. Not a keyword, so that scripts can still use the name for something
     /// else, even for a struct.
     fn accept_ref(&mut self) -> Option<Span> {
-        let kind = |offset| self.tokens.get(self.pos + offset).map(|token: &Token| &token.kind);
-        let is_ref = matches!(kind(0)?, TokenKind::Identifier(name) if name == "ref")
-            && match kind(1)? {
+        let is_ref = self.at_word("ref")
+            && match self.kind(1)? {
                 TokenKind::Symbol("num" | "str" | "bool") => true,
                 TokenKind::Identifier(_) => {
-                    matches!(kind(2)?, TokenKind::Identifier(_) | TokenKind::Symbol("["))
+                    matches!(self.kind(2)?, TokenKind::Identifier(_) | TokenKind::Symbol("["))
                 }
                 _ => false,
             };
@@ -255,16 +319,19 @@ impl Parser {
         if !is_type {
             return None;
         }
-        self.expect_name("a type").ok().map(TypeName::Struct)
+        self.expect_name("a type").ok().map(TypeName::Named)
     }
 
     /// The same at the start of a statement, where it has to look like a declaration.
     fn accept_declared_type(&mut self) -> Option<TypeName> {
-        let kind = |offset| self.tokens.get(self.pos + offset).map(|token: &Token| &token.kind);
-        let is_declaration = match kind(1)? {
-            TokenKind::Identifier(_) => matches!(kind(2)?, TokenKind::Symbol("=" | ";")),
+        let is_declaration = match self.kind(1)? {
+            TokenKind::Identifier(_) => matches!(self.kind(2)?, TokenKind::Symbol("=" | ";")),
             // `name[] = ...` is more likely a forgotten index.
-            _ => matches!(kind(3)?, TokenKind::Identifier(_)),
+            _ => match self.kind(3)? {
+                TokenKind::Identifier(_) => true,
+                TokenKind::Symbol("[") => matches!(self.kind(4)?, TokenKind::Symbol("]")),
+                _ => false,
+            },
         };
         if is_declaration { self.accept_struct_type() } else { None }
     }
@@ -291,10 +358,17 @@ impl Parser {
     }
 
     fn loop_body(&mut self) -> Result<Vec<Stmt>> {
+        self.breakable_body().map(|(body, _)| body)
+    }
+
+    /// Also returns whether a `break` in it can leave the loop.
+    fn breakable_body(&mut self) -> Result<(Vec<Stmt>, bool)> {
         let outer = self.jumps.replace(0);
+        let breaks = std::mem::take(&mut self.breaks);
         let body = self.block();
         self.jumps = outer;
-        body
+        let has_break = std::mem::replace(&mut self.breaks, breaks) > 0;
+        Ok((body?, has_break))
     }
 
     fn statement(&mut self) -> Result<Stmt> {
@@ -316,8 +390,48 @@ impl Parser {
                     return fail(start, format!("`{word}` only works inside a loop"));
                 };
                 *jumps += 1;
+                self.breaks += usize::from(word == "break");
                 self.end_of_statement()?;
                 if word == "break" { StmtKind::Break } else { StmtKind::Continue }
+            }
+            TokenKind::Symbol("for") if self.at_for_each().is_some() => {
+                let has_type = self.at_for_each() == Some(true);
+                self.advance();
+                self.advance();
+                let is_let = self.accept("let").is_some();
+                let ty =
+                    if has_type { self.accept_type().or_else(|| self.accept_struct_type()) } else { None };
+                let (ty, is_list) = match ty {
+                    Some(ty) => self.list_type(ty).map(|(ty, is_list)| (Some(ty), is_list))?,
+                    None => (None, false),
+                };
+                let name = self.expect_name("a variable name")?;
+                if !is_let && ty.is_none() {
+                    let message = format!(
+                        "write `let` in front of the name, as in `for (let {} in list) {{ }}`",
+                        name.text
+                    );
+                    return fail(name.span, message);
+                }
+                self.advance();
+                let list = self.expression()?;
+                self.expect(")")?;
+                StmtKind::ForEach { name, ty, is_list, list, body: self.loop_body()? }
+            }
+            TokenKind::Identifier(word) if word == "repeat" && self.at_block_after_brackets() => {
+                let count = self.condition()?;
+                let (body, has_break) = self.breakable_body()?;
+                StmtKind::Repeat { count, body, has_break }
+            }
+            TokenKind::Identifier(word)
+                if word == "forever" && self.kind(1) == Some(&TokenKind::Symbol("{")) =>
+            {
+                self.advance();
+                let condition = Expr { kind: ExprKind::Bool(true), span: start, depth: 0 };
+                StmtKind::While { condition, body: self.loop_body()? }
+            }
+            TokenKind::Identifier(word) if word == "switch" && self.at_block_after_brackets() => {
+                self.switch()?
             }
             TokenKind::Symbol("for") => {
                 self.advance();
@@ -343,6 +457,9 @@ impl Parser {
             TokenKind::Symbol("struct") => {
                 return fail(start, "structs can only be declared at the top level");
             }
+            _ if self.at_enum() => {
+                return fail(start, "enums can only be declared at the top level");
+            }
             _ => {
                 let kind = self.simple_statement()?;
                 self.end_of_statement()?;
@@ -350,6 +467,104 @@ impl Parser {
             }
         };
         Ok(Stmt { kind, span: start.to(self.previous_span()) })
+    }
+
+    /// Whether `for (` starts a loop over a list, with `in` after the name, and if so, whether the name has a type.
+    fn at_for_each(&self) -> Option<bool> {
+        if self.kind(1) != Some(&TokenKind::Symbol("(")) {
+            return None;
+        }
+        let mut offset = 2;
+        let mut has_type = false;
+        if self.kind(offset) == Some(&TokenKind::Symbol("let")) {
+            offset += 1;
+        } else {
+            // The type, unless the name comes first.
+            let is_type = matches!(
+                (self.kind(offset), self.kind(offset + 1)),
+                (Some(TokenKind::Symbol("num" | "str" | "bool")), _)
+                    | (Some(TokenKind::Identifier(_)), Some(TokenKind::Symbol("[")))
+            ) || matches!(
+                (self.kind(offset + 1), self.kind(offset + 2)),
+                (Some(TokenKind::Identifier(_)), Some(TokenKind::Identifier(word))) if word == "in"
+            );
+            has_type = is_type;
+            offset += usize::from(is_type);
+            while matches!(self.kind(offset), Some(TokenKind::Symbol("[" | "]"))) {
+                offset += 1;
+            }
+        }
+        let is_for_each = matches!(self.kind(offset), Some(TokenKind::Identifier(_)))
+            && matches!(self.kind(offset + 1), Some(TokenKind::Identifier(word)) if word == "in");
+        is_for_each.then_some(has_type)
+    }
+
+    /// Whether the next word has brackets behind it, and then something that is not the end of a call.
+    fn at_block_after_brackets(&self) -> bool {
+        if self.kind(1) != Some(&TokenKind::Symbol("(")) {
+            return false;
+        }
+        let mut open = 0;
+        for offset in 1.. {
+            match self.kind(offset) {
+                Some(TokenKind::Symbol("(")) => open += 1,
+                Some(TokenKind::Symbol(")")) => open -= 1,
+                None | Some(TokenKind::EndOfFile | TokenKind::Symbol("{" | "}" | ";")) => return false,
+                _ => {}
+            }
+            if open == 0 {
+                return !matches!(self.kind(offset + 1), Some(TokenKind::Symbol(";" | ".")));
+            }
+        }
+        unreachable!("the tokens end")
+    }
+
+    fn switch(&mut self) -> Result<StmtKind> {
+        const EXAMPLE: &str = "`case 1 { }`";
+        let value = self.condition()?;
+        let open = self.expect("{")?;
+        let nesting = self.nesting;
+        let (mut cases, mut otherwise) = (Vec::new(), Vec::new());
+        loop {
+            if self.accept("}").is_some() {
+                break;
+            }
+            if self.peek().kind == TokenKind::EndOfFile {
+                return fail(open, "this `{` is never closed");
+            }
+            if self.at_word("default") {
+                return fail(self.peek().span, "write `else { }` for everything that has no `case`");
+            }
+            if self.accept("else").is_some() {
+                otherwise = self.block()?;
+                if !self.at("}") {
+                    return fail(self.peek().span, "the `else` has to come last in a `switch`");
+                }
+                continue;
+            }
+            if !self.at_word("case") {
+                return Err(self.expected(EXAMPLE));
+            }
+            self.advance();
+            let mut values = vec![self.expression()?];
+            while self.accept(",").is_some() {
+                values.push(self.expression()?);
+            }
+            if self.at(":") {
+                let message = format!(
+                    "a `case` has its statements in `{{ }}`, as in {EXAMPLE}, and needs no `break` at the end"
+                );
+                return fail(self.peek().span, message);
+            }
+            cases.push(Case { values, body: self.block()? });
+            // Each one ends up in the `else` of the one before it.
+            self.nesting = (self.nesting + 1).min(MAX_NESTING);
+        }
+        self.nesting = nesting;
+        if cases.is_empty() {
+            return fail(open, format!("a `switch` needs at least one `case`, as in {EXAMPLE}"));
+        }
+        Ok(StmtKind::Switch { value, cases, otherwise })
     }
 
     /// The `else` part of an `if`, which may be missing.
@@ -383,7 +598,7 @@ impl Parser {
         let condition = self.expression()?;
         self.expect(";")?;
         let step = self.for_part()?;
-        if matches!(step.kind, StmtKind::Declare { .. } | StmtKind::Return(_)) {
+        if matches!(step.kind, StmtKind::Declare { .. } | StmtKind::Constant { .. } | StmtKind::Return(_)) {
             return fail(step.span, "the last part of a `for` loop changes a variable, as in `i++`");
         }
         self.expect(")")?;
@@ -398,18 +613,17 @@ impl Parser {
 
     /// `keep` or `cloud` in front of a declaration. Like `ref`, these are not keywords.
     fn accept_kept(&mut self) -> Option<(Kept, Span)> {
-        let kind = |offset| self.tokens.get(self.pos + offset).map(|token: &Token| &token.kind);
-        let kept = match kind(0)? {
+        let kept = match self.kind(0)? {
             TokenKind::Identifier(name) if name == "keep" => Kept::Keep,
             TokenKind::Identifier(name) if name == "cloud" => Kept::Cloud,
             _ => return None,
         };
-        let is_declaration = match kind(1)? {
+        let is_declaration = match self.kind(1)? {
             TokenKind::Symbol("let" | "num" | "str" | "bool") => true,
             // The name of a struct. `keep x = ...` declares an `x` whose type is called `keep`.
-            TokenKind::Identifier(_) => match kind(2)? {
+            TokenKind::Identifier(_) => match self.kind(2)? {
                 TokenKind::Identifier(_) => true,
-                TokenKind::Symbol("[") => matches!(kind(3)?, TokenKind::Symbol("]")),
+                TokenKind::Symbol("[") => matches!(self.kind(3)?, TokenKind::Symbol("]")),
                 _ => false,
             },
             _ => false,
@@ -417,15 +631,39 @@ impl Parser {
         is_declaration.then(|| (kept, self.advance().span))
     }
 
+    /// `const` in front of a type or name. Not a keyword either.
+    fn accept_constant(&mut self) -> bool {
+        let next = self.kind(1);
+        let is_constant = self.at_word("const")
+            && matches!(
+                next,
+                Some(TokenKind::Identifier(_) | TokenKind::Symbol("let" | "num" | "str" | "bool"))
+            );
+        if is_constant {
+            self.advance();
+        }
+        is_constant
+    }
+
     fn simple_statement(&mut self) -> Result<StmtKind> {
+        if self.accept_constant() {
+            let ty = self.accept_type().or_else(|| self.accept_struct_type());
+            let (ty, is_list) = match ty {
+                Some(ty) => self.list_type(ty).map(|(ty, is_list)| (Some(ty), is_list))?,
+                None => (None, false),
+            };
+            let name = self.expect_name("a name for the constant")?;
+            self.expect("=")?;
+            return Ok(StmtKind::Constant { name, ty, is_list, value: self.expression()? });
+        }
         let kept = self.accept_kept();
         let is_let = self.accept("let").is_some();
         let ty = if is_let { None } else { self.accept_type().or_else(|| self.accept_declared_type()) };
         if is_let || ty.is_some() {
-            let is_list = ty.is_some() && self.accept("[").is_some();
-            if is_list {
-                self.expect("]")?;
-            }
+            let (ty, is_list) = match ty {
+                Some(ty) => self.list_type(ty).map(|(ty, is_list)| (Some(ty), is_list))?,
+                None => (None, false),
+            };
             let name = self.expect_name("a variable name")?;
             self.expect("=")?;
             return Ok(StmtKind::Declare { name, ty, is_list, value: self.expression()?, kept });
@@ -449,6 +687,7 @@ impl Parser {
         }
         let mut path = Path { name, fields: Vec::new() };
         let mut index = if self.at("[") { Some(self.index()?) } else { None };
+        let mut column = if index.is_some() { self.column()? } else { None };
         let mut fields = Vec::new();
         while self.accept(".").is_some() {
             let field = self.field()?;
@@ -464,17 +703,18 @@ impl Parser {
                     return self.nested_list(&fields[fields.len() - 1]);
                 }
                 index = Some(self.index()?);
+                column = self.column()?;
             }
         }
         let is_variable = index.is_none() && path.fields.is_empty();
         let (op, value) = self.assigned(if is_variable { "`=` or `(`" } else { "`=`" })?;
-        Ok(StmtKind::Assign { place: Place { path, index, fields }, op, value })
+        Ok(StmtKind::Assign { place: Place { path, index, column, fields }, op, value })
     }
 
     /// The error for `list[0].field[0]` and the like.
     fn nested_list<T>(&self, field: &Name) -> Result<T> {
         let message = format!(
-            "`{}` cannot be a list, because the items of lists and the results of functions never have lists in them",
+            "`{}` cannot be a list, because the items of a list never have fields that are lists",
             field.text
         );
         fail(self.peek().span, message)
@@ -543,6 +783,18 @@ impl Parser {
         let index = self.expression()?;
         self.expect("]")?;
         Ok(index)
+    }
+
+    /// The second number of `list[0][1]`, if there is one.
+    fn column(&mut self) -> Result<Option<Box<Expr>>> {
+        if !self.at("[") {
+            return Ok(None);
+        }
+        let column = self.index()?;
+        if self.at("[") {
+            return fail(self.peek().span, TOO_MANY_LEVELS);
+        }
+        Ok(Some(Box::new(column)))
     }
 
     /// The name of a field after its `.`.
@@ -618,10 +870,17 @@ impl Parser {
         node(kind, span, depth)
     }
 
-    /// A value, and any `.field` or `.function(...)` after it.
+    /// A value, and any `[index]`, `.field` or `.function(...)` after it.
     fn with_fields(&mut self) -> Result<Expr> {
         let mut value = self.primary()?;
-        while self.accept(".").is_some() {
+        loop {
+            if self.at("[") {
+                value = self.item_of(value)?;
+                continue;
+            }
+            if self.accept(".").is_none() {
+                return Ok(value);
+            }
             let field = self.field()?;
             if self.at("(") {
                 let start = value.span;
@@ -634,17 +893,28 @@ impl Parser {
                 continue;
             }
             let (span, depth) = (value.span.to(field.span), value.depth);
-            let name = field.clone();
             value = node(ExprKind::Field { object: Box::new(value), field }, span, depth)?;
-            if self.at("[") {
-                let Some(list) = value.path() else { return self.nested_list(&name) };
-                let index = self.index()?;
-                let depth = index.depth;
-                let kind = ExprKind::Item { list, index: Box::new(index) };
-                value = node(kind, span.to(self.previous_span()), depth)?;
-            }
         }
-        Ok(value)
+    }
+
+    /// The item of `list` with the number that comes next.
+    fn item_of(&mut self, list: Expr) -> Result<Expr> {
+        let mut inner = &list;
+        while let ExprKind::Field { object, field } = &inner.kind {
+            if matches!(object.kind, ExprKind::Item { .. }) {
+                return self.nested_list(field);
+            }
+            inner = object;
+        }
+        if let ExprKind::Item { list: outer, .. } = &list.kind
+            && matches!(outer.kind, ExprKind::Item { .. })
+        {
+            return fail(self.peek().span, TOO_MANY_LEVELS);
+        }
+        let index = self.index()?;
+        let (start, depth) = (list.span, index.depth.max(list.depth));
+        let kind = ExprKind::Item { list: Box::new(list), index: Box::new(index) };
+        node(kind, start.to(self.previous_span()), depth)
     }
 
     fn primary(&mut self) -> Result<Expr> {
@@ -665,13 +935,6 @@ impl Parser {
                     let call = self.call(Name { text, span })?;
                     depth = call.args.iter().map(|arg| arg.depth).max().unwrap_or(0);
                     ExprKind::Call(call)
-                } else if self.at("[") {
-                    let index = self.index()?;
-                    depth = index.depth;
-                    ExprKind::Item {
-                        list: Path { name: Name { text, span }, fields: Vec::new() },
-                        index: Box::new(index),
-                    }
                 } else {
                     ExprKind::Variable(text)
                 }
@@ -740,7 +1003,7 @@ mod tests {
             ExprKind::Bool(value) => value.to_string(),
             ExprKind::Variable(name) => name.clone(),
             ExprKind::List(items) => format!("[{}]", items.iter().map(show).collect::<Vec<_>>().join(" ")),
-            ExprKind::Item { list, index } => format!("{}@{}", list.text(list.fields.len()), show(index)),
+            ExprKind::Item { list, index } => format!("{}@{}", show(list), show(index)),
             ExprKind::Field { object, field } => format!("{}.{}", show(object), field.text),
             ExprKind::Call(call) => {
                 format!("{}[{}]", call.name.text, call.args.iter().map(show).collect::<Vec<_>>().join(" "))
@@ -808,10 +1071,7 @@ mod tests {
         assert!(error(&jumps(MAX_NESTING)).contains("nested too deeply"));
         assert!(parse("for (num i = 0; i < 3; i = i + 1) { }").is_ok());
         assert!(parse("for (i = 0; go(); next(i)) { }").is_ok());
-        assert!(
-            error("for (i in list) { }")
-                .starts_with("expected `=` or `(`, found `in`; a `for` loop looks like")
-        );
+        assert!(error("for (i in list) { }").starts_with("write `let` in front of the name"));
         assert!(error("for (let i = 0; i < 3; i + 1) { }").contains("a `for` loop looks like"));
         assert!(error("for (let i = 0, i < 3, i = i + 1) { }").contains("a `for` loop looks like"));
         assert!(error("for (next(); i < 3; i = i + 1) { }").contains("the first part"));
@@ -837,7 +1097,7 @@ mod tests {
         assert!(parse("fn f(num[] a, str b, bool[] c) { }").is_ok());
         assert!(error("fn f(num[1] a) { }").starts_with("expected `]`"));
         assert!(error("fn f(num a[]) { }").starts_with("expected a parameter type"));
-        assert!(error("fn f() -> num[] { }").contains("cannot return a list"));
+        assert!(parse("fn f() -> num[] { } fn g() -> num[][] [no_refresh] { }").is_ok());
     }
 
     #[test]
@@ -876,14 +1136,59 @@ mod tests {
             parse("x = a.b[1].c + a.b.c[d.e[0]]; a.b[1] = 2; a.b.c[1].d.e += 2; a.b[0].c(); a.b.c();")
                 .is_ok()
         );
-        for nested in ["x = a[0].b[1];", "a[0].b[1] = 2;", "x = a().b[1];", "a.b[0].c.d[1]++;"] {
+        for nested in ["x = a[0].b[1];", "a[0].b[1] = 2;", "x = a[0][1].b.c[1];", "a.b[0].c.d[1]++;"] {
             assert!(error(nested).contains("cannot be a list, because"), "{nested}");
         }
         assert!(error("x = a.;").starts_with("expected the name of a field"));
         assert!(error("a.x;").starts_with("expected `=`, found `;`"));
         assert!(parse("fn f(A[] a, B b) { }").is_ok());
-        assert!(error("fn f() -> A[] { }").contains("cannot return a list"));
+        assert!(parse("fn f() -> A[] { }").is_ok());
+        assert!(
+            parse("A[][] a = [[b]]; a[0][1].x = 1; a[0][1]++; x = a[0][1].x + f()[0] + [1, 2][a[0][1]];")
+                .is_ok()
+        );
+        for three in ["x = a[0][1][2];", "a[0][1][2] = 1;", "num[][][] a = [];"] {
+            assert!(error(three).contains("those cannot have lists in them"), "{three}");
+        }
         assert!(error("a\nb = 1;").starts_with("expected `=` or `(`, found `b`"));
+    }
+
+    #[test]
+    fn words_that_are_not_keywords() {
+        assert!(parse("repeat (3) { break; } forever { continue; } repeat ((1 + 2) * 3) { }").is_ok());
+        assert!(
+            parse("repeat(3); repeat (3).x(); repeat = 1; forever(); forever++; let forever = repeat;")
+                .is_ok()
+        );
+        assert!(error("repeat (3) x();").starts_with("expected `{`, found `x`"));
+        assert!(
+            parse("for (let a in b) { } for (num a in b) { } for (A a in b) { } for (A[] a in f()) { }")
+                .is_ok()
+        );
+        assert!(parse("for (in = 0; in < 3; in++) { } for (num in = 0; in < 3; in++) { }").is_ok());
+        assert!(
+            parse("const A = 1; const num B = 2; const C c = C(1); const = 3; const++; const(1);").is_ok()
+        );
+        assert!(error("const a;").starts_with("expected `=`"));
+        assert!(parse("enum A { b, c } enum B { d, } enum = 1; let case = 1; case++;").is_ok());
+        assert!(error("enum A { }").contains("at least one value"));
+        assert!(error("enum A { b = 1 }").contains("use `const`"));
+        assert!(error("enum A { b c }").starts_with("expected `,` or `}`"));
+        assert!(error("enum A { b };").contains("no `;` after"));
+        assert!(error("on started { enum A { b } }").contains("at the top level"));
+        assert!(parse("switch (a) { case 1 { } case 2, b + 1 { } else { } } switch(1); switch = 1;").is_ok());
+        assert!(error("switch (a) { case 1: }").contains("needs no `break`"));
+        assert!(error("switch (a) { case 1 { } default { } }").contains("write `else { }`"));
+        assert!(error("switch (a) { else { } case 1 { } }").contains("has to come last"));
+        assert!(error("switch (a) { }").contains("at least one `case`"));
+        assert!(error("switch (a) { x = 1; }").starts_with("expected `case 1 { }`, found `x`"));
+        assert!(error("switch (a) { case 1 { }").contains("never closed"));
+        assert!(error("switch (a) { case 1 { break; } }").contains("only works inside a loop"));
+        let cases = |count| format!("switch (a) {{ {} }}", "case 1 { }".repeat(count));
+        assert!(parse(&cases(MAX_NESTING - 10)).is_ok());
+        assert!(error(&cases(MAX_NESTING + 10)).contains("nested too deeply"));
+        assert!(parse("fn f(num a = 1, str b = \"\") { }").is_ok());
+        assert!(error("on received(\"a\", num b = 1) { }").contains("every `send` has to bring"));
     }
 
     #[test]

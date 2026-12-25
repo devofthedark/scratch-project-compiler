@@ -44,6 +44,9 @@ const CLOUD: &str = "\u{2601} ";
 /// How many blocks a function can have to be copied to where it is called. As in `size`, plain values count too.
 const MAX_INLINE_BLOCKS: usize = 20;
 
+/// How many blocks the position of an item can have to be worked out twice, instead of keeping it in a variable.
+const MAX_COPIED_BLOCKS: usize = 12;
+
 /// A Scratch variable or list.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct VarRef {
@@ -92,8 +95,9 @@ pub struct Program {
     pub unused_structs: Vec<(String, Span)>,
     /// The structs of the stage that a sprite uses.
     pub structs_from_stage: BTreeSet<String>,
-    /// The calls that only work out a struct that nothing uses, by function, and where they are.
-    pub discarded: Vec<(String, Span)>,
+    /// The calls that only work out a struct or list that nothing uses, by function, where they are, and whether there are
+    /// lists in it.
+    pub discarded: Vec<(String, Span, bool)>,
     /// The changes to copies of structs that nothing uses.
     pub lost: Vec<LostChange>,
     /// The names of the stage's variables and lists that the script changes.
@@ -155,8 +159,8 @@ pub enum Block {
     /// The second list runs if the condition is false.
     If(Value, Vec<Block>, Vec<Block>),
     RepeatUntil(Value, Vec<Block>),
-    /// Runs the blocks this many times.
-    Repeat(u32, Vec<Block>),
+    /// Runs the blocks this many times, which is only worked out once.
+    Repeat(Value, Vec<Block>),
     Stop,
     /// Only exists until the loop around it is complete. See `Lowerer::repeat`.
     Jump(Jump),
@@ -304,7 +308,7 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
     // The scripts that need a list for functions that call themselves.
     let mut stacks: BTreeMap<usize, VarRef> = BTreeMap::new();
     for (index, function) in script.functions.iter().enumerate() {
-        let FunctionBody::Block { statements, calls_itself } = &function.body else { continue };
+        let FunctionBody::Block { statements } = &function.body else { continue };
         if !function.used {
             continue;
         }
@@ -317,7 +321,7 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
             optimize::read_results_directly(&mut body, &lowerer.results, &lowerer.temporaries);
             optimize::drop_last_stop(&mut body);
             let proccode = lowerer.proccodes[&(index, event)].clone();
-            if *calls_itself {
+            if function.calls_itself() {
                 let owned = lowerer.owned_variables(FunctionId(index));
                 let stack = lowerer.names.compiler(
                     "saved values",
@@ -325,7 +329,11 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
                     lowerer.copies.owner(event),
                     true,
                 );
-                let recursion = Recursion { proccode: &proccode, owned, stack: &stack };
+                // Any of these can end up here again.
+                let copies = &lowerer.copies;
+                let circle = function.cycle.iter().map(|id| (*id, copies.copy(*id, event)));
+                let proccodes = circle.map(|copy| lowerer.proccodes[&copy].as_str()).collect();
+                let recursion = Recursion { proccodes, owned, stack: &stack };
                 if recursion.protect(&mut body, BTreeSet::new()) {
                     stacks.insert(event, stack);
                 }
@@ -481,6 +489,7 @@ impl Copies {
             // What a function uses directly can belong to one that has several copies.
             let needs_copies = |id: &VarId| match script.variables[id.0].scope {
                 Scope::Function(owner) => script.functions[owner.0].pauses,
+                Scope::Returned => true,
                 _ => false,
             };
             if !function.pauses && !function.places.iter().flat_map(|place| &place.parts).any(needs_copies) {
@@ -552,6 +561,15 @@ fn create_variables(script: &Script, copies: &Copies, names: &mut Names) -> BTre
         created.insert((id, 0), reference);
     }
     for (id, variable) in variables() {
+        if variable.scope == Scope::Returned {
+            // Every script has its own, so that no other one can change what a function has just returned.
+            for event in 0..copies.labels.len().max(1) {
+                let owner = if event == 0 { "" } else { copies.owner(event) };
+                let (name, ty, is_list) = (&variable.name, variable.ty, variable.is_list);
+                let reference = names.typed(name, Owner::Event(event), owner, ty, is_list);
+                created.insert((id, event), reference);
+            }
+        }
         if let Scope::Event(event) = variable.scope {
             let owner = &copies.labels[event];
             let reference = names.create(&variable.name, owner, variable.ty, variable.is_list);
@@ -615,6 +633,11 @@ impl Names<'_> {
     /// A variable the source has no name for. The same purpose and owner always give the same variable. `purpose` is
     /// what the editor shows, and contains a space, which source names never do.
     fn compiler(&mut self, purpose: &str, owner: Owner, label: &str, is_list: bool) -> VarRef {
+        self.typed(purpose, owner, label, Type::Num, is_list)
+    }
+
+    /// The same for something that can hold another type than a number.
+    fn typed(&mut self, purpose: &str, owner: Owner, label: &str, ty: Type, is_list: bool) -> VarRef {
         debug_assert!(purpose.contains(' '));
         let key = (purpose.to_owned(), owner);
         if let Some(variable) = self.compiler.get(&key) {
@@ -622,7 +645,7 @@ impl Names<'_> {
         }
         let name = if label.is_empty() { purpose.into() } else { format!("{label}.{purpose}") };
         let target = if self.target == "." { "stage" } else { self.target };
-        let variable = self.create(&name, target, Type::Num, is_list);
+        let variable = self.create(&name, target, ty, is_list);
         self.compiler.insert(key, variable.clone());
         variable
     }
@@ -765,6 +788,7 @@ impl Lowerer<'_> {
     fn variable(&self, id: VarId) -> VarRef {
         let copy = match self.script.variables[id.0].scope {
             Scope::Function(function) => self.copies.copy(function.0, self.event),
+            Scope::Returned => self.event,
             _ => 0,
         };
         self.variables[&(id, copy)].clone()
@@ -852,7 +876,7 @@ impl Lowerer<'_> {
             Stmt::Update(list, index, op, value) => {
                 let index = self.expr(index, params, out);
                 let mut position = position(index);
-                if contains_hook(&position, &|_| true) {
+                if contains_hook(&position, &|_| true) || size(&position).1 > MAX_COPIED_BLOCKS {
                     // A reporter such as `random` can differ each time it runs, but this is one item.
                     position = self.reusable(position);
                 }
@@ -895,6 +919,7 @@ impl Lowerer<'_> {
                     }
                     FunctionBody::Block { .. } => {
                         self.release_all(out);
+                        self.before(&call.before, params, out);
                         out.push(self.call(call, args));
                     }
                 }
@@ -931,6 +956,11 @@ impl Lowerer<'_> {
                 }
             }
             Stmt::While(condition, body) => self.repeat(condition, body, None, None, params, out),
+            Stmt::Repeat(count, body) => {
+                let count = self.last_expr(count, params, out);
+                let body = self.round(body, params);
+                out.push(Block::Repeat(count, body));
+            }
             Stmt::WaitUntil(condition) => {
                 let mut calls = Vec::new();
                 let condition = self.last_expr(condition, params, &mut calls);
@@ -1002,20 +1032,8 @@ impl Lowerer<'_> {
             out.append(&mut calls);
             return;
         }
-        self.loops += 1;
-        let mut body = self.statements(body, params);
-        self.loops -= 1;
-        let continues = has_jump(Jump::Continue, &body);
+        let mut body = self.round(body, params);
         let breaks = has_jump(Jump::Break, &body);
-        if continues {
-            let state = self.loop_state();
-            let mut is_checked = false;
-            body = skip_after(Jump::Continue, body, &has_jumped(Jump::Continue, &state), &mut is_checked);
-            body = replace_jumps(Jump::Continue, body, is_checked.then_some(&state));
-            if is_checked {
-                body.insert(0, Block::Set(state, Value::Text(String::new())));
-            }
-        }
         let counter = counter.filter(|counter| !breaks && !changes(&body, &counter.variable));
         if let Some(Counter { variable, is_own: true, rounds }) = &counter {
             let mut used = BTreeSet::new();
@@ -1023,7 +1041,7 @@ impl Lowerer<'_> {
             if !used.contains(variable) {
                 // Only the number of rounds matters, so the variable does not need its first value or the others.
                 out.pop();
-                out.push(Block::Repeat(*rounds, body));
+                out.push(Block::Repeat(Value::Number(f64::from(*rounds)), body));
                 return;
             }
         }
@@ -1032,7 +1050,7 @@ impl Lowerer<'_> {
             self.statement(step, params, &mut body);
         }
         if let Some(Counter { rounds, .. }) = counter {
-            out.push(Block::Repeat(rounds, body));
+            out.push(Block::Repeat(Value::Number(f64::from(rounds)), body));
             return;
         }
         if !ends_script(body.last()) {
@@ -1049,6 +1067,32 @@ impl Lowerer<'_> {
             out.push(Block::Set(state, Value::Text(String::new())));
         }
         out.push(Block::RepeatUntil(until, body));
+    }
+
+    /// The body of a loop, where only a `break` is still a jump.
+    fn round(&mut self, body: &[Stmt], params: &Params) -> Vec<Block> {
+        self.loops += 1;
+        let mut body = self.statements(body, params);
+        self.loops -= 1;
+        if has_jump(Jump::Continue, &body) {
+            let state = self.loop_state();
+            let mut is_checked = false;
+            body = skip_after(Jump::Continue, body, &has_jumped(Jump::Continue, &state), &mut is_checked);
+            body = replace_jumps(Jump::Continue, body, is_checked.then_some(&state));
+            if is_checked {
+                body.insert(0, Block::Set(state, Value::Text(String::new())));
+            }
+        }
+        body
+    }
+
+    /// Runs what a value or call needs first. Whatever else the statement needs is not affected.
+    fn before(&mut self, statements: &[Stmt], params: &Params, out: &mut Vec<Block>) {
+        for statement in statements {
+            let (inlines, delayed) = (self.inlines, std::mem::take(&mut self.delayed));
+            self.statement(statement, params, out);
+            (self.inlines, self.delayed) = (inlines, delayed);
+        }
     }
 
     /// The variable that says how the current round of a loop ended. The loops inside it have their own.
@@ -1502,6 +1546,11 @@ impl Lowerer<'_> {
             StructValue::Part(value, range) => {
                 self.struct_values(value, is_last, params, out)[range.clone()].to_vec()
             }
+            StructValue::After(statements, value) => {
+                self.before(statements, params, out);
+                let values = self.struct_values(value, is_last, params, out);
+                values.into_iter().map(|value| self.read_now(value, out)).collect()
+            }
             StructValue::Call(call) => {
                 let args = self.operands(&call.args, params, out);
                 let script = self.script;
@@ -1510,6 +1559,7 @@ impl Lowerer<'_> {
                     return self.inlined(function, args, out);
                 }
                 self.release_for(&args, out);
+                self.before(&call.before, params, out);
                 out.push(self.call(call, args));
                 let results = self.results(function.results);
                 if is_last && self.delayed.is_empty() {
@@ -1550,6 +1600,7 @@ impl Lowerer<'_> {
                     }
                     FunctionBody::Block { .. } => {
                         self.release_for(&args, out);
+                        self.before(&call.before, params, out);
                         out.push(self.call(call, args));
                         let temporary = self.temporary();
                         out.push(Block::Set(temporary.clone(), Value::Variable(self.results[0].clone())));
@@ -1583,6 +1634,23 @@ impl Lowerer<'_> {
                 Value::Item(self.variable(*list), Box::new(position(index)))
             }
             Expr::Length(list) => Value::Length(self.variable(*list)),
+            Expr::Cell(ends, row, column) => {
+                let row = self.expr(row, params, out);
+                let column = self.expr(column, params, out);
+                self.cell(*ends, row, column)
+            }
+            Expr::RowLength(ends, row) => {
+                let row = self.expr(row, params, out);
+                let row = self.reusable(row);
+                let is_row = operator(Operator::Less, row.clone(), Value::Length(self.variable(*ends)));
+                let (start, end) = self.row(*ends, row);
+                operator(Operator::Multiply, operator(Operator::Subtract, end, start), is_row)
+            }
+            Expr::After(statements, value) => {
+                self.before(statements, params, out);
+                let value = self.expr(value, params, out);
+                self.read_now(value, out)
+            }
             Expr::Contains(lists, value, search) => {
                 let mut values = self.operand(value, params, out);
                 match search {
@@ -1647,6 +1715,51 @@ impl Lowerer<'_> {
                 operator(Operator::Equal, number, value)
             }
         }
+    }
+
+    /// Keeps a value that something else in the same statement could change.
+    fn read_now(&mut self, value: Value, out: &mut Vec<Block>) -> Value {
+        self.release_for(std::slice::from_ref(&value), out);
+        let temporary = self.temporary();
+        out.push(Block::Set(temporary.clone(), value));
+        Value::Variable(temporary)
+    }
+
+    /// How many items there are before a row of a list of lists, and up to its end. `ends` has the second for each row.
+    fn row(&self, ends: VarId, row: Value) -> (Value, Value) {
+        let ends = self.variable(ends);
+        // Scratch counts from 1, so this finds the row before it. For the first one, that is empty, and counts as 0.
+        let start = match fold::number(&row) {
+            Some(0.0) => Value::Number(0.0),
+            _ => Value::Item(ends.clone(), Box::new(row.clone())),
+        };
+        (start, Value::Item(ends, Box::new(position(row))))
+    }
+
+    /// The index of an item of a row among the items of all rows, or -1 if the row has no such item.
+    fn cell(&mut self, ends: VarId, row: Value, column: Value) -> Value {
+        let row = self.reusable(row);
+        let column = self.reusable(column);
+        let (start, end) = self.row(ends, row);
+        let length = match fold::number(&start) {
+            Some(0.0) => end,
+            _ => operator(Operator::Subtract, end, start.clone()),
+        };
+        let is_before_end = operator(Operator::Less, column.clone(), length);
+        let is_item = match fold::number(&column) {
+            Some(number) if number >= 0.0 => is_before_end,
+            _ => {
+                let is_before_start = operator(Operator::Less, column.clone(), Value::Number(0.0));
+                operator(Operator::And, not(is_before_start), is_before_end)
+            }
+        };
+        let place = match fold::number(&start) {
+            Some(0.0) => position(column),
+            _ => operator(Operator::Add, start, position(column)),
+        };
+        // Scratch counts `true` as 1 and `false` as 0. No list has an item at position 0.
+        let position = operator(Operator::Multiply, place, is_item);
+        operator(Operator::Subtract, position, Value::Number(1.0))
     }
 
     /// Where to find an item in all the lists that hold a part of it. `changes` is for a statement that changes them.
@@ -1782,7 +1895,9 @@ impl Lowerer<'_> {
             Stmt::Change(_, value, _)
             | Stmt::Remove(_, value)
             | Stmt::If(value, ..)
+            | Stmt::Repeat(value, _)
             | Stmt::WaitUntil(value) => vec![value.into()],
+            Stmt::Call(call) if !call.before.is_empty() => return false,
             Stmt::Insert(_, index, value) | Stmt::Replace(_, index, value) => {
                 vec![index.into(), value.into()]
             }
@@ -1850,8 +1965,13 @@ impl Lowerer<'_> {
                 // The position can be worked out again for each part if it is small.
                 Piece::Struct(StructValue::Item(lists, _)) => (2, 4 * lists.len()),
                 Piece::Struct(StructValue::New(..) | StructValue::Part(..)) => (0, 0),
-                Piece::Struct(StructValue::Call(call)) => (*self.sizes.get(call.function.0)?)?,
+                Piece::Struct(StructValue::Call(call)) if call.before.is_empty() => {
+                    (*self.sizes.get(call.function.0)?)?
+                }
                 Piece::One(expr) => self.own_size(expr)?,
+                Piece::Struct(StructValue::Call(_) | StructValue::After(..))
+                | Piece::Call(_)
+                | Piece::Lists(_) => return None,
             };
             // The slots of a hook are already in its size.
             let is_hook = matches!(piece, Piece::One(Expr::Hook(_)));
@@ -1878,7 +1998,10 @@ impl Lowerer<'_> {
             Expr::StructText(_, texts) => (9, 3 * texts.len()),
             Expr::Contains(_, _, Search::Exact) | Expr::IndexOf(_, _, Search::Exact) => return None,
             // The arguments go into the function.
-            Expr::Call(call) => (*self.sizes.get(call.function.0)?)?,
+            Expr::Call(call) if call.before.is_empty() => (*self.sizes.get(call.function.0)?)?,
+            Expr::Call(_) | Expr::After(..) => return None,
+            Expr::Cell(..) => (7, 18),
+            Expr::RowLength(..) => (3, 8),
             Expr::Hook(hook) => self.hook_size(hook)?,
             Expr::Not(_) | Expr::Contains(..) | Expr::PlaceInAlphabet(_) | Expr::Letter(..) => (1, 1),
             Expr::Negate(_) => (1, 2),
@@ -1913,6 +2036,9 @@ impl Lowerer<'_> {
             Piece::One(Expr::SameStruct(_, _, types)) if types.contains(&Type::Str) => Calls::Pure,
             Piece::One(Expr::Call(call)) | Piece::Struct(StructValue::Call(call)) => {
                 self.calls[call.function.0]
+            }
+            Piece::One(Expr::After(..)) | Piece::Struct(StructValue::After(..)) | Piece::Call(_) => {
+                Calls::Functions
             }
             _ => Calls::None,
         };
@@ -2256,6 +2382,8 @@ fn ends_script(block: Option<&Block>) -> bool {
     match block {
         Some(Block::Stop | Block::Jump(_)) => true,
         Some(Block::Hook(hook)) => stops_script(hook),
+        // Becomes a "forever" block.
+        Some(Block::RepeatUntil(condition, _)) => fold::known_bool(condition) == Some(false),
         _ => false,
     }
 }
@@ -2370,11 +2498,10 @@ fn collect_used(blocks: &[Block], used: &mut BTreeSet<VarRef>) {
                 collect_used(body, used);
                 collect_used(otherwise, used);
             }
-            Block::RepeatUntil(condition, body) => {
-                collect_reads(condition, used);
+            Block::RepeatUntil(value, body) | Block::Repeat(value, body) => {
+                collect_reads(value, used);
                 collect_used(body, used);
             }
-            Block::Repeat(_, body) => collect_used(body, used),
             Block::Call { args, given, .. } => {
                 used.extend(given.iter().cloned());
                 args.iter().for_each(|arg| collect_reads(arg, used));
@@ -2413,7 +2540,8 @@ fn collect_shown(blocks: &[Block], shown: &mut BTreeSet<VarRef>) {
 /// Scratch variables are shared by every running copy of a custom block. A function that calls itself therefore
 /// saves the variables it still needs before the call, and restores them afterwards.
 struct Recursion<'a> {
-    proccode: &'a str,
+    /// The custom blocks that can lead to the current one.
+    proccodes: BTreeSet<&'a str>,
     owned: BTreeSet<VarRef>,
     /// The list to save them in.
     stack: &'a VarRef,
@@ -2429,7 +2557,7 @@ impl Recursion<'_> {
         for mut block in std::mem::take(blocks).into_iter().rev() {
             // Built back to front, and reversed at the end.
             match &mut block {
-                Block::Call { proccode, .. } if proccode == self.proccode => {
+                Block::Call { proccode, .. } if self.proccodes.contains(proccode.as_str()) => {
                     let saved: Vec<VarRef> = live.intersection(&self.owned).cloned().collect();
                     changed |= !saved.is_empty();
                     live = needed_before(&block, live);
@@ -2447,7 +2575,12 @@ impl Recursion<'_> {
                     changed |= self.protect(otherwise, live.clone());
                 }
                 Block::RepeatUntil(..) | Block::Repeat(..) => {
-                    let at_check = needed_before(&block, live.clone());
+                    let mut at_check = needed_before(&block, live.clone());
+                    if let Block::Repeat(_, body) = &block {
+                        // The number of rounds is not worked out again.
+                        at_check = live.clone();
+                        at_check.append(&mut needed_before_all(body, Live::new()));
+                    }
                     if let Block::RepeatUntil(_, body) | Block::Repeat(_, body) = &mut block {
                         changed |= self.protect(body, at_check);
                     }
@@ -2462,7 +2595,7 @@ impl Recursion<'_> {
     }
 }
 
-fn needed_before_all(blocks: &[Block], live: Live) -> Live {
+pub fn needed_before_all(blocks: &[Block], live: Live) -> Live {
     blocks.iter().rev().fold(live, |live, block| needed_before(block, live))
 }
 
@@ -2493,7 +2626,10 @@ pub fn needed_before(block: &Block, mut live: Live) -> Live {
             live.append(&mut needed_before_all(body, Live::new()));
             collect_reads(condition, &mut live);
         }
-        Block::Repeat(_, body) => live.append(&mut needed_before_all(body, Live::new())),
+        Block::Repeat(rounds, body) => {
+            live.append(&mut needed_before_all(body, Live::new()));
+            collect_reads(rounds, &mut live);
+        }
         Block::Stop => live.clear(),
         Block::Jump(_) => unreachable!("loops replace their jumps"),
         Block::Append(_, value) | Block::Remove(_, value) => collect_reads(value, &mut live),

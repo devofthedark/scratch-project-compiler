@@ -1,0 +1,28 @@
+define "copy made to returned num[]" () at once
+  data_deletealloflist LIST=returned num[]
+  data_setvariableto VALUE=1 VARIABLE=copied position
+  control_repeat_until CONDITION=(operator_gt OPERAND1=$copied position OPERAND2=(data_lengthoflist LIST=made))
+    data_addtolist ITEM=(data_itemoflist INDEX=$copied position LIST=made) LIST=returned num[]
+    data_changevariableby VALUE=1 VARIABLE=copied position
+define "copy returned num[] to a" () at once
+  data_deletealloflist LIST=a
+  data_setvariableto VALUE=1 VARIABLE=copied position
+  control_repeat_until CONDITION=(operator_gt OPERAND1=$copied position OPERAND2=(data_lengthoflist LIST=returned num[]))
+    data_addtolist ITEM=(data_itemoflist INDEX=$copied position LIST=returned num[]) LIST=a
+    data_changevariableby VALUE=1 VARIABLE=copied position
+define "up_to %s" (n)
+  data_deletealloflist LIST=made
+  data_setvariableto VALUE=1 VARIABLE=i
+  control_repeat_until CONDITION=(operator_gt OPERAND1=$i OPERAND2=@n)
+    data_addtolist ITEM=$i LIST=made
+    data_changevariableby VALUE=1 VARIABLE=i
+  procedures_call "copy made to returned num[]"
+event_whenflagclicked
+  data_deletealloflist LIST=a
+  procedures_call "up_to %s" arg_0=3
+  procedures_call "copy returned num[] to a"
+  procedures_call "up_to %s" arg_0=4
+  data_setvariableto VALUE=(data_lengthoflist LIST=returned num[]) VARIABLE=temp 1
+  procedures_call "up_to %s" arg_0=5
+  data_setvariableto VALUE=(data_itemoflist INDEX=1 LIST=returned num[]) VARIABLE=temp 2
+  data_setvariableto VALUE=(operator_add NUM1=$temp 1 NUM2=$temp 2) VARIABLE=n

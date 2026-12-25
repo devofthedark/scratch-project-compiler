@@ -1,0 +1,8 @@
+define "show_at %s %s" (p.x, p.y)
+  motion_gotoxy X=@p.x Y=@p.y
+  motion_gotoxy X=@p.y Y=@p.x
+event_whenflagclicked
+  data_setvariableto VALUE=1 VARIABLE=p.x
+  data_setvariableto VALUE=2 VARIABLE=p.y
+  data_setvariableto VALUE=3 VARIABLE=p.x
+  procedures_call "show_at %s %s" arg_0=$p.x arg_1=$p.y

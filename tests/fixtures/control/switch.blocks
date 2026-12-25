@@ -1,0 +1,20 @@
+event_whenflagclicked
+  data_setvariableto VALUE=0 VARIABLE=n
+  data_setvariableto VALUE="up" VARIABLE=d
+  control_if_else CONDITION=(operator_equals OPERAND1=$n OPERAND2=0)
+    looks_say MESSAGE="a"
+  else
+    control_if_else CONDITION=(operator_or OPERAND1=(operator_equals OPERAND1=$n OPERAND2=1) OPERAND2=(operator_equals OPERAND1=$n OPERAND2=2))
+      looks_say MESSAGE="b"
+    else
+      looks_say MESSAGE="c"
+  data_setvariableto VALUE=(operator_add NUM1=$n NUM2=1) VARIABLE=switch value
+  control_if CONDITION=(operator_equals OPERAND1=$switch value OPERAND2=5)
+    looks_say MESSAGE="d"
+  control_if_else CONDITION=(operator_equals OPERAND1=$d OPERAND2="left")
+    data_setvariableto VALUE=1 VARIABLE=n
+  else
+    control_if_else CONDITION=(operator_equals OPERAND1=$d OPERAND2="right")
+      data_setvariableto VALUE=2 VARIABLE=n
+    else
+      data_setvariableto VALUE=3 VARIABLE=n

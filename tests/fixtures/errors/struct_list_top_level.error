@@ -1,1 +1,1 @@
-2:13: a variable outside an `on` block has to start from a written-out value
+2:13: a variable outside an `on` block has to start from a value that is known before anything runs, such as 0 or a constant; set it to this in `on started { }`

@@ -1,22 +1,10 @@
+event_whenbroadcastreceived BROADCAST_OPTION="game over"
+  looks_say MESSAGE="over"
 event_whenflagclicked
-  data_setvariableto VALUE=#86400 VARIABLE=a
-  data_setvariableto VALUE=(operator_add NUM1=#172800 NUM2=(operator_multiply NUM1=$a NUM2=#3)) VARIABLE=a
-  data_setvariableto VALUE=#10 VARIABLE=a
-  data_setvariableto VALUE=(operator_multiply NUM1=(operator_multiply NUM1=(operator_multiply NUM1=#6 NUM2=$a) NUM2=2) NUM2=3) VARIABLE=a
-  data_setvariableto VALUE=(operator_divide NUM1=1 NUM2=0) VARIABLE=a
-  data_setvariableto VALUE=(operator_add NUM1=(operator_multiply NUM1=0 NUM2=-1) NUM2=(operator_mathop NUM=-1 OPERATOR="sqrt")) VARIABLE=a
-  data_setvariableto VALUE=(operator_mathop NUM=#30 OPERATOR="sin") VARIABLE=a
-  looks_say MESSAGE=#2.5
-  looks_say MESSAGE=2.5
-  looks_switchcostumeto COSTUME=(looks_costume COSTUME=2)
-  looks_switchcostumeto COSTUME=(looks_costume COSTUME=2)
-  data_setvariableto VALUE=(operator_gt OPERAND1=$a OPERAND2=3) VARIABLE=b
-  data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=b
-  data_setvariableto VALUE=(operator_equals OPERAND1=(operator_equals OPERAND1=1 OPERAND2=1) OPERAND2=$b) VARIABLE=b
-  data_setvariableto VALUE=2 VARIABLE=a
-  data_setvariableto VALUE=3 VARIABLE=a
-  control_repeat TIMES=10
-    data_changevariableby VALUE=1 VARIABLE=a
-  control_if CONDITION=(operator_equals OPERAND1=1 OPERAND2=1)
-    control_stop STOP_OPTION="this script"
-  data_setvariableto VALUE=6 VARIABLE=a
+  data_setvariableto VALUE=11 VARIABLE=x
+  data_deletealloflist LIST=steps
+  data_addtolist ITEM=5 LIST=steps
+  data_addtolist ITEM=10 LIST=steps
+  looks_say MESSAGE="Hi 10"
+  data_setvariableto VALUE=#-12.5 VARIABLE=x
+  motion_turnright DEGREES=(operator_multiply NUM1=$x NUM2=10)

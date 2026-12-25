@@ -93,7 +93,17 @@ pub fn as_number(value: Value) -> Value {
 }
 
 pub fn arithmetic(op: Operator, left: f64, right: f64) -> Option<f64> {
-    storable(match op {
+    storable(exact(op, left, right)?)
+}
+
+/// The same, if it does not matter whether 0 is negative.
+pub fn known(op: Operator, left: f64, right: f64) -> Option<f64> {
+    // Adding 0 changes nothing else.
+    storable(exact(op, left, right)? + 0.0)
+}
+
+fn exact(op: Operator, left: f64, right: f64) -> Option<f64> {
+    Some(match op {
         Operator::Add => left + right,
         Operator::Subtract => left - right,
         Operator::Multiply => left * right,

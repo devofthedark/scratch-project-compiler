@@ -269,9 +269,10 @@ fn warn_about_structs(scripts: &[Compiled]) {
 /// Changing a struct in a function only changes the copy that it returns.
 fn warn_about_discarded_structs(scripts: &[Compiled]) {
     for Compiled { program, shown_path, source } in scripts {
-        for (name, span) in &program.discarded {
+        for (name, span, has_lists) in &program.discarded {
+            let what = if *has_lists { "value" } else { "struct" };
             let message = format!(
-                "`{name}` only works out a struct, which is not used here; store it in a variable, as in \
+                "`{name}` only works out a {what}, which is not used here; store it in a variable, as in \
                  `p = {name}(...)`"
             );
             eprintln!("warning: {}", Diagnostic { span: *span, message }.render(shown_path, source));

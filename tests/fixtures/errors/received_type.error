@@ -1,1 +1,1 @@
-1:19: there is no type `Point`; the types are `num`, `str`, `bool` and the structs of the script
+1:19: there is no type `Point`; the types are `num`, `str`, `bool` and the structs and enums of the script

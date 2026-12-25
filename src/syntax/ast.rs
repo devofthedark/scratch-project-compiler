@@ -25,15 +25,24 @@ impl fmt::Display for Type {
 #[derive(Debug, Clone)]
 pub enum TypeName {
     Plain(Type),
-    Struct(Name),
+    /// The name of a struct or enum.
+    Named(Name),
+    /// A list of lists of these, as in `num[][]`.
+    Grid(Box<TypeName>),
 }
 
 impl TypeName {
-    /// Where the name of a struct is.
+    /// Where the name of a struct or enum is.
     pub fn span(&self) -> Option<Span> {
+        self.name().map(|name| name.span)
+    }
+
+    /// The name of the struct or enum in it.
+    pub fn name(&self) -> Option<&Name> {
         match self {
             TypeName::Plain(_) => None,
-            TypeName::Struct(name) => Some(name.span),
+            TypeName::Named(name) => Some(name),
+            TypeName::Grid(row) => row.name(),
         }
     }
 }
@@ -41,9 +50,10 @@ impl TypeName {
 #[derive(Debug, Clone)]
 pub enum Item {
     Struct(Struct),
+    Enum(Enum),
     Function(Function),
     Event(Event),
-    /// Only declarations of variables are allowed here, which is checked later to give a better error.
+    /// Only declarations of variables and constants are allowed here, which is checked later to give a better error.
     Statement(Box<Stmt>),
 }
 
@@ -52,6 +62,13 @@ pub enum Item {
 pub struct Struct {
     pub name: Name,
     pub fields: Vec<Field>,
+}
+
+/// `enum name { values }`
+#[derive(Debug, Clone)]
+pub struct Enum {
+    pub name: Name,
+    pub values: Vec<Name>,
 }
 
 /// `num x;`, or `num x = 1;` for a field that can be left out.
@@ -79,6 +96,8 @@ pub struct Function {
     pub name: Name,
     pub params: Vec<Param>,
     pub returns: Option<TypeName>,
+    /// Whether it returns a list of these.
+    pub returns_list: bool,
     pub stdcall: bool,
     /// Whether it is marked `[no_refresh]`. Never together with `stdcall`.
     pub no_refresh: bool,
@@ -100,6 +119,8 @@ pub struct Param {
     pub is_list: bool,
     /// Whether the function can change what it is given, as in `ref num score`.
     pub is_ref: bool,
+    /// What it is if a call leaves it out, as in `num height = 10`.
+    pub default: Option<Expr>,
 }
 
 /// `name`, or a field of it, as in `name.a.b`.
@@ -125,12 +146,15 @@ pub fn fields_text(fields: &[Name]) -> String {
     fields.iter().map(|field| format!(".{}", field.text)).collect()
 }
 
-/// What an assignment changes: `path`, `path[index]`, or a field of that, as in `path[index].a.b`.
+/// What an assignment changes: `path`, `path[index]`, `path[index][column]`, or a field of an item, as in
+/// `path[index].a.b`.
 #[derive(Debug, Clone)]
 pub struct Place {
     pub path: Path,
     pub index: Option<Expr>,
-    /// The ones after the index.
+    /// Only for a list of lists, and only with an index.
+    pub column: Option<Box<Expr>>,
+    /// The ones after the index and column.
     pub fields: Vec<Name>,
 }
 
@@ -170,6 +194,13 @@ pub enum StmtKind {
         /// The word in front of it, if there is one, and where that is.
         kept: Option<(Kept, Span)>,
     },
+    /// `const name = value;`
+    Constant {
+        name: Name,
+        ty: Option<TypeName>,
+        is_list: bool,
+        value: Expr,
+    },
     /// With an operator, `place += value;` or `place++;`, where the value is 1.
     Assign {
         place: Place,
@@ -201,6 +232,36 @@ pub enum StmtKind {
         step: Box<Stmt>,
         body: Vec<Stmt>,
     },
+    /// `for (let name in list) { body }`
+    ForEach {
+        name: Name,
+        /// Missing after `let`.
+        ty: Option<TypeName>,
+        is_list: bool,
+        list: Expr,
+        body: Vec<Stmt>,
+    },
+    /// `repeat (count) { body }`
+    Repeat {
+        count: Expr,
+        body: Vec<Stmt>,
+        /// Whether a `break` can leave it.
+        has_break: bool,
+    },
+    /// `switch (value) { cases else { otherwise } }`
+    Switch {
+        value: Expr,
+        cases: Vec<Case>,
+        /// Empty without an `else`.
+        otherwise: Vec<Stmt>,
+    },
+}
+
+/// `case a, b { body }`
+#[derive(Debug, Clone)]
+pub struct Case {
+    pub values: Vec<Expr>,
+    pub body: Vec<Stmt>,
 }
 
 #[derive(Debug, Clone)]
@@ -246,11 +307,11 @@ pub enum ExprKind {
     Text(String),
     Bool(bool),
     Variable(String),
-    /// `[a, b, c]`, which is only allowed where a list is declared, or for the field of a new struct.
+    /// `[a, b, c]`
     List(Vec<Expr>),
-    /// `list[index]`
+    /// `list[index]`. For `list[index][column]`, the list is another one of these.
     Item {
-        list: Path,
+        list: Box<Expr>,
         index: Box<Expr>,
     },
     /// `object.field`

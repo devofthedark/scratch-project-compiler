@@ -1,0 +1,1 @@
+1:28: expected a list to go through, found str; for the letters of a text, use `letter_of(i, ...)` in `for (let i = 1; i <= length(...); i++) { }`

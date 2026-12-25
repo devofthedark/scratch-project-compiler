@@ -1,0 +1,1 @@
+1:44: a E is an enum, which cannot be used here; use `str(...)` to turn it into text

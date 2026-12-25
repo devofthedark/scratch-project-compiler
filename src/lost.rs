@@ -116,6 +116,29 @@ fn changed(script: &Script) -> BTreeSet<VarId> {
     changed
 }
 
+/// The variables and lists that these statements change in any way themselves, and not through a function.
+pub fn written(statements: &[Stmt]) -> BTreeSet<VarId> {
+    let mut all = Vec::new();
+    each_inside(statements, &mut all);
+    let mut written = BTreeSet::new();
+    for statement in all {
+        match statement {
+            Stmt::Set(ids, ..)
+            | Stmt::Fill(ids, _)
+            | Stmt::Add(ids, _)
+            | Stmt::Insert(ids, ..)
+            | Stmt::Replace(ids, ..)
+            | Stmt::Remove(ids, _) => written.extend(ids),
+            Stmt::Store(stored) => written.extend(stored.iter().flat_map(|stored| &stored.ids)),
+            Stmt::Change(id, ..) | Stmt::Update(id, ..) => {
+                written.insert(*id);
+            }
+            _ => {}
+        }
+    }
+    written
+}
+
 /// The fields that these statements change once, and otherwise only read to check or show them.
 fn only_checked(script: &Script, statements: &[Stmt]) -> BTreeSet<VarId> {
     let mut all = Vec::new();
@@ -130,7 +153,7 @@ fn only_checked(script: &Script, statements: &[Stmt]) -> BTreeSet<VarId> {
             given_inside(value, &mut others);
         }
         match statement {
-            Stmt::If(..) | Stmt::While(..) | Stmt::For { .. } => {
+            Stmt::If(..) | Stmt::While(..) | Stmt::For { .. } | Stmt::Repeat(..) => {
                 checked.append(&mut read);
                 continue;
             }
@@ -232,7 +255,7 @@ fn copied(
         // Missing for the function itself, which returns the same as its other calls.
         StructValue::Call(call) => known.get(call.function.0).copied().flatten(),
         StructValue::Part(value, _) => copied(script, function, value, known, copies),
-        StructValue::New(..) => None,
+        StructValue::New(..) | StructValue::After(..) => None,
     }
 }
 
@@ -245,7 +268,7 @@ fn each_inside<'a>(statements: &'a [Stmt], all: &mut Vec<&'a Stmt>) {
                 each_inside(body, all);
                 each_inside(otherwise, all);
             }
-            Stmt::While(_, body) => each_inside(body, all),
+            Stmt::While(_, body) | Stmt::Repeat(_, body) => each_inside(body, all),
             Stmt::For { start, step, body, .. } => {
                 each_inside(std::slice::from_ref(&**start), all);
                 each_inside(body, all);
@@ -272,12 +295,13 @@ fn values(statement: &Stmt) -> Vec<Piece<'_>> {
         | Stmt::Remove(_, value)
         | Stmt::If(value, ..)
         | Stmt::While(value, _)
+        | Stmt::Repeat(value, _)
         | Stmt::For { condition: value, .. }
         | Stmt::WaitUntil(value) => vec![value.into()],
         Stmt::Fill(_, items) => items.iter().map(Piece::from).collect(),
         Stmt::Insert(_, index, value) | Stmt::Replace(_, index, value) => vec![index.into(), value.into()],
         Stmt::Update(_, index, _, value) => vec![index.into(), value.into()],
-        Stmt::Call(call) => call.args.iter().map(Piece::from).collect(),
+        Stmt::Call(call) => call.pieces(),
         Stmt::Send { values, .. } => values.iter().map(Piece::from).collect(),
         Stmt::Hook(hook) => hook.slots.iter().map(|slot| Piece::One(&slot.value)).collect(),
         Stmt::Show(..) | Stmt::Break | Stmt::Continue | Stmt::Return(None) => Vec::new(),
@@ -286,7 +310,7 @@ fn values(statement: &Stmt) -> Vec<Piece<'_>> {
 
 /// Adds the variables and lists that functions in a value get to use directly.
 fn given_inside(value: Piece, all: &mut BTreeSet<VarId>) {
-    if let Piece::One(Expr::Call(call)) | Piece::Struct(StructValue::Call(call)) = value {
+    if let Piece::One(Expr::Call(call)) | Piece::Struct(StructValue::Call(call)) | Piece::Call(call) = value {
         all.extend(given(call));
     }
     value.inside().into_iter().for_each(|part| given_inside(part, all));
@@ -349,7 +373,7 @@ fn live_before(
             Stmt::Remove(_, value) | Stmt::WaitUntil(value) => own_reads(value.into(), &mut live),
             Stmt::Call(call) => {
                 live.extend(given(call));
-                call.args.iter().for_each(|arg| own_reads(arg.into(), &mut live));
+                call.pieces().into_iter().for_each(|piece| own_reads(piece, &mut live));
             }
             Stmt::Send { values, .. } => {
                 values.iter().for_each(|value| own_reads(value.into(), &mut live));
@@ -375,6 +399,10 @@ fn live_before(
             Stmt::While(condition, body) => {
                 own_reads(condition.into(), &mut live);
                 live = live_in_loop(body, &[], live, unused);
+            }
+            Stmt::Repeat(count, body) => {
+                live = live_in_loop(body, &[], live, unused);
+                own_reads(count.into(), &mut live);
             }
             Stmt::For { start, condition, step, body, .. } => {
                 own_reads(condition.into(), &mut live);
@@ -449,7 +477,7 @@ impl Finder<'_> {
                     self.statements(body);
                     self.statements(otherwise);
                 }
-                Stmt::While(_, body) => self.repeated(&[body]),
+                Stmt::While(_, body) | Stmt::Repeat(_, body) => self.repeated(&[body]),
                 Stmt::For { start, step, body, .. } => {
                     self.statements(std::slice::from_ref(&**start));
                     self.repeated(&[body, std::slice::from_ref(&**step)]);
@@ -469,15 +497,22 @@ impl Finder<'_> {
 
     /// What a variable with this first part is a copy of, if it gets this value.
     fn original(&self, id: VarId, value: &StructValue) -> Option<Original> {
+        if let StructValue::Variables(from) | StructValue::Item(from, _) = value
+            && self.script.variables[from[0].0].name.contains(' ')
+        {
+            // The script has no name for this, so it cannot be the one that was meant.
+            return None;
+        }
         let first = &self.script.variables[id.0];
         // Without the name of the variable, as in `.pos.x`.
         let path = &first.name[root(&first.name).len()..];
         let place = |id: &VarId| self.script.variables[id.0].name.strip_suffix(path);
         match value {
             StructValue::Variables(from) => place(&from[0]).map(|name| Original::Place(name.into())),
-            StructValue::Item(lists, _) => place(&lists[0]).map(|name| {
+            StructValue::Item(lists, index) => place(&lists[0]).map(|name| {
                 let list = root(name);
-                Original::Place(format!("{list}[...]{}", &name[list.len()..]))
+                let index = if matches!(**index, Expr::Cell(..)) { "[...][...]" } else { "[...]" };
+                Original::Place(format!("{list}{index}{}", &name[list.len()..]))
             }),
             StructValue::Params(range) => self
                 .function
@@ -492,7 +527,7 @@ impl Finder<'_> {
                 original @ Original::Function(..) => Some(original),
                 _ => None,
             },
-            StructValue::New(..) => None,
+            StructValue::New(..) | StructValue::After(..) => None,
         }
     }
 

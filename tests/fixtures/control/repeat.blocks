@@ -1,0 +1,21 @@
+event_whenflagclicked
+  data_setvariableto VALUE=0 VARIABLE=n
+  control_repeat TIMES=10
+    data_changevariableby VALUE=1 VARIABLE=n
+  data_setvariableto VALUE=$n VARIABLE=rounds left
+  data_setvariableto VALUE="" VARIABLE=loop 1
+  control_repeat_until CONDITION=(operator_or OPERAND1=(operator_equals OPERAND1=$loop 1 OPERAND2="break") OPERAND2=(operator_lt OPERAND1=$rounds left OPERAND2=0.5))
+    control_if_else CONDITION=(operator_gt OPERAND1=$n OPERAND2=15)
+      data_setvariableto VALUE="break" VARIABLE=loop 1
+    else
+      data_changevariableby VALUE=2 VARIABLE=n
+      data_changevariableby VALUE=-1 VARIABLE=rounds left
+  control_repeat TIMES=3
+    control_if CONDITION=(operator_not OPERAND=(operator_gt OPERAND1=$n OPERAND2=5))
+      data_changevariableby VALUE=-1 VARIABLE=n
+  control_repeat TIMES=6
+    data_changevariableby VALUE=1 VARIABLE=n
+  control_repeat TIMES=(operator_multiply NUM1=$n NUM2=2)
+    data_changevariableby VALUE=1 VARIABLE=n
+  control_forever
+    motion_movesteps STEPS=$n

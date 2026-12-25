@@ -1,0 +1,15 @@
+define "next %s" (from)
+  control_if CONDITION=(operator_equals OPERAND1=@from OPERAND2="menu")
+    data_setvariableto VALUE="playing" VARIABLE=return value
+    control_stop STOP_OPTION="this script"
+  data_setvariableto VALUE="won" VARIABLE=return value
+event_whenflagclicked
+  data_setvariableto VALUE="menu" VARIABLE=state
+  data_deletealloflist LIST=log
+  procedures_call "next %s" arg_0=$state
+  data_setvariableto VALUE=$return value VARIABLE=state
+  control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$state OPERAND2="won"))
+    looks_say MESSAGE=$state
+  data_addtolist ITEM=$state LIST=log
+  data_setvariableto VALUE=(data_listcontainsitem ITEM="menu" LIST=log) VARIABLE=has
+  looks_say MESSAGE=(operator_join STRING1="now " STRING2=$state)

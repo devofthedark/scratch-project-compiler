@@ -1,0 +1,13 @@
+event_whenflagclicked
+  data_deletealloflist LIST=grid
+  data_addtolist ITEM=1 LIST=grid
+  data_addtolist ITEM=2 LIST=grid
+  data_addtolist ITEM=3 LIST=grid
+  data_deletealloflist LIST=grid row ends
+  data_addtolist ITEM=2 LIST=grid row ends
+  data_addtolist ITEM=3 LIST=grid row ends
+  data_setvariableto VALUE=(data_itemoflist INDEX=(operator_multiply NUM1=(operator_add NUM1=(data_itemoflist INDEX=1 LIST=grid row ends) NUM2=1) NUM2=(operator_lt OPERAND1=0 OPERAND2=(operator_subtract NUM1=(data_itemoflist INDEX=2 LIST=grid row ends) NUM2=(data_itemoflist INDEX=1 LIST=grid row ends)))) LIST=grid) VARIABLE=a
+  data_replaceitemoflist INDEX=(operator_multiply NUM1=2 NUM2=(operator_lt OPERAND1=1 OPERAND2=(data_itemoflist INDEX=1 LIST=grid row ends))) ITEM=5 LIST=grid
+  data_setvariableto VALUE=(operator_multiply NUM1=(operator_add NUM1=(data_itemoflist INDEX=$a LIST=grid row ends) NUM2=1) NUM2=(operator_lt OPERAND1=0 OPERAND2=(operator_subtract NUM1=(data_itemoflist INDEX=(operator_add NUM1=$a NUM2=1) LIST=grid row ends) NUM2=(data_itemoflist INDEX=$a LIST=grid row ends)))) VARIABLE=temp 1
+  data_replaceitemoflist INDEX=$temp 1 ITEM=(operator_add NUM1=(data_itemoflist INDEX=$temp 1 LIST=grid) NUM2=2) LIST=grid
+  data_setvariableto VALUE=(operator_add NUM1=(data_lengthoflist LIST=grid row ends) NUM2=(operator_multiply NUM1=(operator_subtract NUM1=(data_itemoflist INDEX=1 LIST=grid row ends) NUM2=0) NUM2=(operator_lt OPERAND1=0 OPERAND2=(data_lengthoflist LIST=grid row ends)))) VARIABLE=n

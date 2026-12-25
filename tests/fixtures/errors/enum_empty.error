@@ -1,0 +1,1 @@
+1:6: an enum needs at least one value, as in `enum State { menu, playing }`

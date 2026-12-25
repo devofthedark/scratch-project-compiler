@@ -1,0 +1,1 @@
+1:54: `f(...)` is a list, which cannot be used as a value; use one of its items, as in `f(...)[0]`

@@ -1,1 +1,1 @@
-1:22: `a` is a list, which cannot be used as a value; use one of its items, as in `a[0]`
+1:22: a variable outside an `on` block has to start from a value that is known before anything runs, such as 0 or a constant; set it to this in `on started { }`

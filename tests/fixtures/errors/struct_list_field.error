@@ -1,1 +1,1 @@
-2:38: `a` is a list, which cannot be used as a value; use one of its items, as in `a[0]`
+2:38: `a` is a list, so the number of the item comes first, as in `a[0].x`

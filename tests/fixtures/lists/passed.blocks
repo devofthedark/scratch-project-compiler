@@ -1,0 +1,15 @@
+define "sum" ()
+  data_setvariableto VALUE=0 VARIABLE=n number
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$n number OPERAND2=(data_lengthoflist LIST=list 1)))
+    data_setvariableto VALUE=(data_itemoflist INDEX=(operator_add NUM1=$n number NUM2=1) LIST=list 1) VARIABLE=n
+    data_changevariableby VALUE=$n VARIABLE=t
+    data_changevariableby VALUE=1 VARIABLE=n number
+event_whenflagclicked
+  data_setvariableto VALUE=0 VARIABLE=t
+  data_deletealloflist LIST=list 1
+  data_addtolist ITEM=1 LIST=list 1
+  data_addtolist ITEM=2 LIST=list 1
+  procedures_call "sum"
+  data_deletealloflist LIST=list 1
+  data_addtolist ITEM=3 LIST=list 1
+  procedures_call "sum"

@@ -11,6 +11,7 @@ pub mod letters;
 pub mod lost;
 pub mod lower;
 mod optimize;
+mod order;
 mod picture;
 pub mod project;
 pub mod sb3;

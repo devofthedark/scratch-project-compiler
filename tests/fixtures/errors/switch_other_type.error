@@ -1,0 +1,1 @@
+1:22: a num and a str cannot be compared; use `num(...)` to turn the text into a number, or `str(...)` to turn the number into text

@@ -6,9 +6,14 @@ use std::ops::Range;
 
 use crate::blocks::{self, SlotShape};
 use crate::diagnostics::{Result, Span, fail};
+use crate::fold;
 use crate::letters::is_caseless;
+use crate::lost;
+use crate::lower::Operator;
+use crate::order;
 pub use crate::syntax::ast::Type;
 use crate::syntax::ast::{self, BinaryOp, Kept, number_text};
+use crate::syntax::parser::parse;
 
 const HOOK_VOID: &str = "__scratch_stdcall_hook_void";
 const HOOK_RETURN: &str = "__scratch_stdcall_hook_return";
@@ -63,6 +68,9 @@ pub const SHOW_FUNCTIONS: [&str; 4] = ["say", "say_for", "think", "think_for"];
 /// Goes behind the error for a name that a sprite cannot use again.
 const SHARED_BY_STAGE: &str = ": the stage's script declares it, and shares it with every sprite";
 
+/// The functions that change lists of lists.
+const ROWS: &str = include_str!("rows.spc");
+
 /// How many values a struct can have, with the ones of the structs in it. Each level could double them otherwise.
 const MAX_STRUCT_SIZE: usize = 100;
 
@@ -79,6 +87,8 @@ enum Ty {
     One(Type),
     /// The position of a struct in the script. It takes a Scratch variable for each value in it.
     Struct(usize),
+    /// The position of an enum in the script. In Scratch, it is the name of its value, as a text.
+    Enum(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +99,15 @@ struct Struct {
     fields: Vec<Field>,
     /// What is in it, which includes what is in the structs in it.
     parts: Vec<Part>,
+    /// If this is a list of lists, the type of the items in those. The first field has the items of all rows, and the
+    /// second one how many there are up to the end of each row.
+    grid: Option<Ty>,
+}
+
+#[derive(Debug, Clone)]
+struct Enum {
+    name: String,
+    values: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -119,6 +138,16 @@ struct ListAt {
     ty: Ty,
     /// How many fields of the path lead to it. The others are fields of its items.
     used: usize,
+}
+
+/// A list of lists that a path leads to.
+struct Grid {
+    /// The type of the items in its rows.
+    item: Ty,
+    /// The Scratch lists with the items of all rows.
+    items: Vec<VarId>,
+    /// The one that says where each row ends.
+    ends: VarId,
 }
 
 /// What a function takes, or what a call gives it.
@@ -172,18 +201,22 @@ pub enum Scope {
     Function(FunctionId),
     /// Stands for something that a function uses directly. See `instances`.
     Placeholder(FunctionId),
+    /// Holds the lists that the last function returned, until the script puts them somewhere else.
+    Returned,
 }
 
 /// A variable or list as the script knows it.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Binding {
     name: String,
     /// For a list, the type of its items.
     ty: Ty,
     is_list: bool,
     scope: Scope,
-    /// The Scratch variables that hold it.
+    /// The Scratch variables that hold it. A constant has none.
     parts: Vec<VarId>,
+    /// If it is a constant, its value, which is written out.
+    constant: Option<Operand>,
 }
 
 /// One variable in the project. Blocks that declare the same name and type can share one, as long as they are not
@@ -218,6 +251,8 @@ pub struct Script {
     pub unused_structs: Vec<(String, Span)>,
     /// The structs of the stage that it uses, if this is the script of a sprite.
     pub structs_from_stage: BTreeSet<String>,
+    /// Where the calls are that are statements in the script. The others leave something that it uses.
+    pub statement_calls: BTreeSet<usize>,
 }
 
 /// A place where a script names something that is not part of it. If there is no such thing, Scratch does nothing.
@@ -273,7 +308,8 @@ pub enum Initial {
 #[derive(Debug, Default)]
 pub struct Shared {
     structs: Vec<Struct>,
-    /// The rest, in the order in which it is declared.
+    enums: Vec<Enum>,
+    /// The rest, in the order in which it is declared. Constants come first.
     items: Vec<SharedItem>,
 }
 
@@ -281,6 +317,7 @@ pub struct Shared {
 enum SharedItem {
     /// The name and type of a top-level variable, whether it is a list, and whether it outlasts the green flag.
     Variable(String, Ty, bool, Option<Kept>),
+    Constant(String, Ty, Operand),
     /// Checked again for every sprite. The blocks of a function have to be in the sprite that uses it.
     Function(ast::Function),
 }
@@ -346,12 +383,17 @@ pub struct Function {
     pub params: Vec<(String, Type)>,
     /// What it takes in the script.
     types: Vec<Taken>,
+    /// For each of these, what it is if a call leaves it out. Always written out.
+    defaults: Vec<Option<Operand>>,
     /// The lists and `ref` parameters. These are placeholders, unless `instances` has filled them in.
     pub places: Vec<Place>,
     /// Goes behind the name in the editor if there are several versions of the function, for different places.
     pub instance: String,
     returns: Option<Ty>,
-    /// How many single values it returns.
+    /// Whether it returns a list of these.
+    returns_list: bool,
+    /// How many single values it returns. For lists, and structs with lists in them, it leaves everything in variables
+    /// and lists instead.
     pub results: usize,
     pub body: FunctionBody,
     /// Comes with the compiler, instead of from the script.
@@ -375,9 +417,26 @@ pub struct Function {
     needs_refresh: Option<String>,
     /// The functions it calls directly, as indexes.
     pub calls: BTreeSet<usize>,
+    /// The functions that it can lead to and that can lead back to it, with itself. Empty if it never calls itself.
+    pub cycle: BTreeSet<usize>,
 }
 
 impl Function {
+    /// Whether it calls itself, directly or through other functions.
+    pub fn calls_itself(&self) -> bool {
+        !self.cycle.is_empty()
+    }
+
+    /// Whether the screen does not update while it runs.
+    pub fn runs_at_once(&self) -> bool {
+        self.no_refresh || self.in_library
+    }
+
+    /// Whether it returns a struct or list, which is always a copy.
+    pub fn returns_copy(&self) -> bool {
+        self.returns_struct() || self.returns_list
+    }
+
     /// Whether this is the `contains` of the library, and not one of the script.
     pub fn is_text_search(&self) -> bool {
         self.in_library && self.name == "contains"
@@ -396,7 +455,7 @@ impl Function {
 #[derive(Debug, Clone)]
 pub enum FunctionBody {
     /// Becomes a custom block.
-    Block { statements: Vec<Stmt>, calls_itself: bool },
+    Block { statements: Vec<Stmt> },
     /// A `[stdcall]` function: each call becomes this Scratch block, with the arguments filled in.
     Binding(Hook),
 }
@@ -436,8 +495,33 @@ pub struct Call {
     pub args: Vec<Operand>,
     /// What the function uses directly.
     pub places: Vec<Place>,
+    /// Fills the lists in `places` that only exist for this call. Runs after `args` are worked out.
+    pub before: Vec<Stmt>,
     /// The name at the call.
     pub span: Span,
+}
+
+impl Call {
+    /// The values that it works out.
+    pub fn pieces(&self) -> Vec<Piece<'_>> {
+        self.args.iter().map(Piece::from).chain(pieces_before(&self.before)).collect()
+    }
+}
+
+/// The values in the statements before a value or call, which only call functions and fill lists.
+fn pieces_before(statements: &[Stmt]) -> impl Iterator<Item = Piece<'_>> {
+    statements.iter().flat_map(|statement| match statement {
+        Stmt::Call(call) => vec![Piece::Call(call)],
+        Stmt::Store(stored) => {
+            let sources = stored.iter().flat_map(|stored| match &stored.value {
+                Source::Value(value) => vec![Piece::from(value)],
+                Source::Items(items) => items.iter().map(Piece::from).collect(),
+                Source::List(lists) => vec![Piece::Lists(lists)],
+            });
+            sources.collect()
+        }
+        other => unreachable!("not before a value: {other:?}"),
+    })
 }
 
 /// What a statement or call takes.
@@ -459,6 +543,8 @@ pub enum StructValue {
     Call(Call),
     /// Some of the values of another struct.
     Part(Box<StructValue>, Range<usize>),
+    /// A value that needs these statements to run first. They only call functions and fill lists.
+    After(Vec<Stmt>, Box<StructValue>),
 }
 
 /// Something with a value, to look into expressions and structs the same way.
@@ -466,6 +552,10 @@ pub enum StructValue {
 pub enum Piece<'a> {
     One(&'a Expr),
     Struct(&'a StructValue),
+    /// A call that leaves lists behind.
+    Call(&'a Call),
+    /// Lists that are copied.
+    Lists(&'a [VarId]),
 }
 
 impl<'a> From<&'a Expr> for Piece<'a> {
@@ -494,11 +584,12 @@ impl<'a> Piece<'a> {
                 | Expr::Variable(_)
                 | Expr::Param(_)
                 | Expr::Length(_) => Vec::new(),
-                Expr::Call(call) => call.args.iter().map(Piece::from).collect(),
+                Expr::Call(call) => call.pieces(),
                 Expr::Hook(hook) => hook.slots.iter().map(|slot| Piece::One(&slot.value)).collect(),
                 Expr::Negate(value)
                 | Expr::Not(value)
                 | Expr::Item(_, value)
+                | Expr::RowLength(_, value)
                 | Expr::IsNum(value)
                 | Expr::PlaceInAlphabet(value)
                 | Expr::Letter(_, value) => vec![Piece::One(value)],
@@ -508,14 +599,23 @@ impl<'a> Piece<'a> {
                 }
                 Expr::SameStruct(left, right, _) => vec![Piece::Struct(left), Piece::Struct(right)],
                 Expr::Part(value, _) | Expr::StructText(value, _) => vec![Piece::Struct(value)],
+                Expr::Cell(_, row, column) => vec![Piece::One(row), Piece::One(column)],
+                Expr::After(statements, value) => {
+                    pieces_before(statements).chain([Piece::One(value)]).collect()
+                }
             },
             Piece::Struct(value) => match value {
                 StructValue::Variables(_) | StructValue::Params(_) => Vec::new(),
                 StructValue::Item(_, index) => vec![Piece::One(index)],
                 StructValue::New(fields, _) => fields.iter().map(Piece::from).collect(),
-                StructValue::Call(call) => call.args.iter().map(Piece::from).collect(),
+                StructValue::Call(call) => call.pieces(),
                 StructValue::Part(value, _) => vec![Piece::Struct(value)],
+                StructValue::After(statements, value) => {
+                    pieces_before(statements).chain([Piece::Struct(value)]).collect()
+                }
             },
+            Piece::Call(call) => call.pieces(),
+            Piece::Lists(_) => Vec::new(),
         }
     }
 }
@@ -555,6 +655,8 @@ pub enum Stmt {
     /// The second list runs if the condition is false.
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     While(Expr, Vec<Stmt>),
+    /// Runs these a number of times. Nothing in here can leave the loop.
+    Repeat(Expr, Vec<Stmt>),
     WaitUntil(Expr),
     For {
         start: Box<Stmt>,
@@ -600,6 +702,13 @@ pub enum Expr {
     /// The first item of a list is number 0.
     Item(VarId, Box<Expr>),
     Length(VarId),
+    /// The index of an item of a row in the lists that hold all rows of a list of lists, or -1. Row and column. The list is
+    /// the one that says where each row ends.
+    Cell(VarId, Box<Expr>, Box<Expr>),
+    /// How many items a row has.
+    RowLength(VarId, Box<Expr>),
+    /// A value that needs these statements to run first. They only call functions and fill lists.
+    After(Vec<Stmt>, Box<Expr>),
     /// If the items are structs, there is a Scratch list for each part of them.
     Contains(Vec<VarId>, Box<Operand>, Search),
     /// The index of the first equal item, or -1.
@@ -645,7 +754,8 @@ pub fn check(items: &[ast::Item], library: &[ast::Item], stage: Option<&Shared>)
     });
     let declared_variables = items.iter().filter_map(|item| match item {
         ast::Item::Statement(statement) => match &statement.kind {
-            ast::StmtKind::Declare { name, .. } => Some(name.text.as_str()),
+            ast::StmtKind::Declare { name, .. } => Some((name.text.as_str(), false)),
+            ast::StmtKind::Constant { name, .. } => Some((name.text.as_str(), true)),
             _ => None,
         },
         _ => None,
@@ -657,21 +767,31 @@ pub fn check(items: &[ast::Item], library: &[ast::Item], stage: Option<&Shared>)
     let mut checker = Checker {
         structs: Vec::new(),
         shared_structs: 0,
+        enums: Vec::new(),
+        shared_enums: 0,
+        row_type: None,
         variables: Vec::new(),
         bindings: Vec::new(),
         visible: Vec::new(),
         functions: Vec::new(),
+        signatures: Vec::new(),
+        sites: Vec::new(),
+        copied_rows: Vec::new(),
+        statement_calls: BTreeSet::new(),
         current: None,
         event: None,
         declared: declared.collect(),
         declared_variables: declared_variables.collect(),
         declared_structs: declared_structs.collect(),
+        is_hoisting: false,
         in_library: true,
         from_stage: false,
         is_stage: stage.is_none(),
         calls: BTreeSet::new(),
         pauses: false,
         needs_refresh: None,
+        before: Vec::new(),
+        temporaries: 0,
         sent: Vec::new(),
         received: Vec::new(),
         names: Vec::new(),
@@ -679,7 +799,10 @@ pub fn check(items: &[ast::Item], library: &[ast::Item], stage: Option<&Shared>)
     };
     for item in library {
         match item {
-            ast::Item::Function(function) => checker.function(function).expect("the library is valid"),
+            ast::Item::Function(function) => {
+                let id = checker.declare_function(function).expect("the library is valid");
+                checker.define_function(function, id).expect("the library is valid");
+            }
             _ => unreachable!("the library only has functions"),
         }
     }
@@ -688,53 +811,109 @@ pub fn check(items: &[ast::Item], library: &[ast::Item], stage: Option<&Shared>)
     if let Some(stage) = stage {
         checker.structs = stage.structs.clone();
         checker.shared_structs = stage.structs.len();
+        checker.enums = stage.enums.clone();
+        checker.shared_enums = stage.enums.len();
         checker.from_stage = true;
+        let mut functions = Vec::new();
         for item in &stage.items {
             match item {
                 SharedItem::Variable(name, ty, is_list, kept) => {
                     let parts = checker.declare(name, *ty, *is_list, Scope::Stage);
                     parts.iter().for_each(|id| checker.variables[id.0].kept = *kept);
                 }
+                SharedItem::Constant(name, ty, value) => {
+                    checker.declare_constant(name, *ty, value.clone(), Scope::Stage);
+                }
                 SharedItem::Function(function) => {
-                    checker.function(function).expect("it is valid in the stage's script");
+                    let id = checker.declare_function(function).expect("it is valid in the stage's script");
+                    functions.push((function, id, checker.visible.len()));
                 }
             }
+        }
+        for (function, id, visible) in functions {
+            checker
+                .seeing(visible, |checker| checker.define_function(function, id))
+                .expect("it is valid in the stage's script");
         }
         checker.from_stage = false;
         // The stage's own script has these too.
         checker.sent.clear();
     }
-    let mut initial = Vec::new();
-    let mut events = Vec::new();
     let mut shared = Vec::new();
+    // The rest of the script can use these wherever they are declared.
+    checker.is_hoisting = true;
+    for item in items {
+        if let ast::Item::Enum(enumeration) = item {
+            checker.enumeration(enumeration)?;
+        }
+    }
     for item in items {
         match item {
             ast::Item::Struct(structure) => checker.structure(structure)?,
+            ast::Item::Statement(statement) if matches!(statement.kind, ast::StmtKind::Constant { .. }) => {
+                checker.statement(statement, &mut Vec::new())?;
+                let Binding { name, ty, constant, .. } =
+                    checker.bindings.last().expect("it was just declared");
+                let value = constant.clone().expect("it is a constant");
+                shared.push(SharedItem::Constant(name.clone(), *ty, value));
+            }
+            _ => {}
+        }
+    }
+    checker.is_hoisting = false;
+    let mut initial = Vec::new();
+    let mut functions = Vec::new();
+    let mut scripts = Vec::new();
+    for item in items {
+        match item {
             ast::Item::Function(function) => {
-                checker.function(function)?;
+                functions.push(checker.declare_function(function)?);
+                scripts.push((item, checker.visible.len()));
                 shared.push(SharedItem::Function(function.clone()));
             }
-            ast::Item::Event(event) => events.push(checker.event(event, events.len())?),
-            ast::Item::Statement(statement) => {
+            ast::Item::Event(_) => scripts.push((item, checker.visible.len())),
+            ast::Item::Statement(statement) if !matches!(statement.kind, ast::StmtKind::Constant { .. }) => {
                 initial.extend(checker.top_level(statement)?);
                 let Binding { name, ty, is_list, parts, .. } =
                     checker.bindings.last().expect("it was just declared");
                 let kept = checker.variables[parts[0].0].kept;
                 shared.push(SharedItem::Variable(name.clone(), *ty, *is_list, kept));
             }
+            _ => {}
         }
     }
+    // Only now, because functions can call ones that are declared after them. They still only see the variables that are
+    // declared before them.
+    let mut events = Vec::new();
+    let mut functions = functions.into_iter();
+    for (item, visible) in scripts {
+        checker.seeing(visible, |checker| {
+            match item {
+                ast::Item::Function(function) => {
+                    checker.define_function(function, functions.next().expect("it was declared"))?;
+                }
+                ast::Item::Event(event) => events.push(checker.event(event, events.len())?),
+                _ => unreachable!("only these have statements"),
+            }
+            Ok(())
+        })?;
+    }
+    checker.finish()?;
     checker.mark_used(&events);
     let used_structs = checker.used_structs();
     let name = |(index, structure): (usize, &Struct)| (index, structure.name.clone(), structure.span);
+    let named = checker.structs.iter().enumerate().filter(|(_, structure)| structure.grid.is_none());
     let (from_stage, own): (Vec<_>, Vec<_>) =
-        checker.structs.iter().enumerate().map(name).partition(|(index, ..)| *index < checker.shared_structs);
+        named.map(name).partition(|(index, ..)| *index < checker.shared_structs);
     let own = own.into_iter().filter(|(index, ..)| !used_structs.contains(index));
     let unused_structs = own.map(|(_, name, span)| (name, span)).collect();
     let from_stage = from_stage.into_iter().filter(|(index, ..)| used_structs.contains(index));
     let structs_from_stage = from_stage.map(|(_, name, _)| name).collect();
-    let Checker { structs, variables, functions, sent, received, names, .. } = checker;
-    let shared = Shared { structs, items: shared };
+    let Checker {
+        structs, enums, mut variables, mut functions, sent, received, names, statement_calls, ..
+    } = checker;
+    order::arrange(&mut functions, &mut variables, &mut events);
+    let shared = Shared { structs, enums, items: shared };
     Ok(Script {
         variables,
         functions,
@@ -746,6 +925,7 @@ pub fn check(items: &[ast::Item], library: &[ast::Item], stage: Option<&Shared>)
         shared,
         unused_structs,
         structs_from_stage,
+        statement_calls,
     })
 }
 
@@ -753,21 +933,35 @@ struct Checker<'a> {
     structs: Vec<Struct>,
     /// How many of them are the stage's, which come first.
     shared_structs: usize,
+    enums: Vec<Enum>,
+    shared_enums: usize,
+    /// What `T` stands for in the functions that change lists of lists.
+    row_type: Option<Ty>,
     variables: Vec<Variable>,
     /// Everything declared so far, also in blocks that have ended.
     bindings: Vec<Binding>,
     /// The positions of the ones that exist at this point. Later ones hide earlier ones with the same name.
     visible: Vec<usize>,
     functions: Vec<Function>,
+    /// For each function, what is only needed to check it.
+    signatures: Vec<Signature>,
+    /// The calls so far.
+    sites: Vec<Site>,
+    /// The rows of lists of lists that functions get a copy of: the function, which of its places, and where the row is.
+    copied_rows: Vec<(FunctionId, usize, Span)>,
+    /// Where the calls are that are statements, so that nothing uses what they return.
+    statement_calls: BTreeSet<usize>,
     current: Option<Current>,
     /// The position of the `on` block being checked.
     event: Option<usize>,
     /// Every function name in the script, including the ones that have not been checked yet.
     declared: BTreeSet<&'a str>,
-    /// The same for top-level variables.
-    declared_variables: BTreeSet<&'a str>,
+    /// The same for top-level variables, and whether they are constants.
+    declared_variables: BTreeMap<&'a str, bool>,
     /// The same for structs, with what they are.
     declared_structs: BTreeMap<&'a str, &'a ast::Struct>,
+    /// Whether the structs and constants are being checked, which come before everything else.
+    is_hoisting: bool,
     /// Whether the functions being checked are the ones of the library.
     in_library: bool,
     /// Whether they are functions of the stage, in the script of a sprite.
@@ -779,6 +973,10 @@ struct Checker<'a> {
     pauses: bool,
     /// The first thing in the current function that would freeze the project without screen refresh.
     needs_refresh: Option<String>,
+    /// What has to run before the current statement.
+    before: Vec<Stmt>,
+    /// How many lists the current statement has that only exist for it.
+    temporaries: usize,
     sent: Vec<MessageUse>,
     received: Vec<MessageUse>,
     names: Vec<NameUse>,
@@ -792,14 +990,32 @@ struct Current {
     name: String,
     params: Vec<Param>,
     returns: Option<Ty>,
+    returns_list: bool,
     is_binding: bool,
     no_refresh: bool,
-    calls_itself: bool,
     sprite_only: Option<String>,
-    /// The first list it declares.
+    /// The first list it declares. Without a text, it is one that only exists for a value there.
     list: Option<ast::Name>,
 }
 
+struct Signature {
+    params: Vec<Param>,
+    /// The positions of its lists and `ref` parameters among the bindings.
+    places: Vec<usize>,
+    /// The first list it declares, once it has been checked.
+    list: Option<ast::Name>,
+}
+
+/// A call to a function.
+struct Site {
+    /// Missing in an `on` block.
+    caller: Option<FunctionId>,
+    function: FunctionId,
+    places: Vec<Place>,
+    span: Span,
+}
+
+#[derive(Clone)]
 struct Param {
     name: String,
     ty: Ty,
@@ -809,8 +1025,25 @@ struct Param {
 
 /// What a call refers to. A few calls to library functions turn into a hook too.
 enum Callee {
-    Function(FunctionId),
+    Function(Call),
     Hook(Hook),
+}
+
+/// The variables or lists that hold a list, or a struct with lists in it.
+struct Held {
+    ids: Vec<VarId>,
+    /// For a list, the type of its items.
+    ty: Ty,
+    is_list: bool,
+}
+
+/// What each part of something with lists in it becomes, by position.
+type Parts = Vec<(Range<usize>, Source)>;
+
+/// What a function that changes a list of lists gets besides that.
+enum RowArg {
+    Value(Operand),
+    List(Vec<VarId>),
 }
 
 impl Checker<'_> {
@@ -836,6 +1069,9 @@ impl Checker<'_> {
             }
             return fail(name.span, message);
         }
+        if self.find_enum(&name.text).is_some() {
+            return fail(name.span, format!("there is an enum `{}` already", name.text));
+        }
         if self.functions.iter().any(|function| function.from_stage && function.name == name.text) {
             return fail(name.span, format!("there is a function `{}`{SHARED_BY_STAGE}", name.text));
         }
@@ -852,12 +1088,12 @@ impl Checker<'_> {
             if fields.iter().any(|other| other.name == field.name.text) {
                 return fail(field.name.span, format!("field `{}` already exists", field.name.text));
             }
-            if let ast::TypeName::Struct(ty) = &field.ty
+            if let Some(ty) = field.ty.name()
                 && ty.text == name.text
             {
                 return fail(ty.span, format!("a `{0}` cannot have another `{0}` in it", name.text));
             }
-            if let ast::TypeName::Struct(ty) = &field.ty
+            if let Some(ty) = field.ty.name()
                 && self.find_struct(&ty.text).is_none()
                 && self.will_contain(&ty.text, &name.text)
             {
@@ -889,11 +1125,13 @@ impl Checker<'_> {
                     let checked = self.declared_value(&field.name, ty, value)?;
                     stored.push((0..0, Source::Value(checked)));
                 }
-                if !stored.iter().all(|(_, source)| source.is_written_out()) {
+                if !self.before.is_empty() || stored.iter().any(|(_, source)| source.known().is_none()) {
                     let example = if field.is_list { "`[]` or `[1, 2]`" } else { "0 or \"\"" };
                     return fail(
                         value.span,
-                        format!("a field has to start from a written-out value, such as {example}"),
+                        format!(
+                            "a field has to start from a value that is known before anything runs, such as {example}"
+                        ),
                     );
                 }
             }
@@ -902,8 +1140,43 @@ impl Checker<'_> {
         }
         // What the defaults create is only needed if something uses this struct.
         self.created = created;
-        self.structs.push(Struct { name: name.text.clone(), span: name.span, fields, parts });
+        self.structs.push(Struct { name: name.text.clone(), span: name.span, fields, parts, grid: None });
         Ok(())
+    }
+
+    fn enumeration(&mut self, enumeration: &ast::Enum) -> Result<()> {
+        let ast::Enum { name, values } = enumeration;
+        check_reserved(name, &["__"])?;
+        if let Some(other) = self.find_enum(&name.text) {
+            let shared = if other < self.shared_enums { SHARED_BY_STAGE } else { "" };
+            return fail(name.span, format!("enum `{}` already exists{shared}", name.text));
+        }
+        if self.find_struct(&name.text).is_some() {
+            return fail(name.span, format!("there is a struct `{}`{SHARED_BY_STAGE}", name.text));
+        }
+        for (index, value) in values.iter().enumerate() {
+            let same = |other: &&ast::Name| other.text.to_lowercase() == value.text.to_lowercase();
+            match values[..index].iter().find(same) {
+                Some(other) if other.text == value.text => {
+                    return fail(value.span, format!("`{}` already has a `{}`", name.text, value.text));
+                }
+                Some(other) => {
+                    let message = format!(
+                        "`{}` already has a `{}`, and Scratch cannot tell upper and lower case apart",
+                        name.text, other.text
+                    );
+                    return fail(value.span, message);
+                }
+                None => {}
+            }
+        }
+        let values = values.iter().map(|value| value.text.clone()).collect();
+        self.enums.push(Enum { name: name.text.clone(), values });
+        Ok(())
+    }
+
+    fn find_enum(&self, name: &str) -> Option<usize> {
+        self.enums.iter().position(|enumeration| enumeration.name == name)
     }
 
     fn find_struct(&self, name: &str) -> Option<usize> {
@@ -921,21 +1194,30 @@ impl Checker<'_> {
             if let Some(structure) = self.declared_structs.get(name)
                 && seen.insert(name)
             {
-                waiting.extend(structure.fields.iter().filter_map(|field| match &field.ty {
-                    ast::TypeName::Struct(ty) => Some(ty.text.as_str()),
-                    ast::TypeName::Plain(_) => None,
-                }));
+                let types = structure.fields.iter().filter_map(|field| field.ty.name());
+                waiting.extend(types.map(|ty| ty.text.as_str()));
             }
         }
         false
     }
 
     /// The type with this name.
-    fn resolve(&self, name: &ast::TypeName) -> Result<Ty> {
+    fn resolve(&mut self, name: &ast::TypeName) -> Result<Ty> {
         let name = match name {
             ast::TypeName::Plain(ty) => return Ok(Ty::One(*ty)),
-            ast::TypeName::Struct(name) => name,
+            ast::TypeName::Named(name) => name,
+            ast::TypeName::Grid(row) => {
+                let item = self.resolve(row)?;
+                self.check_items(item, row.span().unwrap_or(Span { start: 0, end: 0 }))?;
+                return Ok(self.grid_type(item));
+            }
         };
+        if let Some(ty) = self.row_type.filter(|_| name.text == "T") {
+            return Ok(ty);
+        }
+        if let Some(index) = self.find_enum(&name.text) {
+            return Ok(Ty::Enum(index));
+        }
         match self.find_struct(&name.text) {
             Some(index) => Ok(Ty::Struct(index)),
             None if self.declared_structs.contains_key(name.text.as_str()) => {
@@ -948,7 +1230,7 @@ impl Checker<'_> {
             ),
             None => {
                 let message = format!(
-                    "there is no type `{}`; the types are `num`, `str`, `bool` and the structs of the script",
+                    "there is no type `{}`; the types are `num`, `str`, `bool` and the structs and enums of the script",
                     name.text
                 );
                 fail(name.span, message)
@@ -956,10 +1238,38 @@ impl Checker<'_> {
         }
     }
 
+    /// The type of a list of lists of these.
+    fn grid_type(&mut self, item: Ty) -> Ty {
+        let known = self.structs.iter().position(|structure| structure.grid == Some(item));
+        let index = known.unwrap_or_else(|| {
+            let field = |name: &str, ty| Field { name: name.into(), ty, is_list: true, default: None };
+            let mut parts = self.parts("", item, true);
+            parts.push(Part { path: " row ends".into(), ty: Type::Num, is_list: true });
+            self.structs.push(Struct {
+                name: format!("{}[][]", self.type_name(item)),
+                span: Span { start: 0, end: 0 },
+                fields: vec![field("items", item), field("row ends", Ty::One(Type::Num))],
+                parts,
+                grid: Some(item),
+            });
+            self.structs.len() - 1
+        });
+        Ty::Struct(index)
+    }
+
+    /// If this is the type of a list of lists, the one of the items in those.
+    fn grid_item(&self, ty: Ty) -> Option<Ty> {
+        match ty {
+            Ty::Struct(index) => self.structs[index].grid,
+            _ => None,
+        }
+    }
+
     fn type_name(&self, ty: Ty) -> String {
         match ty {
             Ty::One(ty) => ty.to_string(),
             Ty::Struct(index) => self.structs[index].name.clone(),
+            Ty::Enum(index) => self.enums[index].name.clone(),
         }
     }
 
@@ -967,6 +1277,7 @@ impl Checker<'_> {
     fn parts(&self, name: &str, ty: Ty, is_list: bool) -> Vec<Part> {
         match ty {
             Ty::One(ty) => vec![Part { path: name.into(), ty, is_list }],
+            Ty::Enum(_) => vec![Part { path: name.into(), ty: Type::Str, is_list }],
             Ty::Struct(index) => {
                 let parts = self.structs[index].parts.iter();
                 parts
@@ -984,6 +1295,7 @@ impl Checker<'_> {
     fn types(&self, ty: Ty) -> Vec<Type> {
         match ty {
             Ty::One(ty) => vec![ty],
+            Ty::Enum(_) => vec![Type::Str],
             Ty::Struct(index) => self.structs[index].parts.iter().map(|part| part.ty).collect(),
         }
     }
@@ -996,6 +1308,9 @@ impl Checker<'_> {
 
     /// Fails if this cannot be the type of the items of a list.
     fn check_items(&self, ty: Ty, span: Span) -> Result<()> {
+        if self.grid_item(ty).is_some() {
+            return fail(span, "a list can have lists in it, but those cannot have lists in them");
+        }
         if self.has_lists(ty) {
             let message = format!(
                 "the items of a list cannot have lists in them, and a `{}` has one",
@@ -1008,7 +1323,7 @@ impl Checker<'_> {
 
     /// Where a field is among the parts of a struct, and what it is.
     fn field(&self, ty: Ty, field: &ast::Name) -> Result<(Range<usize>, &Field)> {
-        let Ty::Struct(index) = ty else {
+        let Some(index) = self.struct_index(ty) else {
             let message =
                 format!("a {} has no fields, so `.{}` cannot be used on it", self.type_name(ty), field.text);
             return fail(field.span, message);
@@ -1024,6 +1339,14 @@ impl Checker<'_> {
         }
         let names: Vec<String> = fields.iter().map(|field| format!("`{}`", field.name)).collect();
         fail(field.span, format!("`{name}` has no field `{}`; it has {}", field.text, names.join(" and ")))
+    }
+
+    /// The position of a struct that the script knows as one, which a list of lists is not.
+    fn struct_index(&self, ty: Ty) -> Option<usize> {
+        match ty {
+            Ty::Struct(index) if self.structs[index].grid.is_none() => Some(index),
+            _ => None,
+        }
     }
 
     /// The same for the field of a field, and so on, but with the type. Only for paths without a list.
@@ -1057,6 +1380,74 @@ impl Checker<'_> {
         None
     }
 
+    /// The list of lists that a path leads to or through, if there is one, and how many fields of the path lead to it.
+    fn grid_at(&self, path: &ast::Path) -> Option<(Grid, usize)> {
+        if self.find_param(&path.name.text).is_some() {
+            return None;
+        }
+        let Binding { ty, is_list: false, parts, .. } = self.find_variable(&path.name.text)? else {
+            return None;
+        };
+        let (mut ty, mut start) = (*ty, 0);
+        for used in 0..=path.fields.len() {
+            if let Some(item) = self.grid_item(ty) {
+                return Some((split_grid(item, &parts[start..start + self.types(ty).len()]), used));
+            }
+            let (range, field) = self.field(ty, path.fields.get(used)?).ok()?;
+            if field.is_list {
+                return None;
+            }
+            (ty, start) = (field.ty, start + range.start);
+        }
+        None
+    }
+
+    /// The type that a value seems to have, and whether it is a list of these, without checking it. Only for what can
+    /// have lists in it.
+    fn shape(&self, expr: &ast::Expr) -> Option<(Ty, bool)> {
+        match &expr.kind {
+            ast::ExprKind::Variable(name) => match self.find_param(name) {
+                Some(param) => Some((param.ty, false)),
+                None => self.find_variable(name).map(|binding| (binding.ty, binding.is_list)),
+            },
+            ast::ExprKind::Field { object, field } => {
+                let (ty, _) = self.shape(object).filter(|(_, is_list)| !is_list)?;
+                self.field(ty, field).ok().map(|(_, field)| (field.ty, field.is_list))
+            }
+            ast::ExprKind::Item { list, .. } => match self.shape(list)? {
+                (ty, true) => Some((ty, false)),
+                (ty, false) => self.grid_item(ty).map(|item| (item, true)),
+            },
+            ast::ExprKind::Call(call) => {
+                if let Some(index) = self.find_struct(&call.name.text) {
+                    return Some((Ty::Struct(index), false));
+                }
+                if self.is_list_call(call) {
+                    return None;
+                }
+                let functions = self.functions.iter().rev().filter(|function| {
+                    function.name == call.name.text && function.types.len() >= call.args.len()
+                });
+                let returned =
+                    functions.filter_map(|function| function.returns.map(|ty| (ty, function.returns_list)));
+                let returned: Vec<(Ty, bool)> = returned.collect();
+                let with_lists = returned.iter().find(|(ty, is_list)| *is_list || self.has_lists(*ty));
+                with_lists.or(returned.first()).copied()
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this is a list, or a list of lists.
+    fn looks_like_list(&self, expr: &ast::Expr) -> bool {
+        matches!(expr.kind, ast::ExprKind::List(_))
+            || self.shape(expr).is_some_and(|(ty, is_list)| is_list || self.grid_item(ty).is_some())
+    }
+
+    fn looks_like_grid(&self, expr: &ast::Expr) -> bool {
+        self.shape(expr).is_some_and(|(ty, is_list)| !is_list && self.grid_item(ty).is_some())
+    }
+
     /// How to create this struct, as in `Point(x, y)`.
     fn example(&self, index: usize) -> String {
         let Struct { name, fields, .. } = &self.structs[index];
@@ -1066,6 +1457,9 @@ impl Checker<'_> {
 
     /// A struct as text, written like it is in a script.
     fn struct_text(&self, value: StructValue, ty: Ty, span: Span) -> Result<Expr> {
+        if self.grid_item(ty).is_some() {
+            return fail(span, "a list cannot be turned into text; go through its items");
+        }
         if self.has_lists(ty) {
             let message = format!(
                 "a `{}` has a list in it, so it cannot be turned into text; use its fields",
@@ -1087,6 +1481,10 @@ impl Checker<'_> {
                 add(texts, quote);
                 texts.push(quote.into());
             }
+            Ty::Enum(index) => {
+                add(texts, &format!("{}.", self.enums[index].name));
+                texts.push(String::new());
+            }
             Ty::Struct(index) => {
                 let Struct { name, fields, .. } = &self.structs[index];
                 add(texts, &format!("{name}("));
@@ -1107,6 +1505,7 @@ impl Checker<'_> {
                 match taken.kind {
                     TakenKind::Value => name,
                     TakenKind::List => name + "[]",
+                    TakenKind::Ref if self.grid_item(taken.ty).is_some() => name,
                     TakenKind::Ref => format!("ref {name}"),
                 }
             })
@@ -1114,9 +1513,12 @@ impl Checker<'_> {
         format!("{name}({})", types.join(", "))
     }
 
-    fn function(&mut self, function: &ast::Function) -> Result<()> {
+    /// Makes a function known, so that others can call it. Its body is checked later, unless it is `[stdcall]`.
+    fn declare_function(&mut self, function: &ast::Function) -> Result<FunctionId> {
         let name = &function.name;
-        check_reserved(name, &["__"])?;
+        if self.row_type.is_none() {
+            check_reserved(name, &["__"])?;
+        }
         if BUILT_IN.contains(&name.text.as_str()) {
             return fail(
                 name.span,
@@ -1131,8 +1533,9 @@ impl Checker<'_> {
         let mut params: Vec<Param> = Vec::new();
         let mut parts = Vec::new();
         let mut types: Vec<Taken> = Vec::new();
+        let mut defaults: Vec<Option<Operand>> = Vec::new();
         let mut places = Vec::new();
-        let outside = self.visible.len();
+        let (outside, bindings) = (self.visible.len(), self.bindings.len());
         for (index, param) in function.params.iter().enumerate() {
             // Scratch keeps arguments in a JavaScript object, which treats this name specially.
             if param.name.text == "__proto__" {
@@ -1142,26 +1545,36 @@ impl Checker<'_> {
                 return fail(param.name.span, format!("parameter `{}` already exists", param.name.text));
             }
             let (name, ty) = (param.name.text.clone(), self.resolve(&param.ty)?);
-            if function.stdcall && matches!(ty, Ty::Struct(_)) {
+            if function.stdcall && self.struct_index(ty).is_some() {
                 let message = "a [stdcall] function cannot take a struct; give it the fields one by one";
                 return fail(param.name.span, message);
             }
             let kind = match param {
                 ast::Param { is_list: true, .. } => TakenKind::List,
                 ast::Param { is_ref: true, .. } => TakenKind::Ref,
+                // Like other lists.
+                _ if self.grid_item(ty).is_some() => TakenKind::Ref,
                 _ => TakenKind::Value,
             };
             types.push(Taken { ty, kind });
+            defaults.push(self.default_argument(param, &function.params, ty, kind)?);
+            if defaults[..index].iter().any(Option::is_some) && param.default.is_none() {
+                let message = format!(
+                    "`{name}` needs a value to start from too, because a call can only leave out the last values"
+                );
+                return fail(param.name.span, message);
+            }
             if kind != TakenKind::Value {
                 let is_list = kind == TakenKind::List;
                 if is_list {
                     self.check_items(ty, param.ty.span().unwrap_or(param.name.span))?;
                 }
                 if function.stdcall {
-                    let what = if is_list { "take a list" } else { "change what it is given" };
+                    let takes_list = is_list || self.grid_item(ty).is_some();
+                    let what = if takes_list { "take a list" } else { "change what it is given" };
                     return fail(param.name.span, format!("a [stdcall] function cannot {what}"));
                 }
-                if is_list
+                if (is_list || self.grid_item(ty).is_some())
                     && index == 0
                     && LIST_FUNCTIONS.iter().any(|(built_in, _)| *built_in == function.name.text)
                 {
@@ -1179,36 +1592,30 @@ impl Checker<'_> {
             let start = parts.len();
             if self.has_lists(ty) {
                 let type_name = self.type_name(ty);
-                let message = if function.stdcall {
-                    format!("a [stdcall] function cannot take a `{type_name}`, because it has a list in it")
-                } else {
-                    format!(
-                        "a `{type_name}` has a list in it, which a function cannot get a copy of; take it as \
-                         `ref {type_name} {name}`"
-                    )
-                };
+                let message = format!(
+                    "a `{type_name}` has a list in it, which a function cannot get a copy of; take it as \
+                     `ref {type_name} {name}`"
+                );
                 return fail(param.name.span, message);
             }
             parts.extend(self.parts(&name, ty, false).into_iter().map(|part| (part.path, part.ty)));
             params.push(Param { name, ty, start });
         }
-        let returns = match &function.returns {
-            None => None,
-            Some(ty) => match self.resolve(ty)? {
-                Ty::Struct(_) if function.stdcall => {
-                    return fail(name.span, "a [stdcall] function cannot return a struct");
-                }
-                returned if self.has_lists(returned) => {
-                    let message = format!(
-                        "a function cannot return a `{0}`, because it has a list in it; it can take one with \
-                         `ref {0}`, and change that",
-                        self.type_name(returned)
-                    );
-                    return fail(ty.span().unwrap_or(name.span), message);
-                }
-                ty => Some(ty),
-            },
-        };
+        self.visible.truncate(outside);
+        let mut returns = None;
+        if let Some(ty) = &function.returns {
+            let span = ty.span().unwrap_or(name.span);
+            let ty = self.resolve(ty)?;
+            if function.returns_list {
+                self.check_items(ty, span)?;
+            }
+            if function.stdcall && (function.returns_list || matches!(ty, Ty::Struct(_))) {
+                let is_struct = !function.returns_list && self.struct_index(ty).is_some();
+                let what = if is_struct { "struct" } else { "list" };
+                return fail(name.span, format!("a [stdcall] function cannot return a {what}"));
+            }
+            returns = Some(ty);
+        }
         let signature = self.signature(&name.text, &types);
         // A script can hide functions of the library, so that it keeps working when the library gets new ones. That of a
         // sprite can also hide the ones of the stage.
@@ -1217,15 +1624,89 @@ impl Checker<'_> {
         if other.is_some_and(|other| (other.in_library, other.from_stage) == origin) {
             return fail(name.span, format!("function `{signature}` already exists"));
         }
+        let leaves_lists = function.returns_list || returns.is_some_and(|ty| self.has_lists(ty));
+        self.functions.push(Function {
+            name: name.text.clone(),
+            signature,
+            params: parts,
+            types,
+            defaults,
+            places,
+            instance: String::new(),
+            returns,
+            returns_list: function.returns_list,
+            results: returns.filter(|_| !leaves_lists).map_or(0, |ty| self.types(ty).len()),
+            body: FunctionBody::Block { statements: Vec::new() },
+            in_library: self.in_library,
+            from_stage: self.from_stage,
+            first_call: None,
+            used: false,
+            span: name.span,
+            sprite_only: None,
+            // The lists that it leaves belong to one script, so every script needs its own version.
+            pauses: leaves_lists,
+            no_refresh: function.no_refresh,
+            needs_refresh: None,
+            calls: BTreeSet::new(),
+            cycle: BTreeSet::new(),
+        });
+        let places = (bindings..self.bindings.len()).collect();
+        self.signatures.push(Signature { params, places, list: None });
+        if function.stdcall {
+            // Every call becomes this block, so what is in it has to be known.
+            self.body(function, id)?;
+        }
+        Ok(id)
+    }
 
+    /// What a parameter is if a call leaves it out.
+    fn default_argument(
+        &mut self,
+        param: &ast::Param,
+        params: &[ast::Param],
+        ty: Ty,
+        kind: TakenKind,
+    ) -> Result<Option<Operand>> {
+        let Some(default) = &param.default else { return Ok(None) };
+        if kind != TakenKind::Value {
+            let what = if param.is_ref { "`ref` parameter" } else { "list" };
+            return fail(default.span, format!("a {what} always needs a value in the call"));
+        }
+        if let ast::ExprKind::Variable(name) = &default.kind
+            && params.iter().any(|param| param.name.text == *name)
+        {
+            return fail(
+                default.span,
+                "this cannot use another parameter, because it is the same for every call",
+            );
+        }
+        match evaluate(&self.expect_any(default, ty)?) {
+            Some(value) => Ok(Some(value)),
+            None => fail(
+                default.span,
+                "this has to be a value that is known before anything runs, such as 0 or a constant",
+            ),
+        }
+    }
+
+    /// Checks the statements of a function that is declared already.
+    fn define_function(&mut self, function: &ast::Function, id: FunctionId) -> Result<()> {
+        if function.stdcall { Ok(()) } else { self.body(function, id) }
+    }
+
+    fn body(&mut self, function: &ast::Function, id: FunctionId) -> Result<()> {
+        let name = &function.name;
+        let outside = self.visible.len();
+        let Signature { params, places, .. } = &self.signatures[id.0];
+        self.visible.extend(places);
         self.current = Some(Current {
             id,
             name: name.text.clone(),
-            params,
-            returns,
+            params: params.clone(),
+            returns: self.functions[id.0].returns,
+            returns_list: function.returns_list,
             is_binding: function.stdcall,
             no_refresh: function.no_refresh,
-            calls_itself: false,
             sprite_only: None,
             list: None,
         });
@@ -1233,71 +1714,209 @@ impl Checker<'_> {
         self.pauses = false;
         self.needs_refresh = None;
         let names = self.names.len();
-        let mut registered = Function {
-            name: name.text.clone(),
-            signature,
-            params: parts,
-            types,
-            places,
-            instance: String::new(),
-            returns,
-            results: returns.map_or(0, |ty| self.types(ty).len()),
-            body: FunctionBody::Block { statements: Vec::new(), calls_itself: false },
-            in_library: self.in_library,
-            from_stage: self.from_stage,
-            first_call: None,
-            used: false,
-            span: name.span,
-            sprite_only: None,
-            pauses: false,
-            no_refresh: function.no_refresh,
-            needs_refresh: None,
-            calls: BTreeSet::new(),
-        };
         let body = if function.stdcall {
             let hook = self.binding(function)?;
             // Scripts know the function, and not the block behind it.
             self.needs_refresh = self.needs_refresh.take().map(|_| name.text.clone());
             FunctionBody::Binding(hook)
         } else {
-            // Registered before its body is checked, so that it can call itself.
-            self.functions.push(registered);
             let statements = self.block(&function.body)?;
-            registered = self.functions.pop().expect("it was just added");
-            if let Some(ty) = returns
+            if let Some(ty) = self.functions[id.0].returns
                 && !always_returns(&statements)
             {
-                let ty = self.type_name(ty);
+                let ty = self.returned_name(ty, function.returns_list);
                 return fail(
                     name.span,
                     format!("function `{}` can finish without returning a {ty}", name.text),
                 );
             }
-            let calls_itself = self.current.as_ref().is_some_and(|current| current.calls_itself);
-            if let Some(list) = self.current.as_ref().and_then(|current| current.list.as_ref())
-                && calls_itself
-            {
-                let message = format!(
-                    "`{}` calls itself, and every call would use the same `{}`; declare the list outside the \
-                     function",
-                    name.text, list.text
-                );
-                return fail(list.span, message);
-            }
-            FunctionBody::Block { statements, calls_itself }
+            FunctionBody::Block { statements }
         };
         for name in &mut self.names[names..] {
             (name.function, name.from_stage) = (Some(function.name.span), self.from_stage);
         }
-        let mut sprite_only = self.current.take().and_then(|current| current.sprite_only);
+        let Current { mut sprite_only, list, .. } = self.current.take().expect("it was set above");
         if function.stdcall {
             sprite_only = sprite_only.map(|_| name.text.clone());
         }
-        let calls = std::mem::take(&mut self.calls);
-        let needs_refresh = self.needs_refresh.take();
-        let pauses = self.pauses;
+        self.signatures[id.0].list = list;
         self.visible.truncate(outside);
-        self.functions.push(Function { body, sprite_only, pauses, needs_refresh, calls, ..registered });
+        let checked = &mut self.functions[id.0];
+        checked.body = body;
+        checked.sprite_only = sprite_only;
+        checked.pauses |= self.pauses;
+        checked.needs_refresh = self.needs_refresh.take();
+        checked.calls = std::mem::take(&mut self.calls);
+        Ok(())
+    }
+
+    /// The type that a function returns, for messages.
+    fn returned_name(&self, ty: Ty, is_list: bool) -> String {
+        self.type_name(ty) + if is_list { "[]" } else { "" }
+    }
+
+    /// Checks something that can only use the first `count` of the variables that are declared so far.
+    fn seeing<T>(&mut self, count: usize, check: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let later = self.visible.split_off(count);
+        let result = check(self);
+        self.visible.extend(later);
+        result
+    }
+
+    /// The same for something that can only use constants, such as what a field starts from.
+    fn seeing_constants<T>(&mut self, check: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let constants = self.visible.iter().copied().filter(|index| {
+            let Binding { constant, scope, .. } = &self.bindings[*index];
+            constant.is_some() && matches!(scope, Scope::Stage | Scope::TopLevel)
+        });
+        let constants = constants.collect();
+        let visible = std::mem::replace(&mut self.visible, constants);
+        let params = self.current.as_mut().map(|current| std::mem::take(&mut current.params));
+        let result = check(self);
+        self.visible = visible;
+        if let (Some(current), Some(params)) = (&mut self.current, params) {
+            current.params = params;
+        }
+        result
+    }
+
+    /// Checks what depends on what functions call, once all of them are known.
+    fn finish(&mut self) -> Result<()> {
+        let mut circle_of = vec![None; self.functions.len()];
+        for (index, circle) in order::circles(&self.functions).into_iter().enumerate() {
+            if circle.len() == 1 && !self.functions[circle[0]].calls.contains(&circle[0]) {
+                continue;
+            }
+            for &id in &circle {
+                circle_of[id] = Some(index);
+                // Scratch lets other scripts run whenever a custom block runs itself.
+                self.functions[id].pauses = true;
+            }
+            for &id in &circle {
+                let Some(list) = &self.signatures[id].list else { continue };
+                let Function { name, calls, .. } = &self.functions[id];
+                let other = calls.iter().find(|other| circle.contains(other)).expect("it is a circle");
+                let through = match calls.contains(&id) {
+                    true => String::new(),
+                    false => format!(" through `{}`", self.functions[*other].name),
+                };
+                let same = if list.text.is_empty() { "list here" } else { &format!("`{}`", list.text) };
+                let message = format!(
+                    "`{name}` calls itself{through}, and every call would use the same {same}; declare the list \
+                     outside the function"
+                );
+                return fail(list.span, message);
+            }
+        }
+        self.spread();
+        for Site { caller, function, places, span } in &self.sites {
+            let called = &self.functions[function.0];
+            let name = &called.name;
+            let reason = |cause: &String| match name == cause {
+                true => format!("`{name}`"),
+                false => format!("`{name}` uses `{cause}`, which"),
+            };
+            let Some(caller) = caller.map(|caller| caller.0) else {
+                if let Some(cause) = called.sprite_only.as_ref().filter(|_| self.is_stage) {
+                    return fail(*span, only_for_sprites(&reason(cause)));
+                }
+                continue;
+            };
+            if let Some(cause) = called.needs_refresh.as_ref().filter(|_| self.functions[caller].no_refresh) {
+                return fail(*span, would_freeze(&reason(cause)));
+            }
+            if circle_of[caller].is_none() || circle_of[caller] != circle_of[function.0] {
+                continue;
+            }
+            // There would have to be a custom block for each place that this could end up with.
+            let own = &self.functions[caller].places;
+            let is_own = |place: &Place| !place.is_item && own.iter().any(|own| own.parts == place.parts);
+            if caller != function.0 {
+                if !places.iter().all(is_own) {
+                    let message = format!(
+                        "`{}` and `{name}` call each other, so this can only pass on the lists and `ref` parameters \
+                         that `{}` was given",
+                        self.functions[caller].name, self.functions[caller].name
+                    );
+                    return fail(*span, message);
+                }
+            } else if !places.iter().all(is_own)
+                || !places.iter().map(|place| &place.parts).eq(own.iter().map(|place| &place.parts))
+            {
+                let message = format!(
+                    "`{name}` can only call itself with the lists and `ref` parameters that it was given, in the same \
+                     order"
+                );
+                return fail(*span, message);
+            }
+        }
+        self.check_copied_rows()
+    }
+
+    /// What is true for a function because of the ones that it calls.
+    fn spread(&mut self) {
+        loop {
+            let mut has_changed = false;
+            for index in 0..self.functions.len() {
+                for called in self.functions[index].calls.clone() {
+                    let Function { pauses, sprite_only, needs_refresh, .. } = self.functions[called].clone();
+                    let function = &mut self.functions[index];
+                    // Scripts know a `[stdcall]` function, and not what is in it.
+                    let is_binding = matches!(function.body, FunctionBody::Binding(_));
+                    let name = function.name.clone();
+                    let cause = |cause: String| if is_binding { name.clone() } else { cause };
+                    has_changed |= pauses && !function.pauses;
+                    function.pauses |= pauses;
+                    if let Some(found) = sprite_only.filter(|_| function.sprite_only.is_none()) {
+                        function.sprite_only = Some(cause(found));
+                        has_changed = true;
+                    }
+                    if let Some(found) = needs_refresh.filter(|_| function.needs_refresh.is_none()) {
+                        function.needs_refresh = Some(cause(found));
+                        has_changed = true;
+                    }
+                }
+            }
+            if !has_changed {
+                break;
+            }
+        }
+    }
+
+    /// Fails if a function changes the row of a list of lists that it only got a copy of.
+    fn check_copied_rows(&self) -> Result<()> {
+        if self.copied_rows.is_empty() {
+            return Ok(());
+        }
+        let mut changed = BTreeSet::new();
+        for function in &self.functions {
+            if let FunctionBody::Block { statements } = &function.body {
+                changed.extend(lost::written(statements));
+            }
+        }
+        loop {
+            let before = changed.len();
+            for Site { function, places, .. } in &self.sites {
+                for (own, given) in self.functions[function.0].places.iter().zip(places) {
+                    if own.parts.iter().any(|part| changed.contains(part)) {
+                        changed.extend(&given.parts);
+                    }
+                }
+            }
+            if changed.len() == before {
+                break;
+            }
+        }
+        for (function, place, span) in &self.copied_rows {
+            let Function { name, places, .. } = &self.functions[function.0];
+            if places[*place].parts.iter().any(|part| changed.contains(part)) {
+                let message = format!(
+                    "`{name}` changes the list that it is given, but this row is only a copy; put it in a variable \
+                     first, and set the row to that after the call"
+                );
+                return fail(*span, message);
+            }
+        }
         Ok(())
     }
 
@@ -1308,7 +1927,8 @@ impl Checker<'_> {
             return fail(statement.span, message);
         };
         // These values are part of the project, and are there before anything runs.
-        let checked = self.statement(statement)?;
+        let mut checked = Vec::new();
+        self.statement(statement, &mut checked)?;
         if let Some((kept, span)) = kept {
             let Binding { ty, is_list, parts, .. } = self.bindings.last().expect("it was just declared");
             if *kept == Kept::Cloud {
@@ -1316,36 +1936,49 @@ impl Checker<'_> {
             }
             parts.iter().for_each(|id| self.variables[id.0].kept = Some(*kept));
         }
+        let unknown = || {
+            fail(
+                value.span,
+                "a variable outside an `on` block has to start from a value that is known before anything runs, such \
+                 as 0 or a constant; set it to this in `on started { }`",
+            )
+        };
+        let values = |ids: Vec<VarId>, value: Operand| -> Vec<(VarId, Initial)> {
+            ids.into_iter().zip(single_values(value).into_iter().map(Initial::Value)).collect()
+        };
+        let Ok([checked]) = <[Stmt; 1]>::try_from(checked) else { return unknown() };
         match checked {
-            Stmt::Set(ids, checked, _) if is_written_out(&checked) => {
-                Ok(ids.into_iter().zip(single_values(checked).into_iter().map(Initial::Value)).collect())
-            }
-            Stmt::Store(stored) if stored.iter().all(|stored| stored.value.is_written_out()) => {
-                let initial = stored.into_iter().flat_map(|Stored { ids, value }| match value {
-                    Source::Value(value) => {
-                        ids.into_iter().zip(single_values(value).into_iter().map(Initial::Value)).collect()
+            Stmt::Set(ids, checked, _) => match evaluate(&checked) {
+                Some(value) => Ok(values(ids, value)),
+                None => unknown(),
+            },
+            Stmt::Store(stored) => {
+                let mut initial = Vec::new();
+                for Stored { ids, value } in stored {
+                    match value.known() {
+                        Some(Source::Value(value)) => initial.extend(values(ids, value)),
+                        Some(Source::Items(items)) => initial.extend(initial_lists(ids, items)),
+                        _ => return unknown(),
                     }
-                    Source::Items(items) => initial_lists(ids, items),
-                    Source::List(_) => unreachable!("not written out"),
-                });
-                Ok(initial.collect())
+                }
+                Ok(initial)
             }
             Stmt::Fill(ids, items) => {
                 let ast::ExprKind::List(written) = &value.kind else { unreachable!("only a list fills one") };
-                match items.iter().position(|item| !is_written_out(item)) {
-                    None => Ok(initial_lists(ids, items)),
-                    Some(index) => fail(
-                        written[index].span,
-                        "the items of a list outside an `on` block have to be written out, such as 0 or \"\"; \
-                         add this one in `on started { }`",
-                    ),
+                let mut known = Vec::new();
+                for (item, written) in items.iter().zip(written) {
+                    let Some(item) = evaluate(item) else {
+                        return fail(
+                            written.span,
+                            "the items of a list outside an `on` block have to be known before anything runs, such as \
+                             0 or a constant; add this one in `on started { }`",
+                        );
+                    };
+                    known.push(item);
                 }
+                Ok(initial_lists(ids, known))
             }
-            _ => fail(
-                value.span,
-                "a variable outside an `on` block has to start from a written-out value, such as 0 or \"\"; \
-                 set it to this in `on started { }`",
-            ),
+            _ => unknown(),
         }
     }
 
@@ -1384,7 +2017,7 @@ impl Checker<'_> {
     /// Declares the values that come with a message, which are variables of the `on` block.
     fn event_params(&mut self, event: &ast::Event) -> Result<Vec<VarId>> {
         let mut ids = Vec::new();
-        for ast::Param { name, ty, is_list, is_ref } in &event.params {
+        for ast::Param { name, ty, is_list, is_ref, .. } in &event.params {
             check_reserved(name, &["__", "id_"])?;
             if let Some(other) = self.find_variable(&name.text) {
                 let shared = if other.scope == Scope::Stage { SHARED_BY_STAGE } else { "" };
@@ -1405,8 +2038,21 @@ impl Checker<'_> {
     }
 
     fn message_value(&self, ty: Ty) -> MessageValue {
-        let parts = self.parts("", ty, false).into_iter().map(|part| (part.path, part.ty));
-        MessageValue { ty: self.type_name(ty), parts: parts.collect() }
+        let mut parts: Vec<(String, Type)> =
+            self.parts("", ty, false).into_iter().map(|part| (part.path, part.ty)).collect();
+        // Two enums with the same name can have different values.
+        self.add_enums(ty, &mut parts);
+        MessageValue { ty: self.type_name(ty), parts }
+    }
+
+    fn add_enums(&self, ty: Ty, parts: &mut Vec<(String, Type)>) {
+        match ty {
+            Ty::One(_) => {}
+            Ty::Enum(index) => parts.push((self.enums[index].values.join(", "), Type::Str)),
+            Ty::Struct(index) => {
+                self.structs[index].fields.iter().for_each(|field| self.add_enums(field.ty, parts));
+            }
+        }
     }
 
     fn event_kind(&mut self, event: &ast::Event) -> Result<Event> {
@@ -1450,7 +2096,8 @@ impl Checker<'_> {
             return fail(*span, format!("`on {name}` needs one value, as in `on {name}({example})`"));
         };
         if matches!(name.as_str(), "timer_above" | "loudness_above") {
-            let ast::ExprKind::Number(number) = arg.kind else {
+            let (value, _) = self.value(arg)?;
+            let Some(Operand::One(Expr::Number(number))) = evaluate(&value) else {
                 return fail(arg.span, format!("this has to be a number, as in `on {name}({example})`"));
             };
             return Ok(match name.as_str() {
@@ -1458,8 +2105,12 @@ impl Checker<'_> {
                 _ => Event::LoudnessAbove(number),
             });
         }
-        let ast::ExprKind::Text(text) = &arg.kind else {
-            return fail(arg.span, format!("this has to be written out, as in `on {name}({example})`"));
+        let (value, ty) = self.value(arg)?;
+        let (Some(Operand::One(Expr::Text(text))), Ty::One(Type::Str)) = (evaluate(&value), ty) else {
+            let message = format!(
+                "this has to be a text that is known before anything runs, as in `on {name}({example})`"
+            );
+            return fail(arg.span, message);
         };
         Ok(match name.as_str() {
             "key_pressed" => {
@@ -1539,7 +2190,7 @@ impl Checker<'_> {
         } else if self.is_stage {
             let subject =
                 if name == cause { format!("`{name}`") } else { format!("`{name}` uses `{cause}`, which") };
-            return fail(span, format!("{subject} only works in the script of a sprite, not of the stage"));
+            return fail(span, only_for_sprites(&subject));
         }
         Ok(())
     }
@@ -1550,11 +2201,7 @@ impl Checker<'_> {
         if self.current.as_ref().is_some_and(|function| function.no_refresh) {
             let subject =
                 if name == cause { format!("`{name}`") } else { format!("`{name}` uses `{cause}`, which") };
-            let message = format!(
-                "{subject} cannot be used in a [no_refresh] function, because the whole project would freeze while \
-                 it waits"
-            );
-            return fail(span, message);
+            return fail(span, would_freeze(&subject));
         }
         self.needs_refresh.get_or_insert_with(|| cause.into());
         Ok(())
@@ -1589,19 +2236,71 @@ impl Checker<'_> {
     /// The statements of a block. Variables declared in it stop existing at its end.
     fn block(&mut self, statements: &[ast::Stmt]) -> Result<Vec<Stmt>> {
         let outside = self.visible.len();
-        let checked = statements.iter().map(|statement| self.statement(statement)).collect();
+        let mut checked = Vec::new();
+        for statement in statements {
+            self.statement(statement, &mut checked)?;
+        }
         self.visible.truncate(outside);
-        checked
+        Ok(checked)
     }
 
-    fn statement(&mut self, statement: &ast::Stmt) -> Result<Stmt> {
+    /// Adds what a statement turns into, which can be several of them.
+    fn statement(&mut self, statement: &ast::Stmt, out: &mut Vec<Stmt>) -> Result<()> {
+        let before = std::mem::take(&mut self.before);
+        let temporaries = std::mem::take(&mut self.temporaries);
+        let mut checked = Vec::new();
+        self.own_statement(statement, &mut checked)?;
+        out.append(&mut self.before);
+        out.append(&mut checked);
+        (self.before, self.temporaries) = (before, temporaries);
+        Ok(())
+    }
+
+    /// The same for one that has to stay a single statement.
+    fn single_statement(&mut self, statement: &ast::Stmt) -> Result<Stmt> {
+        let mut checked = Vec::new();
+        self.statement(statement, &mut checked)?;
+        Ok(match <[Stmt; 1]>::try_from(checked) {
+            Ok([statement]) => statement,
+            Err(statements) => Stmt::If(Expr::Bool(true), statements, Vec::new()),
+        })
+    }
+
+    /// Fails if no variable with this name can be declared here. Returns where it belongs.
+    fn new_name(&self, name: &ast::Name) -> Result<Scope> {
+        check_reserved(name, &["__", "id_"])?;
+        if self.find_param(&name.text).is_some() {
+            return fail(name.span, format!("variable `{}` already exists", name.text));
+        }
+        let scope = self.scope();
+        let is_taken = |other: &Scope| *other == scope || matches!(other, Scope::Placeholder(_));
+        // A function can hide variables from outside it, so that it does not have to know about them.
+        let other = self.find_variable(&name.text).map(|binding| binding.scope);
+        if let Some(other) = other.filter(|other| self.current.is_none() || is_taken(other)) {
+            let mut message = format!("variable `{}` already exists", name.text);
+            if other == Scope::Stage {
+                message += SHARED_BY_STAGE;
+            }
+            return fail(name.span, message);
+        }
+        Ok(scope)
+    }
+
+    /// Notes that the current function has a list of its own, which goes wrong if it calls itself.
+    fn note_list(&mut self, name: &ast::Name) {
+        if let Some(function) = &mut self.current {
+            function.list.get_or_insert_with(|| name.clone());
+        }
+    }
+
+    fn own_statement(&mut self, statement: &ast::Stmt, out: &mut Vec<Stmt>) -> Result<()> {
         use ast::StmtKind;
         if let StmtKind::Call(call) = &statement.kind
             && self.find_struct(&call.name.text).is_none()
         {
             self.check_labels(call)?;
         }
-        Ok(match &statement.kind {
+        let checked = match &statement.kind {
             StmtKind::Declare { name, ty, is_list, value, kept } => {
                 if let Some((kept, span)) = kept
                     && self.scope() != Scope::TopLevel
@@ -1611,60 +2310,44 @@ impl Checker<'_> {
                     );
                     return fail(*span, message);
                 }
-                check_reserved(name, &["__", "id_"])?;
-                if self.find_param(&name.text).is_some() {
-                    return fail(name.span, format!("variable `{}` already exists", name.text));
-                }
-                let scope = self.scope();
-                let is_taken = |other: &Scope| *other == scope || matches!(other, Scope::Placeholder(_));
-                // A function can hide variables from outside it, so that it does not have to know about them.
-                let other = self.find_variable(&name.text).map(|binding| binding.scope);
-                if let Some(other) = other.filter(|other| self.current.is_none() || is_taken(other)) {
-                    let mut message = format!("variable `{}` already exists", name.text);
-                    if other == Scope::Stage {
-                        message += SHARED_BY_STAGE;
-                    }
-                    return fail(name.span, message);
-                }
+                let scope = self.new_name(name)?;
                 let ty = ty.as_ref().map(|ty| self.resolve(ty)).transpose()?;
                 // Checked before the name exists, so that a variable cannot be used in its own declaration.
-                if let ast::ExprKind::List(items) = &value.kind {
-                    let (items, ty) = self.list(name, ty, *is_list, items, value.span)?;
-                    if let Some(function) = &mut self.current {
-                        function.list.get_or_insert_with(|| name.clone());
-                    }
-                    return Ok(Stmt::Fill(self.declare(&name.text, ty, true, scope), items));
+                if let Some((stored, ty, is_list)) = self.whole(name, ty, *is_list, value)? {
+                    out.extend(self.declare_whole(name, ty, is_list, scope, stored));
+                    return Ok(());
                 }
-                if let Some(ty) = ty.filter(|_| *is_list) {
-                    self.check_items(ty, name.span)?;
-                    let message =
-                        "expected a list, such as `[]` or `[1, 2]`; to copy a list, add its items one by one";
-                    return fail(value.span, message);
-                }
-                let created = match &value.kind {
-                    ast::ExprKind::Call(call) => self.find_struct(&call.name.text).map(Ty::Struct),
-                    _ => None,
-                };
-                let (value, ty) = match ty.or(created.filter(|ty| self.has_lists(*ty))) {
-                    Some(ty) if self.has_lists(ty) => {
-                        let mut stored = Vec::new();
-                        self.store(value, ty, 0, &mut stored)?;
-                        return Ok(self.declare_with_lists(name, ty, scope, stored));
-                    }
+                let (value, ty) = match ty {
                     Some(ty) => (self.declared_value(name, ty, value)?, ty),
-                    None => match self.value(value)? {
-                        (Operand::Struct(StructValue::Variables(ids)), ty) if self.has_lists(ty) => {
-                            let mut stored = Vec::new();
-                            self.copy(&ids, ty, 0, &mut stored);
-                            return Ok(self.declare_with_lists(name, ty, scope, stored));
-                        }
-                        other => other,
-                    },
+                    None => self.value(value)?,
                 };
                 Stmt::Set(self.declare(&name.text, ty, false, scope), value, None)
             }
-            StmtKind::Assign { place: ast::Place { path, index: Some(index), fields }, op, value } => {
-                self.assign_item(path, index, fields, *op, value)?
+            StmtKind::Constant { name, ty, is_list, value } => {
+                let scope = self.new_name(name)?;
+                let ty = ty.as_ref().map(|ty| self.resolve(ty)).transpose()?;
+                let holds_lists = ty.is_some_and(|ty| self.has_lists(ty))
+                    || self.looks_like_list(value)
+                    || self.shape(value).is_some_and(|(ty, _)| self.has_lists(ty));
+                if *is_list || holds_lists {
+                    let message =
+                        "a constant cannot have a list in it; use a variable, which starts from the list";
+                    return fail(value.span, message);
+                }
+                let (checked, ty) = match ty {
+                    Some(ty) => (self.declared_value(name, ty, value)?, ty),
+                    None => self.value(value)?,
+                };
+                let Some(checked) = evaluate(&checked) else {
+                    let message = "a constant needs a value that is known before anything runs, such as 5 or \
+                                   `2 * SPEED`; use `let` for a variable";
+                    return fail(value.span, message);
+                };
+                self.declare_constant(&name.text, ty, checked, scope);
+                return Ok(());
+            }
+            StmtKind::Assign { place: place @ ast::Place { index: Some(index), .. }, op, value } => {
+                self.assign_item(place, index, *op, value)?
             }
             StmtKind::Assign { place: ast::Place { path, index: None, .. }, op, value } => {
                 let ast::Path { name, fields } = path;
@@ -1681,9 +2364,15 @@ impl Checker<'_> {
                     }
                     return fail(name.span, message);
                 }
-                if let Some(ListAt { used, .. }) = self.list_at(path) {
+                if let Some(ListAt { lists, ty, used }) = self.list_at(path) {
+                    if used == fields.len() && op.is_none() {
+                        let mut stored = Vec::new();
+                        self.store_list(value, ty, 0, &mut stored)?;
+                        out.push(store_in(&lists, stored));
+                        return Ok(());
+                    }
                     let message = format!(
-                        "`{0}` is a list; change one item with `{0}[0]{1} = ...`, or use `clear({0})` and `add({0}, ...)`",
+                        "`{0}` is a list; change one item with `{0}[0]{1} = ...`, or use `add({0}, ...)`",
                         path.text(used),
                         ast::fields_text(&fields[used..])
                     );
@@ -1692,6 +2381,13 @@ impl Checker<'_> {
                 let Some(binding) = self.find_variable(&name.text) else {
                     return fail(name.span, self.missing_variable(&name.text));
                 };
+                if binding.constant.is_some() {
+                    let message = format!(
+                        "`{0}` is a constant, so it cannot change; declare it with `let {0}`",
+                        name.text
+                    );
+                    return fail(name.span, message);
+                }
                 let (range, ty) = self.fields(binding.ty, fields)?;
                 let variables = binding.parts[range].to_vec();
                 let changed = fields.last().map(|field| name.span.to(field.span));
@@ -1699,16 +2395,20 @@ impl Checker<'_> {
                     if self.has_lists(ty) {
                         let mut stored = Vec::new();
                         self.store(value, ty, 0, &mut stored)?;
-                        return Ok(store_in(&variables, stored));
+                        out.push(store_in(&variables, stored));
+                        return Ok(());
                     }
-                    return Ok(Stmt::Set(variables, self.expect_any(value, ty)?, changed));
+                    let value = self.expect_any(value, ty)?;
+                    out.push(Stmt::Set(variables, value, changed));
+                    return Ok(());
                 };
                 let (variable, shown) = (variables[0], path.text(fields.len()));
                 if (op, ty) == (&BinaryOp::Add, Ty::One(Type::Str)) {
                     let added = self.added_text(value, &shown)?;
                     let current = Box::new(Expr::Variable(variable));
                     let joined = Expr::Join(current, Box::new(added));
-                    return Ok(Stmt::Set(variables, Operand::One(joined), changed));
+                    out.push(Stmt::Set(variables, Operand::One(joined), changed));
+                    return Ok(());
                 }
                 self.check_changes_number(ty, name.span, &shown)?;
                 match (op, self.expect(value, Type::Num)?) {
@@ -1744,8 +2444,8 @@ impl Checker<'_> {
                 return fail(call.name.span, format!("the value of `{}` is not used", call.name.text));
             }
             StmtKind::Call(call) => match self.call(call)? {
-                (Callee::Function(id), args, places) => {
-                    let function = &self.functions[id.0];
+                Callee::Function(checked) => {
+                    let function = &self.functions[checked.function.0];
                     let only_gives_value =
                         matches!(function.body, FunctionBody::Binding(_)) || function.is_text_search();
                     if function.returns.is_some() && only_gives_value {
@@ -1754,16 +2454,21 @@ impl Checker<'_> {
                             format!("the value of `{}` is not used", call.name.text),
                         );
                     }
-                    Stmt::Call(Call { function: id, args, places, span: call.name.span })
+                    if !self.from_stage {
+                        self.statement_calls.insert(call.name.span.start);
+                    }
+                    Stmt::Call(checked)
                 }
-                (Callee::Hook(_), ..) if call.name.text != HOOK_VOID => {
+                Callee::Hook(_) if call.name.text != HOOK_VOID => {
                     return fail(call.name.span, format!("the value of `{}` is not used", call.name.text));
                 }
-                (Callee::Hook(hook), ..) => Stmt::Hook(hook),
+                Callee::Hook(hook) => Stmt::Hook(hook),
             },
             StmtKind::Break => Stmt::Break,
             StmtKind::Continue => Stmt::Continue,
-            StmtKind::Return(value) => Stmt::Return(self.return_value(value.as_ref(), statement.span)?),
+            StmtKind::Return(value) => {
+                Stmt::Return(self.return_value(value.as_ref(), statement.span, out)?)
+            }
             StmtKind::If { condition, body, otherwise } => {
                 Stmt::If(self.expect(condition, Type::Bool)?, self.block(body)?, self.block(otherwise)?)
             }
@@ -1775,44 +2480,281 @@ impl Checker<'_> {
                 self.pauses = true;
                 // The variable is there for the whole loop, but not after it.
                 let outside = self.visible.len();
-                let start = Box::new(self.statement(start)?);
+                self.statement(start, out)?;
+                let start =
+                    Box::new(out.pop().unwrap_or(Stmt::If(Expr::Bool(false), Vec::new(), Vec::new())));
                 let checked = Stmt::For {
                     start,
                     is_own: self.visible.len() > outside,
                     condition: self.expect(condition, Type::Bool)?,
-                    step: Box::new(self.statement(step)?),
+                    step: Box::new(self.single_statement(step)?),
                     body: self.block(body)?,
                 };
                 self.visible.truncate(outside);
                 checked
             }
+            StmtKind::ForEach { name, ty, is_list, list, body } => {
+                self.pauses = true;
+                let outside = self.visible.len();
+                self.for_each(name, ty.as_ref().map(|ty| (ty, *is_list)), list, body, out)?;
+                self.visible.truncate(outside);
+                return Ok(());
+            }
+            StmtKind::Repeat { count, body, has_break } => {
+                self.pauses = true;
+                let outside = self.visible.len();
+                let rounds = self.expect(count, Type::Num)?;
+                let rounds = known(&rounds).unwrap_or(rounds);
+                let checked = if *has_break {
+                    self.counted_down(rounds, body)?
+                } else {
+                    Stmt::Repeat(rounds, self.block(body)?)
+                };
+                self.visible.truncate(outside);
+                checked
+            }
+            StmtKind::Switch { value, cases, otherwise } => {
+                let outside = self.visible.len();
+                self.switch(value, cases, otherwise, out)?;
+                self.visible.truncate(outside);
+                return Ok(());
+            }
+        };
+        out.push(checked);
+        Ok(())
+    }
+
+    /// `repeat (count) { }` with a `break` in it, which Scratch's own block for this has no room for.
+    fn counted_down(&mut self, rounds: Expr, body: &[ast::Stmt]) -> Result<Stmt> {
+        let left = self.declare("rounds left", Ty::One(Type::Num), false, self.scope())[0];
+        // Scratch rounds the number, and halves go up.
+        let last = Box::new(Expr::Number(0.5));
+        Ok(Stmt::For {
+            start: Box::new(Stmt::Set(vec![left], Operand::One(rounds), None)),
+            condition: Expr::Binary(BinaryOp::GreaterEqual, Box::new(Expr::Variable(left)), last),
+            step: Box::new(Stmt::Change(left, Expr::Number(-1.0), None)),
+            body: self.block(body)?,
+            is_own: true,
         })
     }
 
-    /// `list[index] = value`, or with an operator. `fields` are the names behind the `]`.
+    /// `for (let name in list) { body }`. `ty` is the type in front of the name, and whether it is a list of these.
+    fn for_each(
+        &mut self,
+        name: &ast::Name,
+        ty: Option<(&ast::TypeName, bool)>,
+        list: &ast::Expr,
+        body: &[ast::Stmt],
+        out: &mut Vec<Stmt>,
+    ) -> Result<()> {
+        if !self.looks_like_list(list) {
+            // For the error if it has one of its own.
+            let (_, found) = self.value(list)?;
+            let mut message = format!("expected a list to go through, found {}", self.type_name(found));
+            if found == Ty::One(Type::Str) {
+                message += "; for the letters of a text, use `letter_of(i, ...)` in \
+                            `for (let i = 1; i <= length(...); i++) { }`";
+            }
+            return fail(list.span, message);
+        }
+        let scope = self.new_name(name)?;
+        let path = list.path();
+        let known = path.as_ref().and_then(|path| match self.list_at(path) {
+            Some(ListAt { lists, ty, .. }) => Some((lists, ty, true)),
+            None => {
+                let (Grid { mut items, ends, item }, _) = self.grid_at(path)?;
+                items.push(ends);
+                Some((items, item, false))
+            }
+        });
+        // `item` is the type of its items, which are lists if it is not a list of plain values.
+        let (ids, item, is_flat) = match known {
+            Some(known) => known,
+            None => {
+                let hidden = ast::Name { text: format!("{} list", name.text), span: list.span };
+                let nameless = ast::Name { text: String::new(), span: list.span };
+                self.note_list(&nameless);
+                let Some((stored, ty, is_list)) = self.whole(&nameless, None, false, list)? else {
+                    unreachable!("it looks like a list")
+                };
+                let declared = self.declare_whole(&hidden, ty, is_list, scope, stored);
+                out.append(&mut self.before);
+                out.extend(declared);
+                let ids = self.bindings.last().expect("it was just declared").parts.clone();
+                (ids, if is_list { ty } else { self.grid_item(ty).expect("it has lists in it") }, is_list)
+            }
+        };
+        if let Some((written, is_list)) = ty {
+            let ty = self.resolve(written)?;
+            if (ty, is_list) != (item, !is_flat) {
+                let expected = self.returned_name(item, !is_flat);
+                let found = self.returned_name(ty, is_list);
+                let message =
+                    format!("the items are {expected}, and not {found}; write `{expected} {}`", name.text);
+                return fail(written.span().unwrap_or(name.span), message);
+            }
+        }
+        let number = self.declare(&format!("{} number", name.text), Ty::One(Type::Num), false, scope)[0];
+        let index = Box::new(Expr::Variable(number));
+        let last = *ids.last().expect("there is one");
+        let mut statements = Vec::new();
+        if is_flat {
+            let value = item_of(&ids, index.clone(), item);
+            statements.push(Stmt::Set(self.declare(&name.text, item, false, scope), value, None));
+        } else {
+            let grid = split_grid(item, &ids);
+            self.note_list(name);
+            let row = self.declare(&name.text, item, true, scope);
+            let args = vec![RowArg::Value(Operand::One(*index.clone())), RowArg::List(row)];
+            statements.push(self.row_call("copy_row", &grid, args, list.span));
+        }
+        statements.append(&mut self.block(body)?);
+        out.push(Stmt::For {
+            start: Box::new(Stmt::Set(vec![number], Operand::One(Expr::Number(0.0)), None)),
+            condition: Expr::Binary(BinaryOp::Less, index, Box::new(Expr::Length(last))),
+            step: Box::new(Stmt::Change(number, Expr::Number(1.0), None)),
+            body: statements,
+            is_own: true,
+        });
+        Ok(())
+    }
+
+    /// A `switch`, as an `if` for each `case`.
+    fn switch(
+        &mut self,
+        value: &ast::Expr,
+        cases: &[ast::Case],
+        otherwise: &[ast::Stmt],
+        out: &mut Vec<Stmt>,
+    ) -> Result<()> {
+        if self.looks_like_list(value) {
+            return fail(value.span, "a list cannot be compared, so `switch` cannot take one");
+        }
+        let (mut operand, ty) = self.value(value)?;
+        let mut checked = Vec::new();
+        let mut known: Vec<Vec<Expr>> = Vec::new();
+        let mut are_known = true;
+        for case in cases {
+            let mut values = Vec::new();
+            for case in &case.values {
+                let (value, ty) = self.value(case)?;
+                match evaluate(&value) {
+                    Some(value) => {
+                        let single = single_values(value);
+                        if known.iter().any(|other| are_same(other, &single)) {
+                            return fail(case.span, "there is a `case` for this already");
+                        }
+                        known.push(single);
+                    }
+                    None => are_known = false,
+                }
+                values.push((case, value, ty));
+            }
+            checked.push(values);
+        }
+        let is_simple = matches!(
+            operand,
+            Operand::One(Expr::Variable(_) | Expr::Param(_))
+                | Operand::Struct(StructValue::Variables(_) | StructValue::Params(_))
+        );
+        if !(is_simple && are_known) && !self.has_lists(ty) {
+            // It is only worked out once.
+            let ids = self.declare("switch value", ty, false, self.scope());
+            out.append(&mut self.before);
+            out.push(Stmt::Set(ids.clone(), operand, None));
+            operand = variables(&ids, ty);
+        }
+        let mut branches = Vec::new();
+        for (values, case) in checked.into_iter().zip(cases) {
+            let mut condition = None;
+            for (written, case, case_ty) in values {
+                let left = (operand.clone(), ty);
+                let same = self.same(BinaryOp::Equal, (value, left), (written, (case, case_ty)))?;
+                condition = Some(match condition {
+                    None => same,
+                    Some(other) => Expr::Binary(BinaryOp::Or, Box::new(other), Box::new(same)),
+                });
+            }
+            branches.push((condition.expect("the parser wants a value"), self.block(&case.body)?));
+        }
+        let mut rest = self.block(otherwise)?;
+        // If there is a `case` for each value of an enum, it has to be one of them.
+        if let Ty::Enum(index) = ty
+            && otherwise.is_empty()
+            && known.len() == self.enums[index].values.len()
+            && are_known
+        {
+            (_, rest) = branches.pop().expect("there is one for each value");
+        }
+        for (condition, body) in branches.into_iter().rev() {
+            rest = vec![Stmt::If(condition, body, rest)];
+        }
+        out.append(&mut rest);
+        Ok(())
+    }
+
+    /// `list[index] = value` or `list[index][column] = value`, or with an operator.
     fn assign_item(
         &mut self,
-        list: &ast::Path,
+        place: &ast::Place,
         index: &ast::Expr,
-        fields: &[ast::Name],
         op: Option<BinaryOp>,
         value: &ast::Expr,
     ) -> Result<Stmt> {
-        let (lists, ty) = self.list_variable(list)?;
+        let ast::Place { path: list, column, fields, .. } = place;
+        let name = list.text(list.fields.len());
+        let (lists, ty, index) = match (self.grid_at(list), column) {
+            (Some((_, used)), _) if used < list.fields.len() => {
+                return fail(list.span(), item_first(&list.text(used), &list.fields[used..]));
+            }
+            (Some((grid, _)), None) => {
+                if let Some(field) = fields.first() {
+                    return fail(field.span, item_first(&format!("{name}[...]"), fields));
+                }
+                if op.is_some() {
+                    let message = format!(
+                        "`{name}[...]` is a list; change one item with `{name}[0][0] = ...`, or use \
+                         `add({name}[0], ...)`"
+                    );
+                    return fail(list.span(), message);
+                }
+                let index = self.list_index(&name, index)?;
+                let row = self.held_list(value, grid.item)?;
+                let args = vec![RowArg::Value(Operand::One(index)), RowArg::List(row.ids)];
+                return Ok(self.row_call("replace_row", &grid, args, list.span()));
+            }
+            (Some((grid, _)), Some(column)) => {
+                let index = self.cell(&grid, &name, index, column)?;
+                (grid.items, grid.item, index)
+            }
+            (None, column) => {
+                let (lists, ty) = self.list_variable(list)?;
+                if let Some(column) = column {
+                    return fail(list.span().to(column.span), self.no_list(&format!("{name}[...]"), ty));
+                }
+                (lists, ty, self.list_index(&name, index)?)
+            }
+        };
         let (range, ty) = self.fields(ty, fields)?;
         let lists = lists[range].to_vec();
         let Some(op) = op else {
-            let index = self.list_index(list, index)?;
             return Ok(Stmt::Replace(lists, index, self.expect_any(value, ty)?));
         };
-        let item = format!("{}[...]{}", list.text(list.fields.len()), ast::fields_text(fields));
+        let column = if column.is_some() { "[...]" } else { "" };
+        let item = format!("{name}[...]{column}{}", ast::fields_text(fields));
         let adds_text = (op, ty) == (BinaryOp::Add, Ty::One(Type::Str));
         if !adds_text {
             self.check_changes_number(ty, list.span(), &item)?;
         }
-        let index = self.list_index(list, index)?;
         let value = if adds_text { self.added_text(value, &item)? } else { self.expect(value, Type::Num)? };
         Ok(Stmt::Update(lists[0], index, op, value))
+    }
+
+    /// The index of an item among the ones of all rows. `name` is the list of lists.
+    fn cell(&mut self, grid: &Grid, name: &str, row: &ast::Expr, column: &ast::Expr) -> Result<Expr> {
+        let row = self.list_index(name, row)?;
+        let column = self.list_index(&format!("{name}[...]"), column)?;
+        Ok(Expr::Cell(grid.ends, Box::new(row), Box::new(column)))
     }
 
     /// Fails if a variable or item that is changed with `-=` or the like does not hold a number.
@@ -1824,21 +2766,423 @@ impl Checker<'_> {
         fail(span, format!("only a num can be changed like this, but `{name}` is a {ty}"))
     }
 
-    fn return_value(&mut self, value: Option<&ast::Expr>, statement: Span) -> Result<Option<Operand>> {
-        let Some(function) = &self.current else {
+    /// What a `return` returns. Lists go into `out` instead, which leaves them where the call finds them.
+    fn return_value(
+        &mut self,
+        value: Option<&ast::Expr>,
+        statement: Span,
+        out: &mut Vec<Stmt>,
+    ) -> Result<Option<Operand>> {
+        let Some(Current { name, returns, returns_list, .. }) = &self.current else {
             return match value {
                 Some(value) => fail(value.span, "cannot return a value outside a function"),
                 None => Ok(None),
             };
         };
-        match (value, function.returns) {
+        let returns_list = *returns_list;
+        match (value, *returns) {
             (None, None) => Ok(None),
             (None, Some(ty)) => {
-                fail(statement, format!("`{}` must return a {}", function.name, self.type_name(ty)))
+                let ty = self.returned_name(ty, returns_list);
+                fail(statement, format!("`{name}` must return a {ty}"))
             }
-            (Some(value), None) => fail(value.span, format!("`{}` does not return a value", function.name)),
+            (Some(value), None) => fail(value.span, format!("`{name}` does not return a value")),
+            (Some(value), Some(ty)) if returns_list || self.has_lists(ty) => {
+                let mut stored = Vec::new();
+                if returns_list {
+                    self.store_list(value, ty, 0, &mut stored)?;
+                } else {
+                    self.store(value, ty, 0, &mut stored)?;
+                }
+                let ids = self.returned(ty, returns_list);
+                // Whatever another function has just returned is there already.
+                let is_there = stored.iter().all(|(range, source)| match source {
+                    Source::List(lists) => ids[range.clone()] == lists[..],
+                    Source::Value(Operand::One(Expr::Variable(id))) => ids[range.start] == *id,
+                    Source::Value(Operand::Struct(StructValue::Variables(from))) => {
+                        ids[range.clone()] == from[..]
+                    }
+                    _ => false,
+                });
+                if !is_there {
+                    out.push(store_in(&ids, stored));
+                }
+                Ok(None)
+            }
             (Some(value), Some(ty)) => self.expect_any(value, ty).map(Some),
         }
+    }
+
+    /// Where functions leave a list, or a struct with lists in it, that they return.
+    fn returned(&mut self, ty: Ty, is_list: bool) -> Vec<VarId> {
+        let name = format!("returned {}", self.returned_name(ty, is_list));
+        let parts = self.parts(&name, ty, is_list);
+        let ids = parts
+            .into_iter()
+            .map(|part| self.scratch_variable(&part.path, part.ty, part.is_list, Scope::Returned));
+        ids.collect()
+    }
+
+    /// Variables or lists that only exist for the current statement.
+    fn temporary(&mut self, ty: Ty, is_list: bool, span: Span) -> Vec<VarId> {
+        self.temporaries += 1;
+        self.note_list(&ast::Name { text: String::new(), span });
+        let parts = self.parts(&format!("list {}", self.temporaries), ty, is_list);
+        let scope = self.scope();
+        let ids =
+            parts.into_iter().map(|part| self.scratch_variable(&part.path, part.ty, part.is_list, scope));
+        ids.collect()
+    }
+
+    /// The variables or lists with the list, or the struct with lists in it, that this gives. If it is not a variable,
+    /// `before` gets what fills them. The next call can change what is in the ones for returned values. `expected` is
+    /// the type for an empty list.
+    fn held(&mut self, expr: &ast::Expr, expected: Option<(Ty, bool)>) -> Result<Held> {
+        if let Some(path) = expr.path()
+            && let Some(ListAt { lists, ty, used }) = self.list_at(&path)
+            && used == path.fields.len()
+        {
+            return Ok(Held { ids: lists, ty, is_list: true });
+        }
+        match &expr.kind {
+            ast::ExprKind::List(_) => {
+                let name = ast::Name { text: String::new(), span: expr.span };
+                let (ty, is_list) = expected.map_or((None, false), |(ty, is_list)| (Some(ty), is_list));
+                let whole = self.whole(&name, ty, is_list, expr)?;
+                let (stored, ty, is_list) = whole.expect("it is a list");
+                let ids = self.temporary(ty, is_list, expr.span);
+                self.before.push(store_in(&ids, stored));
+                return Ok(Held { ids, ty, is_list });
+            }
+            ast::ExprKind::Item { list, index } if self.looks_like_grid(list) => {
+                let grid = self.grid(list, &[index])?;
+                let index = self.list_index(&text_of(list), index)?;
+                let ids = self.temporary(grid.item, true, expr.span);
+                let args = vec![RowArg::Value(Operand::One(index)), RowArg::List(ids.clone())];
+                let copy = self.row_call("copy_row", &grid, args, expr.span);
+                self.before.push(copy);
+                return Ok(Held { ids, ty: grid.item, is_list: true });
+            }
+            ast::ExprKind::Field { object, field }
+                if self.shape(expr).is_some_and(|(_, is_list)| is_list) =>
+            {
+                let (value, ty) = self.value(object)?;
+                let (range, field) = self.field(ty, field)?;
+                let (ty, is_list) = (field.ty, field.is_list);
+                let Operand::Struct(value) = value else { unreachable!("only structs have fields") };
+                let ids = self.unwrap(value).expect("structs with lists are always in variables");
+                return Ok(Held { ids: ids[range].to_vec(), ty, is_list });
+            }
+            ast::ExprKind::Call(call) if self.is_own_call(call) => {
+                if let Callee::Function(checked) = self.call(call)? {
+                    let Function { returns, returns_list, .. } = self.functions[checked.function.0];
+                    if let Some(ty) = returns.filter(|ty| returns_list || self.has_lists(*ty)) {
+                        let ids = self.returned(ty, returns_list);
+                        self.before.push(Stmt::Call(checked));
+                        return Ok(Held { ids, ty, is_list: returns_list });
+                    }
+                    let found = returns.map_or("nothing".into(), |ty| self.type_name(ty));
+                    return fail(expr.span, format!("expected a list, found {found}"));
+                }
+            }
+            _ => {}
+        }
+        let (value, ty) = self.value(expr)?;
+        if let Operand::Struct(value) = value
+            && self.has_lists(ty)
+            && let Some(ids) = self.unwrap(value)
+        {
+            return Ok(Held { ids, ty, is_list: false });
+        }
+        let found = self.type_name(ty);
+        fail(expr.span, format!("expected a list, such as `[]`, or the name of one, found {found}"))
+    }
+
+    /// The same for a list whose items have this type.
+    fn held_list(&mut self, expr: &ast::Expr, ty: Ty) -> Result<Held> {
+        let held = self.held(expr, Some((ty, true)))?;
+        if held.is_list && held.ty == ty {
+            return Ok(held);
+        }
+        let (expected, found) = (self.type_name(ty), self.returned_name(held.ty, held.is_list));
+        fail(expr.span, format!("expected {expected}[], found {found}"))
+    }
+
+    /// The variables that a struct is in, with what has to run first in `before`.
+    fn unwrap(&mut self, value: StructValue) -> Option<Vec<VarId>> {
+        match value {
+            StructValue::Variables(ids) => Some(ids),
+            StructValue::After(mut statements, value) => {
+                self.before.append(&mut statements);
+                self.unwrap(*value)
+            }
+            _ => None,
+        }
+    }
+
+    /// Makes sure that calls after this do not change it.
+    fn keep(&mut self, held: Held, span: Span) -> Held {
+        if self.variables[held.ids[0].0].scope != Scope::Returned {
+            return held;
+        }
+        let ids = self.temporary(held.ty, held.is_list, span);
+        let mut stored = Vec::new();
+        self.copy_held(&held, 0, &mut stored);
+        self.before.push(store_in(&ids, stored));
+        Held { ids, ..held }
+    }
+
+    /// The list of lists that this gives. `others` are used together with it.
+    fn grid(&mut self, expr: &ast::Expr, others: &[&ast::Expr]) -> Result<Grid> {
+        let held = self.held(expr, None)?;
+        let held = if others.iter().any(|other| has_call(other)) { self.keep(held, expr.span) } else { held };
+        let item = self.grid_item(held.ty).expect("it looks like a list of lists");
+        Ok(split_grid(item, &held.ids))
+    }
+
+    /// Adds what the parts of something become if it is a copy of this.
+    fn copy_held(&mut self, held: &Held, start: usize, out: &mut Parts) {
+        if held.is_list {
+            // This takes a loop.
+            self.pauses = true;
+            out.push((start..start + held.ids.len(), Source::List(held.ids.clone())));
+        } else {
+            self.copy(&held.ids, held.ty, start, out);
+        }
+    }
+
+    /// Checks something, and also returns what has to run before it, instead of leaving that for the statement.
+    fn capture<T>(&mut self, check: impl FnOnce(&mut Self) -> Result<T>) -> Result<(Vec<Stmt>, T)> {
+        let outside = std::mem::take(&mut self.before);
+        let result = check(self);
+        let before = std::mem::replace(&mut self.before, outside);
+        Ok((before, result?))
+    }
+
+    /// A call to one of the functions in `rows.spc`.
+    fn row_call(&mut self, name: &str, grid: &Grid, args: Vec<RowArg>, span: Span) -> Stmt {
+        let function = self.row_function(name, grid.item);
+        let mut values = Vec::new();
+        let mut places = vec![
+            Place { parts: grid.items.clone(), is_item: false, position: 0 },
+            Place { parts: vec![grid.ends], is_item: false, position: 0 },
+        ];
+        for arg in args {
+            match arg {
+                RowArg::Value(value) => values.push(value),
+                RowArg::List(parts) => {
+                    places.push(Place { parts, is_item: false, position: values.len() });
+                }
+            }
+        }
+        self.pauses = true;
+        self.calls.insert(function.0);
+        let caller = self.current.as_ref().map(|current| current.id);
+        self.sites.push(Site { caller, function, places: places.clone(), span });
+        Stmt::Call(Call { function, args: values, places, before: Vec::new(), span })
+    }
+
+    /// The version of a function in `rows.spc` for lists of lists of these.
+    fn row_function(&mut self, name: &str, item: Ty) -> FunctionId {
+        let shown = name.replace('_', " ");
+        let known = self.functions.iter().position(|function| {
+            function.in_library && function.name == shown && function.types[0].ty == item
+        });
+        if let Some(id) = known {
+            return FunctionId(id);
+        }
+        let functions = parse(ROWS).expect("the functions for lists of lists are valid");
+        let mut function = functions
+            .into_iter()
+            .find_map(|function| match function {
+                ast::Item::Function(function) if function.name.text == name => Some(function),
+                _ => None,
+            })
+            .expect("it is one of them");
+        function.name.text = shown;
+        // This can be in the middle of another function.
+        let current = self.current.take();
+        let event = self.event.take();
+        let visible = std::mem::take(&mut self.visible);
+        let calls = std::mem::take(&mut self.calls);
+        let before = std::mem::take(&mut self.before);
+        let needs_refresh = self.needs_refresh.take();
+        let from = (self.in_library, self.from_stage);
+        (self.in_library, self.from_stage) = (true, false);
+        self.row_type = Some(item);
+        let id = self.declare_function(&function).expect("it is valid");
+        self.body(&function, id).expect("it is valid");
+        self.row_type = None;
+        (self.in_library, self.from_stage) = from;
+        (self.current, self.event, self.visible, self.calls) = (current, event, visible, calls);
+        (self.before, self.needs_refresh) = (before, needs_refresh);
+        id
+    }
+
+    /// What each part of a variable becomes if it gets a whole list, or a struct with lists in it. Also returns its
+    /// type, and whether it is a list of these. Nothing if this is another value. `ty` and `is_list` are the ones that
+    /// are written in front of its name.
+    fn whole(
+        &mut self,
+        name: &ast::Name,
+        ty: Option<Ty>,
+        is_list: bool,
+        value: &ast::Expr,
+    ) -> Result<Option<(Parts, Ty, bool)>> {
+        let mut stored = Vec::new();
+        if let ast::ExprKind::List(items) = &value.kind {
+            let grid = ty.filter(|_| !is_list).and_then(|ty| self.grid_item(ty));
+            if grid.is_some() || ty.is_none() && items.iter().any(|item| self.looks_like_list(item)) {
+                let ty = self.store_rows(name, grid, items, value.span, 0, &mut stored)?;
+                return Ok(Some((stored, ty, false)));
+            }
+            let (items, ty) = self.list(name, ty, is_list, items, value.span)?;
+            return Ok(Some((vec![(0..self.types(ty).len(), Source::Items(items))], ty, true)));
+        }
+        if let Some(ty) = ty.filter(|_| is_list) {
+            self.check_items(ty, name.span)?;
+            self.store_list(value, ty, 0, &mut stored)?;
+            return Ok(Some((stored, ty, true)));
+        }
+        if let Some(ty) = ty.filter(|ty| self.has_lists(*ty)) {
+            self.store(value, ty, 0, &mut stored)?;
+            return Ok(Some((stored, ty, false)));
+        }
+        let shape = self.shape(value).filter(|(ty, is_list)| *is_list || self.has_lists(*ty));
+        match (shape, ty) {
+            (None, _) => Ok(None),
+            (Some((found, is_list)), Some(ty)) => {
+                let (ty, found) = (self.type_name(ty), self.returned_name(found, is_list));
+                let message = format!("expected {ty}, found {found}; write `let {}` to store it", name.text);
+                fail(value.span, message)
+            }
+            (Some((ty, _)), None) if self.is_new_struct(value) => {
+                self.store(value, ty, 0, &mut stored)?;
+                Ok(Some((stored, ty, false)))
+            }
+            (Some(_), None) => {
+                let held = self.held(value, None)?;
+                self.copy_held(&held, 0, &mut stored);
+                Ok(Some((stored, held.ty, held.is_list)))
+            }
+        }
+    }
+
+    /// Whether this creates a struct.
+    fn is_new_struct(&self, expr: &ast::Expr) -> bool {
+        matches!(&expr.kind, ast::ExprKind::Call(call) if self.find_struct(&call.name.text).is_some())
+    }
+
+    /// Declares a variable that starts from what `whole` returned.
+    fn declare_whole(
+        &mut self,
+        name: &ast::Name,
+        ty: Ty,
+        is_list: bool,
+        scope: Scope,
+        mut stored: Parts,
+    ) -> Option<Stmt> {
+        self.note_list(name);
+        let ids = self.declare(&name.text, ty, is_list, scope);
+        if let [(_, Source::List(from))] = &stored[..]
+            && self.variables[from[0].0].name.starts_with("list ")
+            && let Some(Stmt::Call(call)) = self.before.last_mut()
+            && let Some(place) = call.places.last_mut()
+            && place.parts == *from
+        {
+            // The row can go into the variable directly.
+            place.parts = ids;
+            return None;
+        }
+        if let [(_, Source::Items(items))] = &mut stored[..]
+            && is_list
+        {
+            return Some(Stmt::Fill(ids, std::mem::take(items)));
+        }
+        Some(store_in(&ids, stored))
+    }
+
+    /// The rows of a list of lists. `item` is the type of what is in them, if it is known. Returns the type of the whole.
+    fn store_rows(
+        &mut self,
+        name: &ast::Name,
+        mut item: Option<Ty>,
+        rows: &[ast::Expr],
+        span: Span,
+        start: usize,
+        out: &mut Parts,
+    ) -> Result<Ty> {
+        // The items that are written out, or the lists that hold them.
+        let mut checked: Vec<std::result::Result<Vec<Operand>, Vec<VarId>>> = Vec::new();
+        for row in rows {
+            checked.push(match &row.kind {
+                ast::ExprKind::List(items) if items.is_empty() => Ok(Vec::new()),
+                ast::ExprKind::List(items) => {
+                    let (items, found) = self.list(name, item, true, items, row.span)?;
+                    item = Some(found);
+                    Ok(items)
+                }
+                _ if self.looks_like_list(row) => {
+                    let held = match item {
+                        Some(item) => self.held_list(row, item)?,
+                        None => self.held(row, None)?,
+                    };
+                    if !held.is_list {
+                        self.check_items(held.ty, row.span)?;
+                    }
+                    item = Some(held.ty);
+                    Err(self.keep(held, row.span).ids)
+                }
+                _ => {
+                    // For the error if it has one of its own.
+                    let (_, found) = self.value(row)?;
+                    let found = self.type_name(found);
+                    let message =
+                        format!("expected a list, such as `[1, 2]`, found {found}; every row is a list");
+                    return fail(row.span, message);
+                }
+            });
+        }
+        let Some(item) = item else {
+            let message = if name.text.is_empty() {
+                "it is not clear what this empty list is for; put it in a variable, as in `num[][] rows = [];`".into()
+            } else {
+                format!("write down what an empty list is for, as in `num[][] {0} = [];`", name.text)
+            };
+            return fail(span, message);
+        };
+        let ty = self.grid_type(item);
+        let width = self.types(item).len();
+        let mut all = Vec::new();
+        let mut ends = Vec::new();
+        if checked.iter().all(std::result::Result::is_ok) {
+            for row in checked.into_iter().flatten() {
+                all.extend(row);
+                ends.push(Operand::One(Expr::Number(all.len() as f64)));
+            }
+            out.push((start..start + width, Source::Items(all)));
+            out.push((start + width..start + width + 1, Source::Items(ends)));
+            return Ok(ty);
+        }
+        // Put together one after the other.
+        let ids = self.temporary(ty, false, span);
+        let empty = vec![(0..width, Source::Items(all)), (width..width + 1, Source::Items(ends))];
+        self.before.push(store_in(&ids, empty));
+        let grid = split_grid(item, &ids);
+        for row in checked {
+            let row = match row {
+                Ok(items) => {
+                    let ids = self.temporary(item, true, span);
+                    self.before.push(store_in(&ids, vec![(0..width, Source::Items(items))]));
+                    ids
+                }
+                Err(ids) => ids,
+            };
+            let added = self.row_call("add_row", &grid, vec![RowArg::List(row)], span);
+            self.before.push(added);
+        }
+        self.copy(&ids, ty, start, out);
+        Ok(ty)
     }
 
     /// The items of a new list, and their type.
@@ -1852,18 +3196,24 @@ impl Checker<'_> {
     ) -> Result<(Vec<Operand>, Ty)> {
         if let Some(ty) = ty.filter(|_| !is_list) {
             let ty = self.type_name(ty);
-            return fail(
-                span,
-                format!("expected {ty}, found a list; write `{ty}[] {}` to store it", name.text),
-            );
+            let mut message = format!("expected {ty}, found a list");
+            if !name.text.is_empty() {
+                message += &format!("; write `{ty}[] {}` to store it", name.text);
+            }
+            return fail(span, message);
         }
         let mut checked = Vec::new();
         let mut ty = ty;
         for item in items {
+            if self.looks_like_list(item) {
+                let message = "an item here cannot be a list; a list can only have lists in it if it is a `num[][]` \
+                               (or `str[][]` and so on), and those cannot have any more in them";
+                return fail(item.span, message);
+            }
             let (value, found) = self.value(item)?;
             let expected = *ty.get_or_insert(found);
-            let is_struct = [found, expected].iter().any(|ty| matches!(ty, Ty::Struct(_)));
-            if found != expected && (is_struct || is_written_out(&value)) {
+            let is_named = [found, expected].iter().any(|ty| !matches!(ty, Ty::One(_)));
+            if found != expected && (is_named || is_written_out(&value)) {
                 let (expected, found) = (self.type_name(expected), self.type_name(found));
                 return fail(
                     item.span,
@@ -1882,6 +3232,10 @@ impl Checker<'_> {
                 self.check_items(ty, items.first().map_or(name.span, |item| item.span))?;
                 Ok((checked, ty))
             }
+            None if name.text.is_empty() => fail(
+                span,
+                "it is not clear what this empty list is for; put it in a variable, as in `num[] list = [];`",
+            ),
             None => fail(
                 span,
                 format!(
@@ -1896,12 +3250,7 @@ impl Checker<'_> {
     fn list_variable(&self, path: &ast::Path) -> Result<(Vec<VarId>, Ty)> {
         if let Some(ListAt { lists, ty, used }) = self.list_at(path) {
             if used < path.fields.len() {
-                let message = format!(
-                    "`{0}` is a list, so the number of the item comes first, as in `{0}[0]{1}`",
-                    path.text(used),
-                    ast::fields_text(&path.fields[used..])
-                );
-                return fail(path.span(), message);
+                return fail(path.span(), item_first(&path.text(used), &path.fields[used..]));
             }
             return Ok((lists, ty));
         }
@@ -1911,18 +3260,22 @@ impl Checker<'_> {
             return fail(name.span, self.missing_variable(&name.text));
         };
         let (_, ty) = self.fields(ty, &path.fields)?;
-        let hint =
-            if ty == Ty::One(Type::Str) { "; use `letter_of(1, ...)` to get a letter of a text" } else { "" };
-        fail(path.span(), format!("`{}` is not a list{hint}", path.text(path.fields.len())))
+        fail(path.span(), self.no_list(&path.text(path.fields.len()), ty))
     }
 
-    fn list_index(&mut self, list: &ast::Path, index: &ast::Expr) -> Result<Expr> {
+    /// The error for a value of this type where only a list works.
+    fn no_list(&self, name: &str, ty: Ty) -> String {
+        let hint =
+            if ty == Ty::One(Type::Str) { "; use `letter_of(1, ...)` to get a letter of a text" } else { "" };
+        format!("`{name}` is not a list{hint}")
+    }
+
+    /// The number of an item in the list called `list`.
+    fn list_index(&mut self, list: &str, index: &ast::Expr) -> Result<Expr> {
         let checked = self.expect(index, Type::Num)?;
-        if matches!(checked, Expr::Number(number) if number < 0.0) {
-            let message = format!(
-                "the first item is number 0, and the last one is `{0}[length({0}) - 1]`",
-                list.text(list.fields.len())
-            );
+        if matches!(known(&checked), Some(Expr::Number(number)) if number < 0.0) {
+            let message =
+                format!("the first item is number 0, and the last one is `{list}[length({list}) - 1]`");
             return fail(index.span, message);
         }
         Ok(checked)
@@ -1944,9 +3297,10 @@ impl Checker<'_> {
 
     fn send(&mut self, call: &ast::Call) -> Result<Stmt> {
         let [name, values @ ..] = &call.args[..] else { unreachable!("it has values") };
-        let ast::ExprKind::Text(message) = &name.kind else {
+        let (value, ty) = self.value(name)?;
+        let (Some(Operand::One(Expr::Text(message))), Ty::One(Type::Str)) = (evaluate(&value), ty) else {
             let message = format!(
-                "the name of a message with values must be written out, as in `{}(\"damage\", 5)`",
+                "the name of a message with values has to be known before anything runs, as in `{}(\"damage\", 5)`",
                 call.name.text
             );
             return fail(name.span, message);
@@ -1957,17 +3311,11 @@ impl Checker<'_> {
             is_method: false,
             name: call.name.clone(),
         };
-        let (Callee::Function(function), args, places) = self.call(&without)? else {
-            unreachable!("it is in the library")
-        };
+        let Callee::Function(call) = self.call(&without)? else { unreachable!("it is in the library") };
         let sent = self.sent.len() - 1;
         let mut checked = Vec::new();
         for value in values {
-            let is_list = matches!(value.kind, ast::ExprKind::List(_))
-                || value.path().is_some_and(|path| {
-                    self.list_at(&path).is_some_and(|list| list.used == path.fields.len())
-                });
-            if is_list {
+            if self.looks_like_list(value) {
                 return fail(value.span, NO_LISTS_IN_MESSAGES);
             }
             let (operand, ty) = self.value(value)?;
@@ -1978,8 +3326,7 @@ impl Checker<'_> {
             self.sent[sent].values.push(ty);
             checked.push(operand);
         }
-        let call = Call { function, args, places, span: call.name.span };
-        Ok(Stmt::Send { message: message.clone(), values: checked, call })
+        Ok(Stmt::Send { message, values: checked, call })
     }
 
     fn is_wait(&self, call: &ast::Call) -> bool {
@@ -2021,6 +3368,10 @@ impl Checker<'_> {
         let Some(binding) = binding else {
             return fail(variable.span, self.missing_variable(&variable.text));
         };
+        if binding.constant.is_some() {
+            let message = format!("`{}` is a constant, which is not a variable in Scratch", variable.text);
+            return fail(variable.span, message);
+        }
         if !matches!(binding.scope, Scope::Stage | Scope::TopLevel) {
             let message = format!(
                 "`{}` only exists inside the `{{ }}` that declares it, so it cannot stay on the stage; declare it \
@@ -2040,20 +3391,32 @@ impl Checker<'_> {
     /// Whether this is one of the functions for lists. They only count as that if they are given one, so scripts can
     /// have their own functions with these names.
     fn is_list_call(&self, call: &ast::Call) -> bool {
-        let is_list = |arg: &ast::Expr| arg.path().is_some_and(|path| self.list_at(&path).is_some());
+        let is_list = |arg: &ast::Expr| {
+            arg.path().is_some_and(|path| self.list_at(&path).is_some()) || self.looks_like_list(arg)
+        };
         LIST_FUNCTIONS.iter().any(|(name, _)| *name == call.name.text)
             && call.args.first().is_some_and(is_list)
     }
 
-    /// The list that a call is about, the type of its items, and the other arguments. If it is about a field of the
-    /// items, these are the Scratch lists for that field, and its type.
-    fn list_call<'c>(&self, call: &'c ast::Call) -> Result<(ast::Path, Vec<VarId>, Ty, &'c [ast::Expr])> {
+    /// The arguments of a call that is about a list, without the list.
+    fn list_args<'c>(&self, call: &'c ast::Call) -> Result<&'c [ast::Expr]> {
         let (first, args) = call.args.split_first().expect("`is_list_call` found a list");
-        let mut list = first.path().expect("`is_list_call` found a list");
+        let (_, params) = LIST_FUNCTIONS.iter().find(|(name, _)| *name == call.name.text).expect("checked");
+        if args.len() != params.len() {
+            let params: String = params.iter().map(|param| format!(", {param}")).collect();
+            let message = format!("write this as `{}({}{params})`", call.name.text, text_of(first));
+            return fail(call.name.span, message);
+        }
+        Ok(args)
+    }
+
+    /// The list at this path that a call is about, and the type of its items. If the path leads to a field of the items,
+    /// these are the Scratch lists for that field, and its type.
+    fn list_of_call(&self, call: &ast::Call, mut list: ast::Path) -> Result<(Vec<VarId>, Ty)> {
         let ListAt { lists, ty, used } = self.list_at(&list).expect("`is_list_call` found a list");
+        let span = list.span();
         let fields = list.fields.split_off(used);
         let (range, ty) = self.fields(ty, &fields)?;
-        let lists = lists[range].to_vec();
         if !fields.is_empty() && !FIELD_FUNCTIONS.contains(&call.name.text.as_str()) {
             let message = format!(
                 "`{0}` needs the whole list `{1}`, and not a field of its items; only `contains` and `index_of` can \
@@ -2061,42 +3424,118 @@ impl Checker<'_> {
                 call.name.text,
                 list.text(used)
             );
-            return fail(first.span, message);
+            return fail(span, message);
         }
-        let (_, params) = LIST_FUNCTIONS.iter().find(|(name, _)| *name == call.name.text).expect("checked");
-        if args.len() != params.len() {
-            let params: String = params.iter().map(|param| format!(", {param}")).collect();
-            let path = list.text(used) + &ast::fields_text(&fields);
-            let message = format!("write this as `{}({path}{params})`", call.name.text);
-            return fail(call.name.span, message);
-        }
-        Ok((list, lists, ty, args))
+        Ok((lists[range].to_vec(), ty))
     }
 
     /// A call that changes a list.
     fn list_command(&mut self, call: &ast::Call) -> Result<Stmt> {
-        let (list, lists, ty, args) = self.list_call(call)?;
-        Ok(match (call.name.text.as_str(), args) {
-            ("add", [value]) => Stmt::Add(lists, self.expect_any(value, ty)?),
-            ("insert", [index, value]) => {
-                Stmt::Insert(lists, self.list_index(&list, index)?, self.expect_any(value, ty)?)
-            }
-            ("remove", [index]) => Stmt::Remove(lists, self.list_index(&list, index)?),
-            ("clear", []) => Stmt::Fill(lists, Vec::new()),
-            _ => return fail(call.name.span, format!("the value of `{}` is not used", call.name.text)),
-        })
+        let args = self.list_args(call)?;
+        let (first, span) = (&call.args[0], call.name.span);
+        let name = text_of(first);
+        if !["add", "insert", "remove", "clear"].contains(&call.name.text.as_str()) {
+            return fail(span, format!("the value of `{}` is not used", call.name.text));
+        }
+        let number = |index| RowArg::Value(Operand::One(index));
+        if let Some(path) = first.path() {
+            let Some((grid, _)) = self.grid_at(&path) else {
+                let (lists, ty) = self.list_of_call(call, path)?;
+                return Ok(match (call.name.text.as_str(), args) {
+                    ("add", [value]) => Stmt::Add(lists, self.expect_any(value, ty)?),
+                    ("insert", [index, value]) => {
+                        Stmt::Insert(lists, self.list_index(&name, index)?, self.expect_any(value, ty)?)
+                    }
+                    ("remove", [index]) => Stmt::Remove(lists, self.list_index(&name, index)?),
+                    _ => Stmt::Fill(lists, Vec::new()),
+                });
+            };
+            let (function, args) = match (call.name.text.as_str(), args) {
+                ("add", [row]) => ("add_row", vec![RowArg::List(self.held_list(row, grid.item)?.ids)]),
+                ("insert", [index, row]) => {
+                    let index = self.list_index(&name, index)?;
+                    ("insert_row", vec![number(index), RowArg::List(self.held_list(row, grid.item)?.ids)])
+                }
+                ("remove", [index]) => ("remove_row", vec![number(self.list_index(&name, index)?)]),
+                _ => {
+                    let empty = |ids| Stored { ids, value: Source::Items(Vec::new()) };
+                    return Ok(Stmt::Store(vec![empty(grid.items), empty(vec![grid.ends])]));
+                }
+            };
+            return Ok(self.row_call(function, &grid, args, span));
+        }
+        if let ast::ExprKind::Item { list, index } = &first.kind
+            && let Some((grid, _)) = list.path().and_then(|path| self.grid_at(&path))
+        {
+            let row = number(self.list_index(&text_of(list), index)?);
+            let (function, args) = match (call.name.text.as_str(), args) {
+                ("add", [value]) => {
+                    ("add_to_row", vec![row, RowArg::Value(self.expect_any(value, grid.item)?)])
+                }
+                ("insert", [index, value]) => {
+                    let index = number(self.list_index(&name, index)?);
+                    let value = RowArg::Value(self.expect_any(value, grid.item)?);
+                    ("insert_into_row", vec![row, index, value])
+                }
+                ("remove", [index]) => ("remove_from_row", vec![row, number(self.list_index(&name, index)?)]),
+                _ => ("clear_row", vec![row]),
+            };
+            return Ok(self.row_call(function, &grid, args, span));
+        }
+        let message = format!(
+            "`{}` would change a list that nothing else can use; put it in a variable first",
+            call.name.text
+        );
+        fail(first.span, message)
     }
 
     /// A call that finds something out about a list.
     fn list_value(&mut self, call: &ast::Call) -> Result<(Expr, Type)> {
-        let (_, lists, ty, args) = self.list_call(call)?;
-        Ok(match (call.name.text.as_str(), args) {
-            ("length", []) => (Expr::Length(lists[0]), Type::Num),
+        let args = self.list_args(call)?;
+        let first = &call.args[0];
+        match (call.name.text.as_str(), args) {
+            ("length", []) => {
+                if let ast::ExprKind::Item { list, index } = &first.kind
+                    && self.looks_like_grid(list)
+                {
+                    let (before, length) = self.capture(|checker| {
+                        let grid = checker.grid(list, &[index])?;
+                        let row = checker.list_index(&text_of(list), index)?;
+                        Ok(Expr::RowLength(grid.ends, Box::new(row)))
+                    })?;
+                    return Ok((after(before, Operand::One(length)).one(), Type::Num));
+                }
+                if let Some(path) = first.path().filter(|path| self.list_at(path).is_some()) {
+                    let (lists, _) = self.list_of_call(call, path)?;
+                    return Ok((Expr::Length(lists[0]), Type::Num));
+                }
+                let (before, held) = self.capture(|checker| checker.held(first, None))?;
+                let last = *held.ids.last().expect("there is one");
+                let length = Expr::Length(if held.is_list { held.ids[0] } else { last });
+                Ok((after(before, Operand::One(length)).one(), Type::Num))
+            }
             (name @ ("contains" | "index_of"), [value]) => {
+                if self.looks_like_grid(first) {
+                    let message = format!(
+                        "`{name}` looks for one item, but the items of `{}` are lists; go through these with \
+                         `for (let row in {0}) {{ }}`",
+                        text_of(first)
+                    );
+                    return fail(first.span, message);
+                }
+                let (before, (lists, ty)) = self.capture(|checker| {
+                    if let Some(path) = first.path() {
+                        return checker.list_of_call(call, path);
+                    }
+                    let held = checker.held(first, None)?;
+                    let held = if has_call(value) { checker.keep(held, first.span) } else { held };
+                    Ok((held.ids, held.ty))
+                })?;
                 let value = self.expect_any(value, ty)?;
-                let is_exact = match (&value, &self.types(ty)[..]) {
-                    (Operand::One(value), [Type::Str]) => may_be_number(value) || !has_no_case(value),
-                    (_, [ty]) => *ty == Type::Str,
+                let is_exact = match (&value, ty, &self.types(ty)[..]) {
+                    (_, Ty::Enum(_), _) => false,
+                    (Operand::One(value), _, [Type::Str]) => may_be_number(value) || !has_no_case(value),
+                    (_, _, [ty]) => *ty == Type::Str,
                     _ => true,
                 };
                 let search = if is_exact {
@@ -2106,13 +3545,14 @@ impl Checker<'_> {
                 } else {
                     Search::Scratch
                 };
-                match name {
+                let (found, ty) = match name {
                     "contains" => (Expr::Contains(lists, Box::new(value), search), Type::Bool),
                     _ => (Expr::IndexOf(lists, Box::new(value), search), Type::Num),
-                }
+                };
+                Ok((after(before, Operand::One(found)).one(), ty))
             }
-            _ => return fail(call.name.span, format!("`{}` does not return a value", call.name.text)),
-        })
+            _ => fail(call.name.span, format!("`{}` does not return a value", call.name.text)),
+        }
     }
 
     /// The value of a variable whose type is written out.
@@ -2133,22 +3573,31 @@ impl Checker<'_> {
 
     /// A value of any type, which has to be `expected`.
     fn expect_any(&mut self, expr: &ast::Expr, expected: Ty) -> Result<Operand> {
-        let index = match expected {
-            Ty::One(ty) => return self.expect(expr, ty).map(Operand::One),
-            Ty::Struct(index) => index,
-        };
+        if let Ty::One(ty) = expected {
+            return self.expect(expr, ty).map(Operand::One);
+        }
         let (checked, found) = self.value(expr)?;
-        if found == expected { Ok(checked) } else { self.wrong_struct(expr, index, found) }
+        if found == expected { Ok(checked) } else { self.wrong_type(expr, expected, found) }
     }
 
-    /// The error for a value of another type where this struct is needed.
-    fn wrong_struct<T>(&self, expr: &ast::Expr, index: usize, found: Ty) -> Result<T> {
-        let expected = Ty::Struct(index);
+    /// The error for a value of another type where this struct or enum is needed.
+    fn wrong_type<T>(&self, expr: &ast::Expr, expected: Ty, found: Ty) -> Result<T> {
         let mut message = format!("expected {}, found {}", self.type_name(expected), self.type_name(found));
-        if matches!(found, Ty::One(_)) {
-            message += &format!("; create one, as in `{}`", self.example(index));
+        match expected {
+            Ty::Struct(index) if self.struct_index(expected).is_some() && matches!(found, Ty::One(_)) => {
+                message += &format!("; create one, as in `{}`", self.example(index));
+            }
+            Ty::Enum(index) => {
+                message += &format!("; use one of its values, as in `{}`", self.enum_example(index))
+            }
+            _ => {}
         }
         fail(expr.span, message)
+    }
+
+    fn enum_example(&self, index: usize) -> String {
+        let Enum { name, values } = &self.enums[index];
+        format!("{name}.{}", values[0])
     }
 
     fn expect(&mut self, expr: &ast::Expr, expected: Type) -> Result<Expr> {
@@ -2164,7 +3613,11 @@ impl Checker<'_> {
     /// How to use a struct where only a single value works, to go at the end of an error message. Without `expected`,
     /// every type works.
     fn field_hint(&self, expr: &ast::Expr, ty: Ty, expected: Option<Type>) -> String {
-        let Ty::Struct(index) = ty else { return String::new() };
+        if matches!(ty, Ty::Enum(_)) {
+            let is_text = expected == Some(Type::Str);
+            return if is_text { "; use `str(...)` to turn it into text".into() } else { String::new() };
+        }
+        let Some(index) = self.struct_index(ty) else { return String::new() };
         // These are never structs themselves.
         let mut parts = self.structs[index].parts.iter().filter(|part| !part.is_list);
         let Some(first) = parts.clone().next() else { return String::new() };
@@ -2201,7 +3654,14 @@ impl Checker<'_> {
             (Operand::One(checked), Ty::One(ty)) => Ok((checked, ty)),
             (_, ty) => {
                 let (name, hint) = (self.type_name(ty), self.field_hint(expr, ty, expected));
-                fail(expr.span, format!("a {name} is a struct, which cannot be used here{hint}"))
+                let what = match ty {
+                    Ty::Enum(_) => " is an enum, which",
+                    _ if self.struct_index(ty).is_some() => " is a struct, which",
+                    _ => "",
+                };
+                let hint =
+                    if matches!(ty, Ty::Enum(_)) { "; use `str(...)` to turn it into text" } else { &hint };
+                fail(expr.span, format!("a {name}{what} cannot be used here{hint}"))
             }
         }
     }
@@ -2223,6 +3683,27 @@ impl Checker<'_> {
             ExprKind::Bool(value) => (Expr::Bool(*value), Type::Bool),
             ExprKind::Variable(name) => return self.named_value(name, expr.span),
             ExprKind::Field { object, field } => {
+                if let ExprKind::Variable(name) = &object.kind
+                    && let Some(index) = self.enum_named(name)
+                {
+                    let Enum { name, values } = &self.enums[index];
+                    if !values.contains(&field.text) {
+                        let values: Vec<String> = values.iter().map(|value| format!("`{value}`")).collect();
+                        let message = format!(
+                            "`{name}` has no value `{}`; it has {}",
+                            field.text,
+                            values.join(" and ")
+                        );
+                        return fail(field.span, message);
+                    }
+                    return Ok((Operand::One(Expr::Text(field.text.clone())), Ty::Enum(index)));
+                }
+                if let Some((ListAt { used, .. }, path)) =
+                    object.path().and_then(|path| self.list_at(&path).map(|at| (at, path)))
+                    && used == path.fields.len()
+                {
+                    return fail(expr.span, item_first(&path.text(used), std::slice::from_ref(field)));
+                }
                 let (value, ty) = self.value(object)?;
                 let (range, field) = self.field(ty, field)?;
                 if field.is_list {
@@ -2234,19 +3715,9 @@ impl Checker<'_> {
                 return Ok((part(value, range, ty), ty));
             }
             ExprKind::List(_) => {
-                let message = "a list can only be written where it gets its name, as in `let scores = [1, 2];`, or for a field \
-                     that is a list";
-                return fail(expr.span, message);
+                return fail(expr.span, "a whole list cannot be used here");
             }
-            ExprKind::Item { list, index } => {
-                let (lists, ty) = self.list_variable(list)?;
-                let index = Box::new(self.list_index(list, index)?);
-                let value = match ty {
-                    Ty::One(_) => Operand::One(Expr::Item(lists[0], index)),
-                    Ty::Struct(_) => Operand::Struct(StructValue::Item(lists, index)),
-                };
-                return Ok((value, ty));
-            }
+            ExprKind::Item { list, index } => return self.item(list, index, expr.span),
             ExprKind::Call(call) => {
                 if let Some(index) = self.find_struct(&call.name.text) {
                     if self.has_lists(Ty::Struct(index)) {
@@ -2268,27 +3739,33 @@ impl Checker<'_> {
                 if let Some((value, ty)) = self.built_in(call)? {
                     return Ok((Operand::One(value), Ty::One(ty)));
                 }
-                let (callee, args, places) = self.call(call)?;
-                let returns = match &callee {
-                    Callee::Function(id) => self.functions[id.0].returns,
-                    Callee::Hook(_) => match call.name.text.as_str() {
-                        HOOK_VOID => None,
-                        HOOK_RETURN => Some(Ty::One(Type::Num)),
+                let (returns, returns_list, callee) = match self.call(call)? {
+                    Callee::Function(checked) => {
+                        let Function { returns, returns_list, .. } = self.functions[checked.function.0];
+                        (returns, returns_list, Callee::Function(checked))
+                    }
+                    callee => match call.name.text.as_str() {
+                        HOOK_VOID => (None, false, callee),
+                        HOOK_RETURN => (Some(Ty::One(Type::Num)), false, callee),
                         // `contains`, if it only takes one block.
-                        _ => Some(Ty::One(Type::Bool)),
+                        _ => (Some(Ty::One(Type::Bool)), false, callee),
                     },
                 };
                 let Some(returns) = returns else {
                     return fail(expr.span, format!("`{}` does not return a value", call.name.text));
                 };
-                let id = match callee {
-                    Callee::Function(id) => id,
-                    Callee::Hook(hook) => return Ok((Operand::One(Expr::Hook(hook)), returns)),
-                };
-                let call = Call { function: id, args, places, span: call.name.span };
-                let value = match returns {
-                    Ty::One(_) => Operand::One(Expr::Call(call)),
-                    Ty::Struct(_) => Operand::Struct(StructValue::Call(call)),
+                if returns_list {
+                    return fail(expr.span, not_a_value(&text_of(expr)));
+                }
+                let value = match (callee, returns) {
+                    (Callee::Hook(hook), _) => Operand::One(Expr::Hook(hook)),
+                    (Callee::Function(call), _) if self.has_lists(returns) => {
+                        let ids = self.returned(returns, false);
+                        let value = Box::new(StructValue::Variables(ids));
+                        Operand::Struct(StructValue::After(vec![Stmt::Call(call)], value))
+                    }
+                    (Callee::Function(call), Ty::Struct(_)) => Operand::Struct(StructValue::Call(call)),
+                    (Callee::Function(call), _) => Operand::One(Expr::Call(call)),
                 };
                 return Ok((value, returns));
             }
@@ -2310,26 +3787,72 @@ impl Checker<'_> {
         Ok((Operand::One(value), Ty::One(ty)))
     }
 
+    /// An item of a list, or of a list in one.
+    fn item(&mut self, list: &ast::Expr, index: &ast::Expr, span: Span) -> Result<(Operand, Ty)> {
+        if self.looks_like_grid(list) {
+            return fail(span, not_a_value(&format!("{}[...]", text_of(list))));
+        }
+        if let ast::ExprKind::Item { list: grid, index: row } = &list.kind
+            && self.looks_like_grid(grid)
+        {
+            let (before, (grid, index)) = self.capture(|checker| {
+                let checked = checker.grid(grid, &[row, index])?;
+                let index = checker.cell(&checked, &text_of(grid), row, index)?;
+                Ok((checked, index))
+            })?;
+            return Ok((after(before, item_of(&grid.items, Box::new(index), grid.item)), grid.item));
+        }
+        if let Some(path) = list.path()
+            && !matches!(list.kind, ast::ExprKind::List(_))
+        {
+            let (lists, ty) = self.list_variable(&path)?;
+            let index = Box::new(self.list_index(&text_of(list), index)?);
+            return Ok((item_of(&lists, index, ty), ty));
+        }
+        if !self.looks_like_list(list) {
+            let (_, ty) = self.value(list)?;
+            return fail(list.span, self.no_list(&text_of(list), ty));
+        }
+        let (before, held) = self.capture(|checker| {
+            let held = checker.held(list, None)?;
+            Ok(if has_call(index) { checker.keep(held, list.span) } else { held })
+        })?;
+        let index = Box::new(self.list_index(&text_of(list), index)?);
+        Ok((after(before, item_of(&held.ids, index, held.ty)), held.ty))
+    }
+
+    /// The enum with this name, unless a variable hides it.
+    fn enum_named(&self, name: &str) -> Option<usize> {
+        self.find_enum(name).filter(|_| self.find_param(name).is_none() && self.find_variable(name).is_none())
+    }
+
+    /// Whether this calls a function that is not part of the language.
+    fn is_own_call(&self, call: &ast::Call) -> bool {
+        let name = call.name.text.as_str();
+        self.find_struct(name).is_none()
+            && !self.is_list_call(call)
+            && self.functions.iter().any(|function| function.name == name)
+    }
+
     /// The value of a parameter or variable.
     fn named_value(&self, name: &str, span: Span) -> Result<(Operand, Ty)> {
         if let Some(&Param { ty, start, .. }) = self.find_param(name) {
             let value = match ty {
-                Ty::One(_) => Operand::One(Expr::Param(start)),
                 Ty::Struct(_) => Operand::Struct(StructValue::Params(start..start + self.types(ty).len())),
+                _ => Operand::One(Expr::Param(start)),
             };
             return Ok((value, ty));
         }
         let Some(binding) = self.find_variable(name) else {
             return fail(span, self.missing_variable(name));
         };
+        if let Some(constant) = &binding.constant {
+            return Ok((constant.clone(), binding.ty));
+        }
         if binding.is_list {
             return fail(span, not_a_value(name));
         }
-        let value = match binding.ty {
-            Ty::One(_) => Operand::One(Expr::Variable(binding.parts[0])),
-            Ty::Struct(_) => Operand::Struct(StructValue::Variables(binding.parts.clone())),
-        };
-        Ok((value, binding.ty))
+        Ok((variables(&binding.parts, binding.ty), binding.ty))
     }
 
     /// `Name(...)`, with a value for each field that needs one. Values with the name of a field in front come last.
@@ -2337,7 +3860,11 @@ impl Checker<'_> {
         let mut values: Vec<Option<Operand>> = self.structs[index].fields.iter().map(|_| None).collect();
         let mut order = Vec::new();
         for (field, value) in self.new_fields(call, index)? {
-            values[field] = Some(self.expect_any(&value, self.structs[index].fields[field].ty)?);
+            let ty = self.structs[index].fields[field].ty;
+            values[field] = Some(match &value {
+                Cow::Borrowed(value) => self.expect_any(value, ty)?,
+                Cow::Owned(default) => self.seeing_constants(|checker| checker.expect_any(default, ty))?,
+            });
             order.push(field);
         }
         let values = values.into_iter().map(|value| value.expect("each field has a value"));
@@ -2408,6 +3935,17 @@ impl Checker<'_> {
         start: usize,
         out: &mut Vec<(Range<usize>, Source)>,
     ) -> Result<()> {
+        if let Some(item) = self.grid_item(ty) {
+            if let ast::ExprKind::List(rows) = &expr.kind {
+                let name = ast::Name { text: String::new(), span: expr.span };
+                self.store_rows(&name, Some(item), rows, expr.span, start, out)?;
+                return Ok(());
+            }
+            if let Some((found, true)) = self.shape(expr) {
+                let (expected, found) = (self.type_name(ty), self.returned_name(found, true));
+                return fail(expr.span, format!("expected {expected}, found {found}"));
+            }
+        }
         let index = match ty {
             Ty::Struct(index) if self.has_lists(ty) => index,
             _ => {
@@ -2423,21 +3961,58 @@ impl Checker<'_> {
                 let fields = &self.structs[index].fields;
                 let before: usize = fields[..field].iter().map(|field| self.types(field.ty).len()).sum();
                 let Field { ty, is_list, .. } = fields[field];
-                if is_list {
-                    self.store_list(&value, ty, start + before, out)?;
-                } else {
-                    self.store(&value, ty, start + before, out)?;
+                let first = out.len();
+                let mut store = |checker: &mut Self| match is_list {
+                    true => checker.store_list(&value, ty, start + before, out),
+                    false => checker.store(&value, ty, start + before, out),
+                };
+                match &value {
+                    Cow::Borrowed(_) => store(self)?,
+                    Cow::Owned(_) => self.seeing_constants(store)?,
                 }
+                self.keep_parts(&mut out[first..], ty, is_list, value.span);
             }
             return Ok(());
         }
-        match self.value(expr)? {
-            (Operand::Struct(StructValue::Variables(ids)), found) if found == ty => {
-                self.copy(&ids, ty, start, out);
-                Ok(())
-            }
-            (_, found) => self.wrong_struct(expr, index, found),
+        let (value, found) = self.value(expr)?;
+        if let Operand::Struct(value) = value
+            && found == ty
+            && let Some(ids) = self.unwrap(value)
+        {
+            self.copy(&ids, ty, start, out);
+            return Ok(());
         }
+        self.wrong_type(expr, ty, found)
+    }
+
+    /// Makes sure that calls for the other fields of a struct do not change what a function returned for this one, which
+    /// has these parts.
+    fn keep_parts(&mut self, parts: &mut [(Range<usize>, Source)], ty: Ty, is_list: bool, span: Span) {
+        let is_returned = |id: &VarId| self.variables[id.0].scope == Scope::Returned;
+        let from_call = parts.iter().any(|(_, source)| match source {
+            Source::List(lists) => is_returned(&lists[0]),
+            Source::Value(Operand::One(Expr::Variable(id))) => is_returned(id),
+            Source::Value(Operand::Struct(StructValue::Variables(ids))) => is_returned(&ids[0]),
+            _ => false,
+        });
+        if !from_call {
+            return;
+        }
+        let ids = self.temporary(ty, is_list, span);
+        let first = parts[0].0.start;
+        let mut stored = Vec::new();
+        for (range, source) in parts {
+            let ids = &ids[range.start - first..range.end - first];
+            let kept = match source {
+                Source::Value(Operand::Struct(_)) => {
+                    Source::Value(Operand::Struct(StructValue::Variables(ids.to_vec())))
+                }
+                Source::Value(Operand::One(_)) => Source::Value(Operand::One(Expr::Variable(ids[0]))),
+                Source::List(_) | Source::Items(_) => Source::List(ids.to_vec()),
+            };
+            stored.push(Stored { ids: ids.to_vec(), value: std::mem::replace(source, kept) });
+        }
+        self.before.push(Stmt::Store(stored));
     }
 
     /// The same for a field that is a list, with the type of its items.
@@ -2455,27 +4030,9 @@ impl Checker<'_> {
             out.push((range, Source::Items(items)));
             return Ok(());
         }
-        let path = expr.path();
-        let list =
-            path.as_ref().and_then(|path| self.list_at(path).filter(|at| at.used == path.fields.len()));
-        let expected = self.type_name(ty);
-        match list {
-            Some(list) if list.ty == ty => {
-                // This takes a loop.
-                self.pauses = true;
-                out.push((range, Source::List(list.lists)));
-                Ok(())
-            }
-            Some(list) => {
-                fail(expr.span, format!("expected {expected}[], found {}[]", self.type_name(list.ty)))
-            }
-            None => {
-                // For the error if it has one of its own.
-                let (_, found) = self.value(expr)?;
-                let found = self.type_name(found);
-                fail(expr.span, format!("expected a list, such as `[]`, or the name of one, found {found}"))
-            }
-        }
+        let held = self.held_list(expr, ty)?;
+        self.copy_held(&held, start, out);
+        Ok(())
     }
 
     /// Adds what the parts of a struct with lists become if it is a copy of the one in these variables and lists.
@@ -2500,20 +4057,6 @@ impl Checker<'_> {
         }
     }
 
-    /// Declares a variable for a struct with lists in it, which starts from this.
-    fn declare_with_lists(
-        &mut self,
-        name: &ast::Name,
-        ty: Ty,
-        scope: Scope,
-        stored: Vec<(Range<usize>, Source)>,
-    ) -> Stmt {
-        if let Some(function) = &mut self.current {
-            function.list.get_or_insert_with(|| name.clone());
-        }
-        store_in(&self.declare(&name.text, ty, false, scope), stored)
-    }
-
     /// Fails if a call to a function has the names of fields in it.
     fn check_labels(&self, call: &ast::Call) -> Result<()> {
         match call.labels.iter().flatten().next() {
@@ -2528,11 +4071,30 @@ impl Checker<'_> {
     /// `==` or `!=`. Two texts are only equal if they are exactly the same, though Scratch would say that "07" is "7"
     /// and "A" is "a". Two structs are equal if all of their values are.
     fn equality(&mut self, op: BinaryOp, left: &ast::Expr, right: &ast::Expr) -> Result<Expr> {
+        for side in [left, right] {
+            if self.looks_like_list(side) {
+                return fail(side.span, "a list cannot be compared; compare its items, one by one");
+            }
+        }
+        let (checked_left, checked_right) = (self.value(left)?, self.value(right)?);
+        self.same(op, (left, checked_left), (right, checked_right))
+    }
+
+    /// The same for two values that are checked already.
+    fn same(
+        &mut self,
+        op: BinaryOp,
+        (left, checked_left): (&ast::Expr, (Operand, Ty)),
+        (right, checked_right): (&ast::Expr, (Operand, Ty)),
+    ) -> Result<Expr> {
         let (left_span, right_span) = (left.span, right.span);
-        let (checked_left, checked_right, left_type, right_type) = match (
-            self.value(left)?,
-            self.value(right)?,
-        ) {
+        let (checked_left, checked_right, left_type, right_type) = match (checked_left, checked_right) {
+            // Scratch's own way is right, because no two values only differ in upper and lower case.
+            ((Operand::One(left), Ty::Enum(index)), (Operand::One(right), Ty::Enum(other)))
+                if index == other =>
+            {
+                return Ok(Expr::Binary(op, Box::new(left), Box::new(right)));
+            }
             (
                 (Operand::One(checked_left), Ty::One(left_type)),
                 (Operand::One(checked_right), Ty::One(right_type)),
@@ -2568,6 +4130,9 @@ impl Checker<'_> {
                     }
                     (Ty::One(Type::Bool), Ty::One(Type::Str)) | (Ty::One(Type::Str), Ty::One(Type::Bool)) => {
                         "; use `str(...)` to turn the bool into text".into()
+                    }
+                    (Ty::Enum(index), Ty::One(_)) | (Ty::One(_), Ty::Enum(index)) => {
+                        format!("; use one of its values, as in `{}`", self.enum_example(index))
                     }
                     _ => String::new(),
                 };
@@ -2687,6 +4252,7 @@ impl Checker<'_> {
             (Operand::Struct(value), ty) if name == "str" => {
                 return Ok(Some((self.struct_text(value, ty, arg.span)?, Type::Str)));
             }
+            (Operand::One(value), Ty::Enum(_)) if name == "str" => return Ok(Some((value, Type::Str))),
             other => other,
         };
         let (value, ty) = self.single(arg, value, None)?;
@@ -2703,27 +4269,48 @@ impl Checker<'_> {
         }))
     }
 
-    /// Resolves a call. Also returns the values and places that it passes. The arguments of a hook are already part of
-    /// it, so it has none.
-    fn call(&mut self, call: &ast::Call) -> Result<(Callee, Vec<Operand>, Vec<Place>)> {
+    /// Resolves a call.
+    fn call(&mut self, call: &ast::Call) -> Result<Callee> {
+        let (before, mut callee) = self.capture(|checker| checker.checked_call(call))?;
+        if let Callee::Function(call) = &mut callee {
+            call.before = before;
+        }
+        Ok(callee)
+    }
+
+    /// The same, but leaves what fills its lists in `before`.
+    fn checked_call(&mut self, call: &ast::Call) -> Result<Callee> {
         let name = &call.name;
         if name.text == HOOK_VOID || name.text == HOOK_RETURN {
-            return Ok((Callee::Hook(self.hook(call)?), Vec::new(), Vec::new()));
+            return Ok(Callee::Hook(self.hook(call)?));
         }
         let mut args = Vec::new();
         let mut types = Vec::new();
         let mut places = Vec::new();
+        let mut rows = Vec::new();
         for (index, arg) in call.args.iter().enumerate() {
-            let takes_list = |function: &Function| {
-                function.name == name.text && function.types.get(index).is_some_and(|taken| taken.is_list())
-            };
-            if self.functions.iter().any(takes_list)
-                && let Some(path) = arg.path()
-                && let Some(ListAt { lists, ty, used }) = self.list_at(&path)
-                && used == path.fields.len()
-            {
-                types.push(Taken { ty, kind: TakenKind::List });
-                places.push(Place { parts: lists, is_item: false, position: args.len() });
+            let functions = self.functions.iter().filter(|function| function.name == name.text);
+            let taken = functions.filter_map(|function| function.types.get(index));
+            let lists = taken.filter(|taken| taken.is_list() || self.grid_item(taken.ty).is_some());
+            let mut lists: Vec<(Ty, bool)> = lists.map(|taken| (taken.ty, taken.is_list())).collect();
+            lists.dedup();
+            if !lists.is_empty() && self.looks_like_list(arg) {
+                let expected = if let [only] = lists[..] { Some(only) } else { None };
+                let mut held = self.held(arg, expected)?;
+                let later = &call.args[index + 1..];
+                if later.iter().any(|arg| arg.path().is_none() && self.looks_like_list(arg)) {
+                    held = self.keep(held, arg.span);
+                }
+                if held.is_list {
+                    if matches!(arg.kind, ast::ExprKind::Item { .. }) {
+                        rows.push((types.len(), arg.span));
+                    }
+                    types.push(Taken { ty: held.ty, kind: TakenKind::List });
+                    places.push(Place { parts: held.ids, is_item: false, position: args.len() });
+                } else {
+                    types.push(Taken { ty: held.ty, kind: TakenKind::Value });
+                    args.push(Operand::Struct(StructValue::Variables(held.ids)));
+                }
                 continue;
             }
             let (arg, ty) = self.value(arg)?;
@@ -2732,17 +4319,33 @@ impl Checker<'_> {
         }
         if SHOW_FUNCTIONS.contains(&name.text.as_str())
             && self.find_function(&name.text, &types).is_none()
-            && let [Taken { ty: ty @ Ty::Struct(_), kind: TakenKind::Value }, rest @ ..] = &types[..]
+            && let [Taken { ty: ty @ (Ty::Struct(_) | Ty::Enum(_)), kind: TakenKind::Value }, rest @ ..] =
+                &types[..]
         {
             let text = Taken { ty: Ty::One(Type::Str), kind: TakenKind::Value };
             let as_text: Vec<Taken> = std::iter::once(&text).chain(rest).copied().collect();
             if self.find_function(&name.text, &as_text).is_some() {
-                let Operand::Struct(value) = args.remove(0) else { unreachable!("it is a struct") };
-                args.insert(0, Operand::One(self.struct_text(value, *ty, call.args[0].span)?));
+                let shown = match args.remove(0) {
+                    Operand::Struct(value) => self.struct_text(value, *ty, call.args[0].span)?,
+                    Operand::One(value) => value,
+                };
+                args.insert(0, Operand::One(shown));
                 types = as_text;
             }
         }
-        let Some(id) = self.find_function(&name.text, &types) else {
+        let found = match self.fitting_function(&name.text, &types) {
+            Ok(found) => found,
+            Err(fitting) => {
+                let fitting: Vec<String> =
+                    fitting.iter().map(|id| format!("`{}`", self.functions[id.0].signature)).collect();
+                let message = format!(
+                    "this could be {}; write all of the values, so that it is clear which one is meant",
+                    fitting.join(" or ")
+                );
+                return fail(name.span, message);
+            }
+        };
+        let Some(id) = found else {
             let mut message = format!("function `{}` does not exist", self.signature(&name.text, &types));
             let similar: Vec<String> = self
                 .functions
@@ -2755,6 +4358,11 @@ impl Checker<'_> {
             if !similar.is_empty() {
                 message += &format!("; there is {}", similar.join(" and "));
                 message += self.argument_hint(&name.text, &types);
+            } else if self.is_hoisting && self.declared.contains(name.text.as_str()) {
+                message = format!(
+                    "`{}` only works while the project runs, and this has to be known before",
+                    name.text
+                );
             } else if self.declared.contains(name.text.as_str()) {
                 message = format!("`{0}` is declared further down; move `fn {0}` above this line", name.text);
             } else if self.declared_structs.contains_key(name.text.as_str()) {
@@ -2780,52 +4388,37 @@ impl Checker<'_> {
                 let Operand::One(value) = arg else { unreachable!("both are texts") };
                 Slot { key: key.into(), kind: SlotKind::Input(Type::Str), is_number: false, value }
             });
-            let hook = Hook { opcode: "operator_contains".into(), slots: slots.collect() };
-            return Ok((Callee::Hook(hook), Vec::new(), Vec::new()));
+            return Ok(Callee::Hook(Hook { opcode: "operator_contains".into(), slots: slots.collect() }));
         }
-        let (args, places) = self.with_refs(id, args, places, call)?;
+        let (mut args, places) = self.with_refs(id, args, places, call)?;
+        let left_out = self.functions[id.0].defaults.iter().skip(call.args.len());
+        args.extend(left_out.cloned().map(|default| default.expect("only these can be left out")));
+        for (position, span) in rows {
+            let before = self.functions[id.0].types[..position].iter();
+            let place = before.filter(|taken| taken.kind != TakenKind::Value).count();
+            self.copied_rows.push((id, place, span));
+        }
         self.calls.insert(id.0);
+        let caller = self.current.as_ref().map(|current| current.id);
+        self.sites.push(Site { caller, function: id, places: places.clone(), span: name.span });
         if self.functions[id.0].from_stage && !self.from_stage {
             self.functions[id.0].first_call.get_or_insert(name.span);
         }
-        self.pauses |= self.functions[id.0].pauses;
-        if let Some(cause) = self.functions[id.0].sprite_only.clone() {
-            self.need_sprite(&name.text, &cause, name.span)?;
-        }
-        if let Some(cause) = self.functions[id.0].needs_refresh.clone() {
-            self.need_refresh(&name.text, &cause, name.span)?;
-        }
-        if let Some(current) = &mut self.current
-            && current.id == id
-        {
-            current.calls_itself = true;
-            let own = &self.functions[id.0].places;
-            if places.iter().any(|place| place.is_item)
-                || !places.iter().map(|place| &place.parts).eq(own.iter().map(|place| &place.parts))
-            {
-                // There would have to be a custom block for each place that this could end up with.
-                let message = format!(
-                    "`{}` can only call itself with the lists and `ref` parameters that it was given, in the same \
-                     order",
-                    name.text
-                );
-                return fail(name.span, message);
-            }
-            // Scratch lets other scripts run whenever a custom block runs itself.
-            self.pauses = true;
-        }
-        if let FunctionBody::Binding(hook) = &self.functions[id.0].body {
-            for slot in &hook.slots {
+        if let FunctionBody::Binding(hook) = &mut self.functions[id.0].body {
+            for slot in &mut hook.slots {
                 if let Expr::Param(index) = &slot.value
-                    && let Operand::One(arg) = &args[*index]
+                    && let Operand::One(arg) = &mut args[*index]
                 {
-                    let span = call.args[*index].span;
+                    let span = call.args.get(*index).map_or(name.span, |arg| arg.span);
+                    if let (SlotKind::Field(_), Some(known)) = (&slot.kind, known(arg)) {
+                        *arg = known;
+                    }
                     check_slot(arg, &slot.kind, span)?;
                     note_name(&mut self.sent, &mut self.names, &slot.kind, arg, span);
                 }
             }
         }
-        Ok((Callee::Function(id), args, places))
+        Ok(Callee::Function(Call { function: id, args, places, before: Vec::new(), span: name.span }))
     }
 
     /// Turns the values for `ref` parameters into places.
@@ -2949,8 +4542,11 @@ impl Checker<'_> {
             let Some(value) = args.args.next() else {
                 return fail(key_span, format!("\"{key}\" has no value"));
             };
-            let (checked, ty) = self.expr(value)?;
+            let (mut checked, ty) = self.expr(value)?;
             let mut kind = choices.unwrap_or(SlotKind::Input(ty));
+            if let (SlotKind::Field(_), Some(known)) = (&kind, known(&checked)) {
+                checked = known;
+            }
             if let Some(block) = &block {
                 let Some((_, shape)) = block.slots.iter().find(|(name, _)| *name == key) else {
                     let names: Vec<_> = block.slots.iter().map(|(name, _)| format!("\"{name}\"")).collect();
@@ -3014,8 +4610,28 @@ impl Checker<'_> {
             .map(|part| self.scratch_variable(&part.path, part.ty, part.is_list, scope))
             .collect();
         self.visible.push(self.bindings.len());
-        self.bindings.push(Binding { name: name.into(), ty, is_list, scope, parts: parts.clone() });
+        self.bindings.push(Binding {
+            name: name.into(),
+            ty,
+            is_list,
+            scope,
+            parts: parts.clone(),
+            constant: None,
+        });
         parts
+    }
+
+    /// The same for a constant, which needs no Scratch variable.
+    fn declare_constant(&mut self, name: &str, ty: Ty, value: Operand, scope: Scope) {
+        self.visible.push(self.bindings.len());
+        self.bindings.push(Binding {
+            name: name.into(),
+            ty,
+            is_list: false,
+            scope,
+            parts: Vec::new(),
+            constant: Some(value),
+        });
     }
 
     /// A Scratch variable for something that is being declared.
@@ -3047,8 +4663,23 @@ impl Checker<'_> {
         if let Some(index) = self.find_struct(name) {
             return format!("`{name}` is a struct; create one with `{}`", self.example(index));
         }
+        if let Some(index) = self.find_enum(name) {
+            return format!(
+                "`{name}` is an enum; use one of its values, as in `{}`",
+                self.enum_example(index)
+            );
+        }
         if self.declared_structs.contains_key(name) {
             return declared_later(name);
+        }
+        match self.declared_variables.get(name) {
+            Some(true) if self.is_hoisting => {
+                return format!("constant `{name}` is declared further down; move it above this line");
+            }
+            Some(false) if self.is_hoisting => {
+                return format!("`{name}` is a variable, and this has to be known before anything runs");
+            }
+            _ => {}
         }
         let here = self.scope();
         let in_event = |scope| matches!(scope, Scope::Event(_));
@@ -3056,7 +4687,7 @@ impl Checker<'_> {
             format!(
                 "variable `{name}` only exists inside the `{{ }}` that declares it; to use it here, declare it before the `{{`"
             )
-        } else if self.declared_variables.contains(name) {
+        } else if self.declared_variables.contains_key(name) {
             format!("variable `{name}` is declared further down; move it above this line")
         } else if self.bindings.iter().any(|binding| binding.name == name && in_event(binding.scope)) {
             format!(
@@ -3077,6 +4708,31 @@ impl Checker<'_> {
                     && function.types.iter().zip(args).all(|(taken, arg)| taken.fits(*arg))
             })
             .map(FunctionId)
+    }
+
+    /// The function for a call with these arguments, which can leave out the ones that have a default. If several
+    /// functions fit equally well, returns those.
+    fn fitting_function(
+        &self,
+        name: &str,
+        args: &[Taken],
+    ) -> std::result::Result<Option<FunctionId>, Vec<FunctionId>> {
+        let fits = |function: &Function| {
+            function.name == name
+                && function.types.len() >= args.len()
+                && function.types.iter().zip(args).all(|(taken, arg)| taken.fits(*arg))
+                && function.defaults[args.len()..].iter().all(Option::is_some)
+        };
+        // Functions of the script hide the others, and one that takes exactly this is better.
+        let rank = |function: &Function| {
+            (!function.in_library, !function.from_stage, function.types.len() == args.len())
+        };
+        let fitting = self.functions.iter().enumerate().filter(|(_, function)| fits(function));
+        let fitting: Vec<_> = fitting.map(|(id, function)| (rank(function), FunctionId(id))).collect();
+        let Some(best) = fitting.iter().map(|(rank, _)| *rank).max() else { return Ok(None) };
+        let best: Vec<FunctionId> =
+            fitting.into_iter().filter(|(rank, _)| *rank == best).map(|(_, id)| id).collect();
+        if let [only] = best[..] { Ok(Some(only)) } else { Err(best) }
     }
 }
 
@@ -3105,6 +4761,20 @@ impl HookArgs<'_> {
 
 /// The values of a struct that belong to a field with this type, which can be a struct too.
 fn part(value: StructValue, range: Range<usize>, ty: Ty) -> Operand {
+    if let StructValue::After(statements, value) = value {
+        return after(statements, part(*value, range, ty));
+    }
+    if let StructValue::New(fields, _) = &value
+        && fields.iter().all(is_written_out)
+    {
+        let mut start = 0;
+        for field in fields {
+            if start == range.start {
+                return field.clone();
+            }
+            start += single_values(field.clone()).len();
+        }
+    }
     let value = match value {
         StructValue::Variables(variables) => StructValue::Variables(variables[range].to_vec()),
         StructValue::Params(all) => StructValue::Params(all.start + range.start..all.start + range.end),
@@ -3112,7 +4782,7 @@ fn part(value: StructValue, range: Range<usize>, ty: Ty) -> Operand {
         StructValue::Part(value, all) => {
             StructValue::Part(value, all.start + range.start..all.start + range.end)
         }
-        StructValue::New(..) | StructValue::Call(_) => StructValue::Part(Box::new(value), range),
+        value => StructValue::Part(Box::new(value), range),
     };
     if matches!(ty, Ty::Struct(_)) {
         return Operand::Struct(value);
@@ -3122,17 +4792,194 @@ fn part(value: StructValue, range: Range<usize>, ty: Ty) -> Operand {
         StructValue::Params(range) => Expr::Param(range.start),
         StructValue::Item(lists, index) => Expr::Item(lists[0], index),
         StructValue::Part(value, range) => Expr::Part(value, range.start),
-        StructValue::New(..) | StructValue::Call(_) => unreachable!("these were wrapped above"),
+        _ => unreachable!("these were wrapped above"),
     })
 }
 
-/// Whether every single value is written out in the script.
+/// A value that needs these statements to run first.
+fn after(statements: Vec<Stmt>, value: Operand) -> Operand {
+    if statements.is_empty() {
+        return value;
+    }
+    match value {
+        Operand::One(value) => Operand::One(Expr::After(statements, Box::new(value))),
+        Operand::Struct(value) => Operand::Struct(StructValue::After(statements, Box::new(value))),
+    }
+}
+
+/// The value of a variable that these hold.
+fn variables(ids: &[VarId], ty: Ty) -> Operand {
+    match ty {
+        Ty::Struct(_) => Operand::Struct(StructValue::Variables(ids.to_vec())),
+        _ => Operand::One(Expr::Variable(ids[0])),
+    }
+}
+
+/// An item of the list that these hold.
+fn item_of(lists: &[VarId], index: Box<Expr>, ty: Ty) -> Operand {
+    match ty {
+        Ty::Struct(_) => Operand::Struct(StructValue::Item(lists.to_vec(), index)),
+        _ => Operand::One(Expr::Item(lists[0], index)),
+    }
+}
+
+/// A list of lists that these hold.
+fn split_grid(item: Ty, ids: &[VarId]) -> Grid {
+    let (ends, items) = ids.split_last().expect("it has at least two");
+    Grid { item, items: items.to_vec(), ends: *ends }
+}
+
+/// How to write something in a message. Leaves out whatever is in brackets.
+fn text_of(expr: &ast::Expr) -> String {
+    match &expr.kind {
+        ast::ExprKind::Variable(name) => name.clone(),
+        ast::ExprKind::Field { object, field } => format!("{}.{}", text_of(object), field.text),
+        ast::ExprKind::Item { list, .. } => format!("{}[...]", text_of(list)),
+        ast::ExprKind::Call(call) => format!("{}(...)", call.name.text),
+        ast::ExprKind::List(_) => "[...]".into(),
+        _ => "this".into(),
+    }
+}
+
+/// Whether working this out can call a function.
+fn has_call(expr: &ast::Expr) -> bool {
+    match &expr.kind {
+        ast::ExprKind::Number(_)
+        | ast::ExprKind::Text(_)
+        | ast::ExprKind::Bool(_)
+        | ast::ExprKind::Variable(_) => false,
+        ast::ExprKind::Field { object, .. } => has_call(object),
+        ast::ExprKind::Item { list, index } => has_call(list) || has_call(index),
+        ast::ExprKind::List(items) => items.iter().any(has_call),
+        ast::ExprKind::Call(_) => true,
+        ast::ExprKind::Negate(value) | ast::ExprKind::Not(value) => has_call(value),
+        ast::ExprKind::Binary { left, right, .. } => has_call(left) || has_call(right),
+    }
+}
+
+/// What a value is if it does not depend on anything that runs.
+fn evaluate(value: &Operand) -> Option<Operand> {
+    Some(match value {
+        Operand::One(value) => Operand::One(known(value)?),
+        Operand::Struct(StructValue::New(fields, order)) => {
+            let fields = fields.iter().map(evaluate).collect::<Option<_>>()?;
+            Operand::Struct(StructValue::New(fields, order.clone()))
+        }
+        Operand::Struct(_) => return None,
+    })
+}
+
+/// The same for a single value.
+fn known(value: &Expr) -> Option<Expr> {
+    use BinaryOp::{
+        Add, And, Divide, Equal, Greater, GreaterEqual, Less, LessEqual, Modulo, Multiply, NotEqual, Or,
+        Subtract,
+    };
+    Some(match value {
+        Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) => value.clone(),
+        Expr::Negate(value) => match known(value)? {
+            Expr::Number(number) => Expr::Number(0.0 - number),
+            _ => return None,
+        },
+        Expr::Not(value) => match known(value)? {
+            Expr::Bool(value) => Expr::Bool(!value),
+            _ => return None,
+        },
+        Expr::Join(left, right) => Expr::Text(known_text(left)? + &known_text(right)?),
+        Expr::SameText(left, right) => Expr::Bool(known_text(left)? == known_text(right)?),
+        Expr::Binary(op, left, right) => match (known(left)?, known(right)?) {
+            (Expr::Number(left), Expr::Number(right)) => {
+                let operator = match op {
+                    Add => Operator::Add,
+                    Subtract => Operator::Subtract,
+                    Multiply => Operator::Multiply,
+                    Divide => Operator::Divide,
+                    Modulo => Operator::Modulo,
+                    Equal => return Some(Expr::Bool(left == right)),
+                    NotEqual => return Some(Expr::Bool(left != right)),
+                    Less => return Some(Expr::Bool(left < right)),
+                    LessEqual => return Some(Expr::Bool(left <= right)),
+                    Greater => return Some(Expr::Bool(left > right)),
+                    GreaterEqual => return Some(Expr::Bool(left >= right)),
+                    And | Or => return None,
+                };
+                Expr::Number(fold::known(operator, left, right)?)
+            }
+            (Expr::Bool(left), Expr::Bool(right)) => Expr::Bool(match op {
+                And => left && right,
+                Or => left || right,
+                Equal => left == right,
+                NotEqual => left != right,
+                _ => return None,
+            }),
+            // Two values of an enum.
+            (Expr::Text(left), Expr::Text(right)) => Expr::Bool(match op {
+                Equal => left == right,
+                NotEqual => left != right,
+                _ => return None,
+            }),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+/// A known value as Scratch would write it into a text.
+fn known_text(value: &Expr) -> Option<String> {
+    match known(value)? {
+        Expr::Text(text) => Some(text),
+        Expr::Bool(value) => Some(value.to_string()),
+        // JavaScript writes all others with an exponent.
+        Expr::Number(number) if number == 0.0 || (1e-6..1e21).contains(&number.abs()) => {
+            Some(number_text(number))
+        }
+        _ => None,
+    }
+}
+
+/// Whether two known values are the same, part by part.
+fn are_same(left: &[Expr], right: &[Expr]) -> bool {
+    left.iter().zip(right).all(|sides| match sides {
+        (Expr::Number(left), Expr::Number(right)) => left == right,
+        (Expr::Text(left), Expr::Text(right)) => left == right,
+        (Expr::Bool(left), Expr::Bool(right)) => left == right,
+        _ => false,
+    })
+}
+
+fn only_for_sprites(subject: &str) -> String {
+    format!("{subject} only works in the script of a sprite, not of the stage")
+}
+
+fn would_freeze(subject: &str) -> String {
+    format!(
+        "{subject} cannot be used in a [no_refresh] function, because the whole project would freeze while it waits"
+    )
+}
+
+/// The error for a field of a list, instead of one of its items.
+fn item_first(list: &str, fields: &[ast::Name]) -> String {
+    let fields = ast::fields_text(fields);
+    format!("`{list}` is a list, so the number of the item comes first, as in `{list}[0]{fields}`")
+}
+
 impl Source {
-    fn is_written_out(&self) -> bool {
+    /// The same with all of its values written out, if they are known before anything runs.
+    fn known(&self) -> Option<Source> {
+        Some(match self {
+            Source::Value(value) => Source::Value(evaluate(value)?),
+            Source::Items(items) => Source::Items(items.iter().map(evaluate).collect::<Option<_>>()?),
+            Source::List(_) => return None,
+        })
+    }
+}
+
+impl Operand {
+    /// For something that is not a struct.
+    fn one(self) -> Expr {
         match self {
-            Source::Value(value) => is_written_out(value),
-            Source::Items(items) => items.iter().all(is_written_out),
-            Source::List(_) => false,
+            Operand::One(value) => value,
+            Operand::Struct(value) => unreachable!("a single value: {value:?}"),
         }
     }
 }

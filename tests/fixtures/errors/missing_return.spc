@@ -1,2 +1,2 @@
 fn f() -> num { }
-num a = f();
+on started { num a = f(); }

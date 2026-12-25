@@ -1,0 +1,13 @@
+define "even %s" (n)
+  control_if CONDITION=(operator_equals OPERAND1=@n OPERAND2=0)
+    data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=1) VARIABLE=return value
+    control_stop STOP_OPTION="this script"
+  procedures_call "odd %s" arg_0=(operator_subtract NUM1=@n NUM2=1)
+define "odd %s" (n)
+  control_if CONDITION=(operator_equals OPERAND1=@n OPERAND2=0)
+    data_setvariableto VALUE=(operator_equals OPERAND1=1 OPERAND2=0) VARIABLE=return value
+    control_stop STOP_OPTION="this script"
+  procedures_call "even %s" arg_0=(operator_subtract NUM1=@n NUM2=1)
+event_whenflagclicked
+  procedures_call "even %s" arg_0=4
+  data_setvariableto VALUE=$return value VARIABLE=a

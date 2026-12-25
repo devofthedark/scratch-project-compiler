@@ -1,1 +1,1 @@
-1:21: expected `=` or `(`, found `in`; a `for` loop looks like `for (let i = 0; i < 10; i++) { }`
+1:19: write `let` in front of the name, as in `for (let i in list) { }`

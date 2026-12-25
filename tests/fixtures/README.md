@@ -6,12 +6,12 @@
   a small calculation are not called at all, and functions that nothing calls are left out, so tests of calls use ones
   that do a little more.
 - `fixed/`: programs it got wrong or crashed on. The `.blocks` files were written or checked by hand.
-- `types/`: programs that use text, `bool` and inferred types, which it did not have. Checked by hand.
-- `control/`: programs that use `else`, `for`, `break`, `+=` and `[no_refresh]`, and calls on the right of `&&` and `||`.
-  Checked by hand.
+- `types/`: programs that use text, `bool`, inferred types, constants and enums, which it did not have. Checked by hand.
+- `control/`: programs that use `else`, `for`, `repeat`, `forever`, `switch`, `break`, `+=` and `[no_refresh]`, calls on
+  the right of `&&` and `||`, and functions that call each other. Checked by hand.
 - `library/`: programs that use the built-in functions. Checked by hand.
 - `events/`: programs with several `on` blocks. Checked by hand.
-- `lists/`: programs that use lists. Checked by hand.
+- `lists/`: programs that use lists, and lists of lists. Checked by hand.
 - `structs/`: programs that use structs. Checked by hand.
 - `errors/`: programs that must be rejected. Each `.error` file holds `line:column: message`.
 

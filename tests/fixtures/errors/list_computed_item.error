@@ -1,1 +1,1 @@
-1:13: the items of a list outside an `on` block have to be written out
+1:24: the items of a list outside an `on` block have to be known before anything runs, such as 0 or a constant; add this one in `on started { }`

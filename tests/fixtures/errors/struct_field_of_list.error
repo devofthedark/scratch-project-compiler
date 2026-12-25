@@ -1,1 +1,1 @@
-2:29: `a` is a list; change one item with `a[0].x = ...`, or use `clear(a)` and `add(a, ...)`
+2:29: `a` is a list; change one item with `a[0].x = ...`, or use `add(a, ...)`

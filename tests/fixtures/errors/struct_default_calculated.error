@@ -1,1 +1,1 @@
-2:37: a field has to start from a written-out value, such as 0 or ""
+2:37: `start` is a variable, and this has to be known before anything runs

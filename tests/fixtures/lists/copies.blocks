@@ -1,0 +1,23 @@
+define "copy a to b" () at once
+  data_deletealloflist LIST=b
+  data_setvariableto VALUE=1 VARIABLE=copied position
+  control_repeat_until CONDITION=(operator_gt OPERAND1=$copied position OPERAND2=(data_lengthoflist LIST=a))
+    data_addtolist ITEM=(data_itemoflist INDEX=$copied position LIST=a) LIST=b
+    data_changevariableby VALUE=1 VARIABLE=copied position
+define "copy b to c" () at once
+  data_deletealloflist LIST=c
+  data_setvariableto VALUE=1 VARIABLE=copied position
+  control_repeat_until CONDITION=(operator_gt OPERAND1=$copied position OPERAND2=(data_lengthoflist LIST=b))
+    data_addtolist ITEM=(data_itemoflist INDEX=$copied position LIST=b) LIST=c
+    data_changevariableby VALUE=1 VARIABLE=copied position
+event_whenflagclicked
+  data_deletealloflist LIST=a
+  data_addtolist ITEM=1 LIST=a
+  data_addtolist ITEM=2 LIST=a
+  data_deletealloflist LIST=b
+  procedures_call "copy a to b"
+  data_deletealloflist LIST=b
+  data_addtolist ITEM=3 LIST=b
+  data_addtolist ITEM=4 LIST=b
+  procedures_call "copy b to c"
+  data_addtolist ITEM=1 LIST=c

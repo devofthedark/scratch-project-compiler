@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value as Json, json};
 
+use crate::fold;
 use crate::lower::{
     Block, HookBlock, HookInput, Operator, Procedure, Program, Value, VarRef, hook_size, size, stops_script,
 };
@@ -310,10 +311,21 @@ impl Generator<'_> {
                     None => contents,
                 }
             }
+            Block::RepeatUntil(condition, body) if fold::known_bool(condition) == Some(false) => {
+                match self.stack(body, id) {
+                    Some(first) => Contents::new("control_forever").input("SUBSTACK", json!([2, first])),
+                    None => Contents::new("control_forever"),
+                }
+            }
             Block::RepeatUntil(condition, body) => self.branch("control_repeat_until", condition, body, id),
             Block::Repeat(rounds, body) => {
-                let contents =
-                    Contents::new("control_repeat").input("TIMES", json!([1, [COUNT, rounds.to_string()]]));
+                let mut rounds = self.input(rounds, id, Type::Num);
+                if rounds.as_array().is_some_and(|input| input.len() == 3) {
+                    rounds[2] = json!([COUNT, "10"]);
+                } else {
+                    rounds[1][0] = json!(COUNT);
+                }
+                let contents = Contents::new("control_repeat").input("TIMES", rounds);
                 match self.stack(body, id) {
                     Some(first) => contents.input("SUBSTACK", json!([2, first])),
                     None => contents,
@@ -504,7 +516,7 @@ fn height(blocks: &[Block]) -> usize {
                 60 + height(body) + if otherwise.is_empty() { 0 } else { 40 + height(otherwise) },
             ),
             Block::RepeatUntil(condition, body) => (size(condition).0, 60 + height(body)),
-            Block::Repeat(_, body) => (0, 60 + height(body)),
+            Block::Repeat(rounds, body) => (size(rounds).0, 60 + height(body)),
             Block::Restore(..) => (1, 0),
             Block::Append(_, value) | Block::Remove(_, value) => (size(value).0, 0),
             Block::Insert(_, position, value) | Block::Replace(_, position, value) => {

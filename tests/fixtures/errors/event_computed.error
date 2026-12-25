@@ -1,1 +1,1 @@
-2:13: this has to be written out, as in `on received("game over")`
+2:13: this has to be a text that is known before anything runs, as in `on received("game over")`

@@ -1,0 +1,8 @@
+define "walk %s %s" (steps, text)
+  motion_movesteps STEPS=@steps
+  looks_say MESSAGE=@text
+  motion_movesteps STEPS=@steps
+event_whenflagclicked
+  procedures_call "walk %s %s" arg_0=10 arg_1="Hi 10"
+  procedures_call "walk %s %s" arg_0=3 arg_1="Hi 10"
+  procedures_call "walk %s %s" arg_0=3 arg_1="x"

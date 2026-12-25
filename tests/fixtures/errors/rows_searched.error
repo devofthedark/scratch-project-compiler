@@ -1,0 +1,1 @@
+1:50: `contains` looks for one item, but the items of `g` are lists; go through these with `for (let row in g) { }`

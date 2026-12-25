@@ -1,0 +1,1 @@
+1:19: write `let` in front of the name, as in `for (let c in list) { }`

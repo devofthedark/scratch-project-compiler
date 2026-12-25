@@ -1,0 +1,29 @@
+event_whenflagclicked
+  data_deletealloflist LIST=all
+  data_addtolist ITEM=1 LIST=all
+  data_addtolist ITEM=2 LIST=all
+  data_setvariableto VALUE=0 VARIABLE=t
+  data_deletealloflist LIST=path.x
+  data_addtolist ITEM=1 LIST=path.x
+  data_deletealloflist LIST=path.y
+  data_addtolist ITEM=2 LIST=path.y
+  data_setvariableto VALUE=0 VARIABLE=n number
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$n number OPERAND2=(data_lengthoflist LIST=all)))
+    data_setvariableto VALUE=(data_itemoflist INDEX=(operator_add NUM1=$n number NUM2=1) LIST=all) VARIABLE=n
+    data_changevariableby VALUE=$n VARIABLE=t
+    data_changevariableby VALUE=1 VARIABLE=n number
+  data_setvariableto VALUE=0 VARIABLE=p number
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$p number OPERAND2=(data_lengthoflist LIST=path.y)))
+    data_setvariableto VALUE=(data_itemoflist INDEX=(operator_add NUM1=$p number NUM2=1) LIST=path.x) VARIABLE=p.x
+    data_setvariableto VALUE=(data_itemoflist INDEX=(operator_add NUM1=$p number NUM2=1) LIST=path.y) VARIABLE=p.y
+    control_if CONDITION=(operator_not OPERAND=(operator_equals OPERAND1=$p.x OPERAND2=1))
+      motion_gotoxy X=$p.x Y=$p.y
+    data_changevariableby VALUE=1 VARIABLE=p number
+  data_deletealloflist LIST=s list
+  data_addtolist ITEM="a" LIST=s list
+  data_addtolist ITEM="b" LIST=s list
+  data_setvariableto VALUE=0 VARIABLE=s number
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$s number OPERAND2=(data_lengthoflist LIST=s list)))
+    data_setvariableto VALUE=(data_itemoflist INDEX=(operator_add NUM1=$s number NUM2=1) LIST=s list) VARIABLE=s
+    looks_say MESSAGE=$s
+    data_changevariableby VALUE=1 VARIABLE=s number

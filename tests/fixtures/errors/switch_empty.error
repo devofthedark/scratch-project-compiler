@@ -1,0 +1,1 @@
+1:25: a `switch` needs at least one `case`, as in `case 1 { }`

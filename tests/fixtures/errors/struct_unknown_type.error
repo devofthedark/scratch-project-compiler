@@ -1,1 +1,1 @@
-1:1: there is no type `int`; the types are `num`, `str`, `bool` and the structs of the script
+1:1: there is no type `int`; the types are `num`, `str`, `bool` and the structs and enums of the script
