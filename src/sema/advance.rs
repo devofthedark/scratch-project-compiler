@@ -204,8 +204,9 @@ impl Checker<'_> {
         let name = |text: &str| ast::Name { text: text.into(), span };
         let create = |index: usize, args: Vec<ast::Expr>| {
             let labels = vec![None; args.len()];
-            let name = name(&self.structs[index].name);
-            expr(ast::ExprKind::Call(ast::Call { name, args, labels, is_method: false }))
+            let call = ast::Call::new(name(self.short_name(index)), args, labels);
+            call.made.set(Some(index));
+            expr(ast::ExprKind::Call(call))
         };
         if is_list {
             let lists: Vec<Vec<Expr>> = parts.drain(..self.types(ty).len()).map(items_of).collect();

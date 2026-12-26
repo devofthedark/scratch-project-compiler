@@ -490,6 +490,7 @@ on started {
   `length(T)` or `T[0]`. So `fn next<T>(T from) -> T { return T[(index_of(T, from) + 1) % length(T)]; }` works for every
   enum.
 - A function with the same name for one type comes first, such as `fn first(str[] list) -> str`.
+- A function can also take or return a [struct for every type](#structs-for-every-type), such as `Stack<T>`.
 - The editor shows a custom block for each type, because Scratch has nothing like this.
 
 ### Functions that run at once
@@ -595,6 +596,40 @@ on started {
   return one.
 - Scratch has no structs, so the editor shows a variable for each value, such as `player.pos.x`. A function has an input
   for each value too, and leaves the ones it returns in `return value`, `return value 2` and so on.
+
+### Structs for every type
+
+A struct can leave the types of its fields open too, just like [a function](#functions-for-every-type):
+
+```
+struct Pair<A, B> { A first; B second; }
+struct Stack<T> { T[] items; }
+
+Stack<num> stack = Stack([]);
+
+fn push<T>(ref Stack<T> stack, T item) {
+    add(stack.items, item);
+}
+fn turned<A, B>(Pair<A, B> pair) -> Pair<B, A> {
+    return Pair(pair.second, pair.first);
+}
+on started {
+    push(stack, 5);
+    let best = Pair(12, "Ann");
+    say(turned(best).first + " has " + str(stack.items[0]));
+}
+```
+
+- As a type, write what the names stand for: `Pair<num, str>`. That can be any type but a list, and also another one of
+  these, as in `Pair<num, Stack<str>>`. For lists, let the struct have a field such as `T[] items;`.
+- `Pair(12, "Ann")` finds out the types from the values, or from what needs it, such as `Stack<num> stack = Stack([]);`. If
+  neither shows them, as in `let stack = Stack([]);`, write `Stack<num>([])`.
+- `Pair<num, str>` and `Pair<str, num>` are different types, so one cannot be stored in a variable for the other.
+- Every name has to be the type of a field, or be in one, as in `Pair<T, num> pair;`.
+- A value to start from has to fit each type that the script uses the struct with. `T value = 0;` is fine as long as `T`
+  is `num`.
+- `f(a < b, c > (d))` looks like a struct with types, so put brackets around such comparisons: `f((a < b), c > (d))`.
+- `str(best)` leaves out the types, as in `Pair(12, "Ann")`.
 
 ## Lists
 

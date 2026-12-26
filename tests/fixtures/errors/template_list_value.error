@@ -1,0 +1,1 @@
+2:28: `T` cannot stand for a list; a struct with `T[] value;` could have this one

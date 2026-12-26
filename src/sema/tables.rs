@@ -76,8 +76,8 @@ impl Checker<'_> {
             span: Span { start: 0, end: 0 },
             fields,
             parts,
-            grid: None,
             table: Some(struct_index),
+            ..Struct::default()
         });
         Ok((Ty::Struct(self.structs.len() - 1), false))
     }

@@ -33,7 +33,7 @@ pub struct Layout {
     pub apart: BTreeSet<usize>,
     /// The `-` and `!` in front of a value.
     pub signs: BTreeSet<usize>,
-    /// The `<` and `>` around the types of a function.
+    /// The `<` and `>` around the types of a function or struct.
     pub angles: BTreeSet<usize>,
     /// The two signs of `i++` and `i--`.
     pub steps: BTreeSet<usize>,
@@ -183,6 +183,7 @@ impl Parser {
     fn structure(&mut self) -> Result<Struct> {
         self.expect("struct")?;
         let name = self.expect_name("a name for the struct")?;
+        let types = self.type_params()?;
         let open = self.expect("{")?;
         let mut fields = Vec::new();
         while self.accept("}").is_none() {
@@ -190,12 +191,7 @@ impl Parser {
                 return fail(open, "this `{` is never closed");
             }
             self.layout.starts.insert(self.place());
-            let ty = match self.accept_type() {
-                Some(ty) => ty,
-                None => TypeName::Named(
-                    self.expect_name("the type of a field (`num`, `str`, `bool` or a struct)")?,
-                ),
-            };
+            let ty = self.expect_type("the type of a field (`num`, `str`, `bool` or a struct)")?;
             let (ty, is_list) = self.list_type(ty)?;
             let name = self.expect_name("the name of the field")?;
             let default = self.accept("=").map(|_| self.expression()).transpose()?;
@@ -209,7 +205,7 @@ impl Parser {
         if self.at(";") {
             return fail(self.peek().span, "there is no `;` after the `}` of a struct");
         }
-        Ok(Struct { name, home: self.home, fields })
+        Ok(Struct { name, home: self.home, types, fields })
     }
 
     /// The `[]` or `[][]` behind a type. Also returns whether it is a list of that type.
@@ -242,6 +238,7 @@ impl Parser {
                     // A type and a name, or another word like this one.
                     Some(TokenKind::Identifier(_)) => true,
                     Some(TokenKind::Symbol("[")) => self.kind(3) == Some(&TokenKind::Symbol("]")),
+                    Some(TokenKind::Symbol("<")) => true,
                     Some(TokenKind::Text(_)) => word == "import",
                     next => starts_type(next),
                 },
@@ -334,17 +331,7 @@ impl Parser {
     fn function(&mut self) -> Result<Function> {
         self.expect("fn")?;
         let name = self.expect_name("a function name")?;
-        let mut types = Vec::new();
-        if let Some(open) = self.accept("<") {
-            loop {
-                types.push(self.expect_name("a name for a type, as in `<T>`")?);
-                if self.accept(",").is_none() {
-                    break;
-                }
-            }
-            let close = self.expect(">")?;
-            self.layout.angles.extend([open.start, close.start]);
-        }
+        let types = self.type_params()?;
         self.expect("(")?;
         let mut params = Vec::new();
         while self.accept(")").is_none() {
@@ -357,12 +344,7 @@ impl Parser {
         }
         let (mut returns, mut returns_list) = (None, false);
         if self.accept("->").is_some() {
-            let mut ty = match self.accept_type() {
-                Some(ty) => ty,
-                None => {
-                    TypeName::Named(self.expect_name("a return type (`num`, `str`, `bool` or a struct)")?)
-                }
-            };
+            let mut ty = self.expect_type("a return type (`num`, `str`, `bool` or a struct)")?;
             // Not `[no_refresh]`.
             if self.at("[") && self.kind(1) == Some(&TokenKind::Symbol("]")) {
                 (ty, returns_list) = self.list_type(ty)?;
@@ -393,10 +375,11 @@ impl Parser {
     /// One parameter of a function, or one value that comes with a message.
     fn param(&mut self) -> Result<Param> {
         let reference = self.accept_ref();
-        let ty = self
-            .accept_type()
-            .or_else(|| self.accept_struct_type())
-            .ok_or_else(|| self.expected("a parameter type (`num`, `str`, `bool` or a struct)"))?;
+        let ty = match self.accept_type() {
+            Some(ty) => Some(ty),
+            None => self.accept_struct_type()?,
+        };
+        let ty = ty.ok_or_else(|| self.expected("a parameter type (`num`, `str`, `bool` or a struct)"))?;
         let (ty, is_list) = self.list_type(ty)?;
         if let Some(span) = reference
             && (is_list || matches!(ty, TypeName::Grid(_)))
@@ -411,11 +394,14 @@ impl Parser {
     fn at_param(&self) -> bool {
         match self.kind(0) {
             Some(TokenKind::Symbol("num" | "str" | "bool")) => self.kind(1) != Some(&TokenKind::Symbol("(")),
-            Some(TokenKind::Identifier(_)) => match self.kind(1) {
-                Some(TokenKind::Identifier(_) | TokenKind::Symbol("num" | "str" | "bool")) => true,
-                Some(TokenKind::Symbol("[")) => self.kind(2) == Some(&TokenKind::Symbol("]")),
-                _ => false,
-            },
+            Some(TokenKind::Identifier(_)) => {
+                let Some(next) = self.after_type(0) else { return false };
+                match self.kind(next) {
+                    Some(TokenKind::Identifier(_) | TokenKind::Symbol("num" | "str" | "bool")) => true,
+                    Some(TokenKind::Symbol("[")) => self.kind(next + 1) == Some(&TokenKind::Symbol("]")),
+                    _ => false,
+                }
+            }
             _ => false,
         }
     }
@@ -455,7 +441,7 @@ impl Parser {
             && match self.kind(1)? {
                 TokenKind::Symbol("num" | "str" | "bool") => true,
                 TokenKind::Identifier(_) => {
-                    matches!(self.kind(2)?, TokenKind::Identifier(_) | TokenKind::Symbol("["))
+                    matches!(self.kind(2)?, TokenKind::Identifier(_) | TokenKind::Symbol("[" | "<"))
                 }
                 _ => false,
             };
@@ -468,34 +454,112 @@ impl Parser {
             .find_map(|(word, ty)| self.accept(word).map(|_| TypeName::Plain(ty)))
     }
 
+    /// The names between `<` and `>` in a declaration, which stand for any type.
+    fn type_params(&mut self) -> Result<Vec<Name>> {
+        let mut types = Vec::new();
+        if let Some(open) = self.accept("<") {
+            loop {
+                types.push(self.expect_name("a name for a type, as in `<T>`")?);
+                if self.accept(",").is_none() {
+                    break;
+                }
+            }
+            let close = self.expect(">")?;
+            self.layout.angles.extend([open.start, close.start]);
+        }
+        Ok(types)
+    }
+
+    /// The types between `<` and `>` behind the name of a struct.
+    fn type_args(&mut self) -> Result<Vec<TypeName>> {
+        let open = self.expect("<")?;
+        let mut types = Vec::new();
+        loop {
+            types.push(self.nested(|parser| parser.expect_type("a type, as in `<num>`"))?);
+            if self.at("[") {
+                let message = "a list cannot stand between `<` and `>`; let the struct have the list, as in \
+                               `struct Box<T> { T[] items; }`";
+                return fail(self.peek().span, message);
+            }
+            if self.accept(",").is_none() {
+                break;
+            }
+        }
+        let close = self.accept(">").ok_or_else(|| self.expected("`,` or `>`"))?;
+        self.layout.angles.extend([open.start, close.start]);
+        Ok(types)
+    }
+
+    /// A type without `[]`.
+    fn expect_type(&mut self, what: &str) -> Result<TypeName> {
+        if let Some(ty) = self.accept_type() {
+            return Ok(ty);
+        }
+        let name = self.expect_name(what)?;
+        Ok(if self.at("<") { TypeName::Of(name, self.type_args()?) } else { TypeName::Named(name) })
+    }
+
+    /// The place of the token after the type that may start here, without the `[]` behind it.
+    fn after_type(&self, offset: usize) -> Option<usize> {
+        self.after_type_in(offset, 0)
+    }
+
+    fn after_type_in(&self, offset: usize, depth: usize) -> Option<usize> {
+        const MAX_DEPTH: usize = 50;
+        match self.kind(offset)? {
+            TokenKind::Symbol("num" | "str" | "bool") => return Some(offset + 1),
+            TokenKind::Identifier(_) if depth < MAX_DEPTH => {}
+            _ => return None,
+        }
+        let mut next = offset + 1;
+        if self.kind(next) != Some(&TokenKind::Symbol("<")) {
+            return Some(next);
+        }
+        loop {
+            next = self.after_type_in(next + 1, depth + 1)?;
+            match self.kind(next)? {
+                TokenKind::Symbol(",") => {}
+                TokenKind::Symbol(">") => return Some(next + 1),
+                _ => return None,
+            }
+        }
+    }
+
+    /// Whether this is a new struct with its types, as in `Stack<num>([])`, and not a comparison.
+    fn at_typed_call(&self) -> bool {
+        self.kind(1) == Some(&TokenKind::Symbol("<"))
+            && self.after_type(0).is_some_and(|next| self.kind(next) == Some(&TokenKind::Symbol("(")))
+    }
+
     /// The name of a struct, if another name or `[]` follows it on the same line.
-    fn accept_struct_type(&mut self) -> Option<TypeName> {
-        let next = self.tokens.get(self.pos + 1)?;
+    fn accept_struct_type(&mut self) -> Result<Option<TypeName>> {
+        let is_name = matches!(self.kind(0), Some(TokenKind::Identifier(_)));
+        let Some(next) = self.tokens.get(self.pos + 1).filter(|_| is_name) else { return Ok(None) };
         let is_type = match next.kind {
             TokenKind::Identifier(_) => !next.on_new_line,
-            TokenKind::Symbol("[") => {
-                matches!(self.tokens.get(self.pos + 2)?.kind, TokenKind::Symbol("]"))
-            }
+            TokenKind::Symbol("[") => self.kind(2) == Some(&TokenKind::Symbol("]")),
+            TokenKind::Symbol("<") => true,
             _ => false,
         };
-        if !is_type {
-            return None;
-        }
-        self.expect_name("a type").ok().map(TypeName::Named)
+        if is_type { self.expect_type("a type").map(Some) } else { Ok(None) }
     }
 
     /// The same at the start of a statement, where it has to look like a declaration.
-    fn accept_declared_type(&mut self) -> Option<TypeName> {
-        let is_declaration = match self.kind(1)? {
-            TokenKind::Identifier(_) => matches!(self.kind(2)?, TokenKind::Symbol("=" | ";")),
+    fn accept_declared_type(&mut self) -> Result<Option<TypeName>> {
+        let is_declaration = match self.kind(1) {
+            Some(TokenKind::Identifier(_)) => {
+                matches!(self.kind(2), Some(TokenKind::Symbol("=" | ";")))
+            }
+            // No statement starts with a comparison.
+            Some(TokenKind::Symbol("<")) => !self.at_typed_call(),
             // `name[] = ...` is more likely a forgotten index.
-            _ => match self.kind(3)? {
-                TokenKind::Identifier(_) => true,
-                TokenKind::Symbol("[") => matches!(self.kind(4)?, TokenKind::Symbol("]")),
+            _ => match self.kind(3) {
+                Some(TokenKind::Identifier(_)) => true,
+                Some(TokenKind::Symbol("[")) => self.kind(4) == Some(&TokenKind::Symbol("]")),
                 _ => false,
             },
         };
-        if is_declaration { self.accept_struct_type() } else { None }
+        if is_declaration { self.accept_struct_type() } else { Ok(None) }
     }
 
     fn block(&mut self) -> Result<Vec<Stmt>> {
@@ -703,7 +767,7 @@ impl Parser {
         }
         for offset in 2.. {
             match self.kind(offset) {
-                Some(TokenKind::Symbol("let" | "num" | "str" | "bool" | "[" | "]" | ",")) => {}
+                Some(TokenKind::Symbol("let" | "num" | "str" | "bool" | "[" | "]" | "," | "<" | ">")) => {}
                 Some(TokenKind::Identifier(word)) => {
                     if word == "in"
                         && offset > 2
@@ -782,12 +846,12 @@ impl Parser {
         // The name can be `in` too.
         let is_struct = matches!(self.kind(0), Some(TokenKind::Identifier(_)))
             && match self.kind(1) {
-                Some(TokenKind::Symbol("[")) => true,
+                Some(TokenKind::Symbol("[" | "<")) => true,
                 Some(TokenKind::Identifier(_)) => !is_word(self.kind(1), "in") || is_word(self.kind(2), "in"),
                 _ => false,
             };
         let ty = match self.accept_type() {
-            None if is_struct && !is_let => Some(TypeName::Named(self.expect_name("a type")?)),
+            None if is_struct && !is_let => Some(self.expect_type("a type")?),
             ty => ty.filter(|_| !is_let),
         };
         let (ty, is_list) = match ty {
@@ -979,6 +1043,7 @@ impl Parser {
             TokenKind::Identifier(_) => match self.kind(2)? {
                 TokenKind::Identifier(_) => true,
                 TokenKind::Symbol("[") => matches!(self.kind(3)?, TokenKind::Symbol("]")),
+                TokenKind::Symbol("<") => true,
                 _ => false,
             },
             _ => false,
@@ -1002,7 +1067,10 @@ impl Parser {
 
     fn simple_statement(&mut self) -> Result<StmtKind> {
         if self.accept_constant() {
-            let ty = self.accept_type().or_else(|| self.accept_struct_type());
+            let ty = match self.accept_type() {
+                Some(ty) => Some(ty),
+                None => self.accept_struct_type()?,
+            };
             let (ty, is_list) = match ty {
                 Some(ty) => self.list_type(ty).map(|(ty, is_list)| (Some(ty), is_list))?,
                 None => (None, false),
@@ -1013,7 +1081,10 @@ impl Parser {
         }
         let kept = self.accept_kept();
         let is_let = self.accept("let").is_some();
-        let ty = if is_let { None } else { self.accept_type().or_else(|| self.accept_declared_type()) };
+        let ty = match if is_let { None } else { self.accept_type() } {
+            None if !is_let => self.accept_declared_type()?,
+            ty => ty,
+        };
         if is_let || ty.is_some() {
             let (ty, is_list) = match ty {
                 Some(ty) => self.list_type(ty).map(|(ty, is_list)| (Some(ty), is_list))?,
@@ -1046,6 +1117,9 @@ impl Parser {
             );
         }
         let start = self.pos;
+        if self.at_typed_call() {
+            return self.method_statement(start);
+        }
         let name = self.expect_name("a statement")?;
         if self.at("(") {
             let call = self.call(name)?;
@@ -1206,7 +1280,7 @@ impl Parser {
                 self.accept(",").ok_or_else(|| self.expected("`,` or `)`"))?;
             }
         }
-        Ok(Call { name, args, labels, is_method: false })
+        Ok(Call::new(name, args, labels))
     }
 
     fn expression(&mut self) -> Result<Expr> {
@@ -1247,7 +1321,7 @@ impl Parser {
                     (self.tokens, self.pos) = outside;
                     let (span, depth) = (value.span, value.depth);
                     let name = Name { text: "str".into(), span };
-                    let call = Call { name, args: vec![value], labels: vec![None], is_method: false };
+                    let call = Call::new(name, vec![value], vec![None]);
                     node(ExprKind::Call(call), span, depth)?
                 }
             };
@@ -1349,9 +1423,11 @@ impl Parser {
             }
             TokenKind::Identifier(_) if self.at_switch_value() => return self.switch_value(),
             TokenKind::Identifier(text) => {
+                let is_typed = self.at_typed_call();
                 let span = self.advance().span;
+                let types = if is_typed { self.type_args()? } else { Vec::new() };
                 if self.at("(") {
-                    let call = self.call(Name { text, span })?;
+                    let call = Call { types, ..self.call(Name { text, span })? };
                     depth = call.args.iter().map(|arg| arg.depth).max().unwrap_or(0);
                     ExprKind::Call(call)
                 } else {

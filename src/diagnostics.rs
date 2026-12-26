@@ -1,7 +1,7 @@
 //! Errors that point at a place in the source.
 
 /// A byte range in a source file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Span {
     pub start: usize,
     pub end: usize,

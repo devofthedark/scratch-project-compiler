@@ -1,0 +1,1 @@
+2:14: `Box` is a struct for every type, so write which ones, as in `Box<num>`

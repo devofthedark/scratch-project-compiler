@@ -1,0 +1,1 @@
+2:22: `same` finds out its types from its values, so write `same(...)`

@@ -7,14 +7,18 @@ mod labels;
 mod loops;
 mod switches;
 mod tables;
+mod templates;
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::rc::Rc;
 
 use self::generics::Generic;
 use self::homes::{Declaration, Kind, only_elsewhere};
 use self::tables::CopiedItem;
+use self::templates::{SharedType, Version};
 use crate::blocks::{self, SlotShape};
 use crate::diagnostics::{Result, Span, fail};
 use crate::fold;
@@ -173,7 +177,7 @@ enum Ty {
     Enum(usize),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct Struct {
     name: String,
     home: Home,
@@ -187,6 +191,10 @@ struct Struct {
     grid: Option<Ty>,
     /// If this is a list of structs with lists in them, the position of that struct. See `tables`.
     table: Option<usize>,
+    /// If this is a struct for every type, how the script declares it. See `templates`.
+    template: Option<Rc<ast::Struct>>,
+    /// If this is one of those for certain types, which one.
+    version: Option<Version>,
 }
 
 #[derive(Debug, Clone)]
@@ -521,11 +529,11 @@ pub struct Sprites {
 #[derive(Debug)]
 enum Readable {
     Value(Ty),
-    Constant(Ty, Operand),
-    /// The position is missing if only this sprite knows the struct.
+    Constant(SharedType, Operand),
+    /// The type is missing if only this sprite knows the struct.
     Struct {
         name: String,
-        index: Option<usize>,
+        ty: Option<SharedType>,
         fields: Vec<(String, Readable)>,
     },
     /// The name of an enum that only this sprite knows.
@@ -557,8 +565,8 @@ impl Sprites {
                 }
                 SharedItem::Constant(name, ty, value, _) => {
                     let readable = match declared.readable(*ty, false, stage) {
-                        Readable::Value(ty) => Readable::Constant(ty, value.clone()),
-                        Readable::Struct { index: Some(_), .. } => Readable::Constant(*ty, value.clone()),
+                        Readable::Value(ty) => Readable::Constant(SharedType::Same(ty), value.clone()),
+                        Readable::Struct { ty: Some(ty), .. } => Readable::Constant(ty, value.clone()),
                         other => other,
                     };
                     Some((name.clone(), readable))
@@ -591,7 +599,7 @@ impl Shared {
                     .collect();
                 Readable::Struct {
                     name: name.clone(),
-                    index: Some(index).filter(|index| *index < stage.structs.len()),
+                    ty: templates::shared_type(&self.structs, ty, stage.structs.len(), stage.enums.len()),
                     fields,
                 }
             }
@@ -1200,6 +1208,7 @@ pub fn check(
                 }
             }
         }
+        checker.create_sprite_types()?;
         for (function, id, visible) in functions {
             checker.home = function.home.of_stage();
             checker
@@ -1242,6 +1251,9 @@ pub fn check(
         }
     }
     checker.is_hoisting = false;
+    if checker.is_stage {
+        checker.create_sprite_types()?;
+    }
     // Whatever creates a clone can come before `on cloned`.
     let mut cloned = items.iter().filter_map(|item| match item {
         ast::Item::Event(event) if event.name.text == "cloned" && !event.params.is_empty() => Some(event),
@@ -1303,7 +1315,9 @@ pub fn check(
     checker.mark_used(&events);
     let used_structs = checker.used_structs();
     let name = |(index, structure): (usize, &Struct)| (index, structure.name.clone(), structure.span);
-    let is_written = |structure: &Struct| structure.grid.is_none() && structure.table.is_none();
+    let is_written = |structure: &Struct| {
+        structure.grid.is_none() && structure.table.is_none() && structure.version.is_none()
+    };
     let named = checker.structs.iter().enumerate().filter(|(_, structure)| is_written(structure));
     let (from_stage, own): (Vec<_>, Vec<_>) =
         named.map(name).partition(|(index, ..)| *index < checker.shared_structs);
@@ -1550,30 +1564,42 @@ impl Checker<'_> {
                 format!("there is a function `{0}`, but `{0}(...)` also has to create the struct", name.text);
             return fail(name.span, message);
         }
+        for (index, field) in structure.fields.iter().enumerate() {
+            check_reserved(&field.name, &["__"])?;
+            if structure.fields[..index].iter().any(|other| other.name.text == field.name.text) {
+                return fail(field.name.span, format!("field `{}` already exists", field.name.text));
+            }
+            for ty in field.ty.names() {
+                if ty.text == name.text {
+                    return fail(ty.span, format!("a `{0}` cannot have another `{0}` in it", name.text));
+                }
+                if self.find_struct(&ty.text).is_none() && self.will_contain(&ty.text, &name.text) {
+                    // Moving one of them above the other would not help.
+                    let message = format!(
+                        "a `{0}` cannot have a `{1}` in it, because a `{1}` has a `{0}` in it",
+                        name.text, ty.text
+                    );
+                    return fail(ty.span, message);
+                }
+            }
+        }
+        if !structure.types.is_empty() {
+            return self.declare_template(structure);
+        }
         let created = self.created.clone();
+        let (fields, parts) = self.checked_fields(structure)?;
+        // What the defaults create is only needed if something uses this struct.
+        self.created = created;
+        let (name, span) = (name.text.clone(), name.span);
+        self.structs.push(Struct { name, home: self.home, span, fields, parts, ..Struct::default() });
+        Ok(())
+    }
+
+    /// The fields of a struct, and what is in it.
+    fn checked_fields(&mut self, structure: &ast::Struct) -> Result<(Vec<Field>, Vec<Part>)> {
         let mut fields: Vec<Field> = Vec::new();
         let mut parts = Vec::new();
         for field in &structure.fields {
-            check_reserved(&field.name, &["__"])?;
-            if fields.iter().any(|other| other.name == field.name.text) {
-                return fail(field.name.span, format!("field `{}` already exists", field.name.text));
-            }
-            if let Some(ty) = field.ty.name()
-                && ty.text == name.text
-            {
-                return fail(ty.span, format!("a `{0}` cannot have another `{0}` in it", name.text));
-            }
-            if let Some(ty) = field.ty.name()
-                && self.find_struct(&ty.text).is_none()
-                && self.will_contain(&ty.text, &name.text)
-            {
-                // Moving one of them above the other would not help.
-                let message = format!(
-                    "a `{0}` cannot have a `{1}` in it, because a `{1}` has a `{0}` in it",
-                    name.text, ty.text
-                );
-                return fail(ty.span, message);
-            }
             let (ty, is_list) = self.written_type(&field.ty, field.is_list, field.name.span)?;
             parts.extend(self.parts(&format!(".{}", field.name.text), ty, is_list));
             if parts.len() > MAX_STRUCT_SIZE {
@@ -1589,11 +1615,7 @@ impl Checker<'_> {
             let name = field.name.text.clone();
             fields.push(Field { name, ty, is_list, default });
         }
-        // What the defaults create is only needed if something uses this struct.
-        self.created = created;
-        let (name, span) = (name.text.clone(), name.span);
-        self.structs.push(Struct { name, home: self.home, span, fields, parts, grid: None, table: None });
-        Ok(())
+        Ok((fields, parts))
     }
 
     /// Checks what a field starts from. If a function is needed for that, this gives the result instead.
@@ -1604,6 +1626,7 @@ impl Checker<'_> {
         ty: Ty,
         is_list: bool,
     ) -> Result<ast::Expr> {
+        self.note_new(value, Some((ty, is_list)))?;
         let (before, stored) = self.in_advance(|checker| {
             let mut stored = Vec::new();
             if is_list {
@@ -1616,7 +1639,9 @@ impl Checker<'_> {
             }
             Ok(stored)
         })?;
-        if before.is_empty() && stored.iter().all(|(_, source)| source.is_known()) {
+        // Nothing else knows what `T` is in there, or which version of a struct a call creates.
+        let is_plain = self.type_names.is_empty() && !has_call(value);
+        if is_plain && before.is_empty() && stored.iter().all(|(_, source)| source.is_known()) {
             return Ok(value.clone());
         }
         let known = self.known_parts(&before, stored);
@@ -1683,7 +1708,7 @@ impl Checker<'_> {
                 return true;
             }
             if seen.insert(structure.name.span.start) {
-                let types = structure.fields.iter().filter_map(|field| field.ty.name());
+                let types = structure.fields.iter().flat_map(|field| field.ty.names());
                 waiting.extend(types.filter_map(|ty| find(structure.home.file, &ty.text)));
             }
         }
@@ -1695,6 +1720,7 @@ impl Checker<'_> {
         let name = match name {
             ast::TypeName::Plain(ty) => return Ok(Ty::One(*ty)),
             ast::TypeName::Named(name) => name,
+            ast::TypeName::Of(name, types) => return self.version_type(name, types),
             ast::TypeName::Grid(row) => {
                 let item = self.resolve(row)?;
                 self.check_items(item, row.span().unwrap_or(Span { start: 0, end: 0 }))?;
@@ -1708,6 +1734,7 @@ impl Checker<'_> {
             return Ok(Ty::Enum(index));
         }
         match self.find_struct(&name.text) {
+            Some(index) if self.is_template(index) => self.needs_types(name, index),
             Some(index) => Ok(Ty::Struct(index)),
             None if self.declares(&name.text, Kind::Struct) => fail(name.span, declared_later(&name.text)),
             None if self.is_private_elsewhere(&name.text, &[Kind::Struct, Kind::Enum]) => {
@@ -1746,7 +1773,7 @@ impl Checker<'_> {
                 fields: vec![field("items", item), field("row ends", Ty::One(Type::Num))],
                 parts,
                 grid: Some(item),
-                table: None,
+                ..Struct::default()
             });
             self.structs.len() - 1
         });
@@ -1934,8 +1961,8 @@ impl Checker<'_> {
                 },
             },
             ast::ExprKind::Call(call) => {
-                if let Some(index) = self.find_struct(&call.name.text) {
-                    return Some((Ty::Struct(index), false));
+                if self.find_struct(&call.name.text).is_some() {
+                    return self.struct_of(call).map(|index| (Ty::Struct(index), false));
                 }
                 if let Some(index) = self.enum_called(call) {
                     return Some((Ty::Enum(index), false));
@@ -1943,12 +1970,27 @@ impl Checker<'_> {
                 if self.is_list_call(call) {
                     return None;
                 }
+                // Calls can be in each other, so this looks at each value only once.
+                let guessed = OnceCell::new();
+                let args = || guessed.get_or_init(|| self.guess_all(&call.args));
                 if call.name.text == SLICE
-                    && let Some(list) = call.args.first().and_then(|list| self.guess(list))
+                    && let Some(list) = args().first().copied().flatten()
                     && list.1
                     && !self.has_own_for(SLICE, list)
                 {
                     return Some(list);
+                }
+                // There may not be a version of these for this type yet.
+                let name = call.name.text.as_str();
+                if ["pop", "random_item", "join", IS_EMPTY].contains(&name)
+                    && let Some(list @ (item, true)) = args().first().copied().flatten()
+                    && !self.has_own_for(name, list)
+                {
+                    return Some(match name {
+                        "join" => (Ty::One(Type::Str), false),
+                        IS_EMPTY => (Ty::One(Type::Bool), false),
+                        _ => (item, false),
+                    });
                 }
                 let fits = |function: &&Function| {
                     function.name == call.name.text
@@ -1956,12 +1998,16 @@ impl Checker<'_> {
                         && function.types.len() >= call.args.len()
                 };
                 let is_meant = |function: &Function| {
-                    let mut args = function.types.iter().zip(&call.args);
                     function.is_own()
-                        && args.all(|(taken, arg)| self.guess(arg) == Some((taken.ty, taken.is_list())))
+                        && function
+                            .types
+                            .iter()
+                            .zip(args())
+                            .all(|(taken, arg)| *arg == Some((taken.ty, taken.is_list())))
                 };
                 if !self.functions.iter().filter(fits).any(is_meant)
-                    && let Some(found) = self.generic_shape(call)
+                    && self.is_generic(name)
+                    && let Some(found) = self.generic_shape(call, args())
                 {
                     return Some(found);
                 }
@@ -1972,8 +2018,13 @@ impl Checker<'_> {
                 // A private one comes before the ones of other files.
                 let has_private = self.functions.iter().filter(fits).any(|function| function.home.is_private);
                 let functions = functions.filter(|function| !has_private || function.home.is_private);
-                let returned =
-                    functions.filter_map(|function| function.returns.map(|ty| (ty, function.returns_list)));
+                let functions: Vec<&Function> = functions.collect();
+                if let Some(meant) = functions.iter().find(|function| is_meant(function)) {
+                    return meant.returns.map(|ty| (ty, meant.returns_list));
+                }
+                let returned = functions
+                    .iter()
+                    .filter_map(|function| function.returns.map(|ty| (ty, function.returns_list)));
                 let returned: Vec<(Ty, bool)> = returned.collect();
                 let with_lists = returned.iter().find(|(ty, is_list)| *is_list || self.has_lists(*ty));
                 with_lists.or(returned.first()).copied()
@@ -2012,9 +2063,11 @@ impl Checker<'_> {
 
     /// How to create this struct, as in `Point(x, y)`.
     fn example(&self, index: usize) -> String {
-        let Struct { name, fields, .. } = &self.structs[index];
-        let fields: Vec<&str> = fields.iter().map(|field| field.name.as_str()).collect();
-        format!("{name}({})", fields.join(", "))
+        let Struct { fields, template, .. } = &self.structs[index];
+        let declared = template.iter().flat_map(|template| &template.fields);
+        let declared = declared.map(|field| field.name.text.as_str());
+        let fields: Vec<&str> = fields.iter().map(|field| field.name.as_str()).chain(declared).collect();
+        format!("{}({})", self.short_name(index), fields.join(", "))
     }
 
     /// A struct as text, written like it is in a script.
@@ -2084,9 +2137,8 @@ impl Checker<'_> {
                 texts.push(String::new());
             }
             Ty::Struct(index) => {
-                let Struct { name, fields, .. } = &self.structs[index];
-                add(texts, &format!("{name}("));
-                for (index, field) in fields.iter().enumerate() {
+                add(texts, &format!("{}(", self.short_name(index)));
+                for (index, field) in self.structs[index].fields.iter().enumerate() {
                     add(texts, if index == 0 { "" } else { ", " });
                     self.add_texts(field.ty, texts);
                 }
@@ -2287,6 +2339,7 @@ impl Checker<'_> {
                 "this cannot use another parameter, because it is the same for every call",
             );
         }
+        self.note_new(default, Some((ty, false)))?;
         let later = "this has to be a value that is known before anything runs, such as 0 or a constant";
         let (value, _) =
             self.known_or_fail(default.span, later, |checker| Ok((checker.expect_any(default, ty)?, ty)))?;
@@ -2650,8 +2703,7 @@ impl Checker<'_> {
     /// `create_clone(...)`, which sets the variables for the values first.
     fn create_clone(&mut self, call: &ast::Call, out: &mut Vec<Stmt>) -> Result<Stmt> {
         let span = call.name.span;
-        let plain =
-            ast::Call { args: Vec::new(), labels: Vec::new(), is_method: false, name: call.name.clone() };
+        let plain = ast::Call::new(call.name.clone(), Vec::new(), Vec::new());
         let Callee::Function(checked) = self.call(&plain)? else { unreachable!("it is in the library") };
         if self.from_stage {
             self.plain_clones.extend(self.current.as_ref().map(|current| current.id.0));
@@ -2783,6 +2835,9 @@ impl Checker<'_> {
             );
             return fail(param.name.span, message);
         }
+        for arg in &event.args {
+            self.note_new(arg, None)?;
+        }
         if name == HOOK_HAT {
             return self.hook_hat(event);
         }
@@ -2893,12 +2948,7 @@ impl Checker<'_> {
 
     /// Any event of an extension, which is written like a call to `HOOK_VOID`.
     fn hook_hat(&mut self, event: &ast::Event) -> Result<Event> {
-        let call = ast::Call {
-            name: event.name.clone(),
-            args: event.args.clone(),
-            labels: Vec::new(),
-            is_method: false,
-        };
+        let call = ast::Call::new(event.name.clone(), event.args.clone(), Vec::new());
         let (before, Hook { opcode, slots }) = self.in_advance(|checker| checker.hook(&call))?;
         let mut label = opcode.split_once('_').map_or(opcode.as_str(), |(_, name)| name).to_owned();
         let mut inputs = Vec::new();
@@ -2952,6 +3002,7 @@ impl Checker<'_> {
             .flat_map(|function| function.types.iter().map(|taken| taken.ty).chain(function.returns));
         let mut waiting: Vec<Ty> = variables.chain(functions).collect();
         waiting.extend(self.created.iter().copied().map(Ty::Struct));
+        waiting.extend(self.structs_of_generics().map(Ty::Struct));
         let mut used = BTreeSet::new();
         while let Some(ty) = waiting.pop() {
             if let Ty::Struct(index) = ty
@@ -2959,6 +3010,9 @@ impl Checker<'_> {
             {
                 waiting.extend(self.structs[index].fields.iter().map(|field| field.ty));
                 waiting.extend(self.table_item(ty));
+                if let Some(version) = &self.structs[index].version {
+                    used.insert(version.template);
+                }
             }
         }
         used
@@ -3090,6 +3144,7 @@ impl Checker<'_> {
 
     fn own_statement(&mut self, statement: &ast::Stmt, out: &mut Vec<Stmt>) -> Result<()> {
         use ast::StmtKind;
+        self.note_statement(statement)?;
         let statement = &*self.moved_statement(statement);
         if let StmtKind::Call(call) = &statement.kind
             && self.find_struct(&call.name.text).is_none()
@@ -3323,6 +3378,7 @@ impl Checker<'_> {
                 self.statement(start, out)?;
                 let start =
                     Box::new(out.pop().unwrap_or(Stmt::If(Expr::Bool(false), Vec::new(), Vec::new())));
+                self.note_new(condition, None)?;
                 let condition = &*self.moved(condition);
                 let checked = Stmt::For {
                     start,
@@ -4212,12 +4268,7 @@ impl Checker<'_> {
         let (Operand::One(Expr::Text(message)), Ty::One(Type::Str)) = known else {
             return fail(name.span, later);
         };
-        let without = ast::Call {
-            args: vec![name.clone()],
-            labels: vec![None],
-            is_method: false,
-            name: call.name.clone(),
-        };
+        let without = ast::Call::new(call.name.clone(), vec![name.clone()], vec![None]);
         let Callee::Function(call) = self.call(&without)? else { unreachable!("it is in the library") };
         let sent = self.sent.len() - 1;
         let mut checked = Vec::new();
@@ -4829,7 +4880,8 @@ impl Checker<'_> {
             }
             ExprKind::Item { list, index } => return self.item(list, index, expr.span),
             ExprKind::Call(call) => {
-                if let Some(index) = self.find_struct(&call.name.text) {
+                if self.find_struct(&call.name.text).is_some() {
+                    let index = self.created_struct(call)?;
                     if self.has_lists(Ty::Struct(index)) {
                         let message = format!(
                             "a `{0}` has a list in it, so it has to be in a variable before anything can use it, \
@@ -4951,7 +5003,7 @@ impl Checker<'_> {
             return fail(variable.span, only_elsewhere(&variable.text));
         }
         if let Readable::Constant(ty, value) = found {
-            let (range, field) = self.fields(*ty, fields)?;
+            let (range, field) = self.fields(self.type_of_shared(ty), fields)?;
             let value = match value.clone() {
                 Operand::Struct(value) if !fields.is_empty() => part(value, range, field),
                 value => value,
@@ -4994,20 +5046,20 @@ impl Checker<'_> {
                 );
                 return fail(path.span(), message);
             }
-            Readable::Struct { name, index: None, .. } => {
+            Readable::Struct { name, ty: None, .. } => {
                 let message = format!(
                     "only `{sprite}` knows the struct `{name}`; use one of its fields, or declare it in the stage's \
                      script, where every sprite can use it"
                 );
                 return fail(path.span(), message);
             }
-            Readable::Struct { index: Some(index), fields, .. } => {
+            Readable::Struct { ty: Some(ty), fields, .. } => {
                 let mut values = Vec::new();
                 for (name, field) in fields {
                     values.push(self.read_from_sprite(path, &format!("{shown}.{name}"), field)?.0);
                 }
                 let order = (0..values.len()).collect();
-                return Ok((Operand::Struct(StructValue::New(values, order)), Ty::Struct(*index)));
+                return Ok((Operand::Struct(StructValue::New(values, order)), self.type_of_shared(ty)));
             }
         };
         let written = &shown[sprite.len() + 1..];
@@ -5231,7 +5283,8 @@ impl Checker<'_> {
         index: usize,
     ) -> Result<Vec<(usize, Cow<'c, ast::Expr>)>> {
         self.created.insert(index);
-        let Struct { name, fields, .. } = &self.structs[index];
+        self.check_types(call)?;
+        let (name, fields) = (self.short_name(index), &self.structs[index].fields);
         if call.is_method {
             let message = format!("`{name}` is a struct, which is created with `{}`", self.example(index));
             return fail(call.name.span, message);
@@ -5313,7 +5366,7 @@ impl Checker<'_> {
             }
         };
         if let ast::ExprKind::Call(call) = &expr.kind
-            && self.find_struct(&call.name.text) == Some(index)
+            && self.struct_of(call) == Some(index)
         {
             for (field, value) in self.new_fields(call, index)? {
                 let fields = &self.structs[index].fields;
@@ -5420,6 +5473,7 @@ impl Checker<'_> {
 
     /// Fails if a call to something that has no parameters has names in it.
     fn check_labels(&self, call: &ast::Call) -> Result<()> {
+        self.check_types(call)?;
         let Some(label) = call.labels.iter().flatten().next() else { return Ok(()) };
         let name = call.name.text.as_str();
         let is_built_in = self.is_list_call(call)
@@ -6536,10 +6590,17 @@ fn part(value: StructValue, range: Range<usize>, ty: Ty) -> Operand {
     {
         let mut start = 0;
         for field in fields {
-            if start == range.start {
-                return field.clone();
+            let end = start + single_values(field.clone()).len();
+            if range.start < end {
+                return match field {
+                    // It is a field of this one.
+                    Operand::Struct(value) if !matches!(ty, Ty::Struct(_)) || range.len() < end - start => {
+                        part(value.clone(), range.start - start..range.end - start, ty)
+                    }
+                    field => field.clone(),
+                };
             }
-            start += single_values(field.clone()).len();
+            start = end;
         }
     }
     let value = match value {

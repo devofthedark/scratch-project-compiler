@@ -1,0 +1,13 @@
+define "push %s" (item)
+  control_if CONDITION=(operator_not OPERAND=(data_listcontainsitem ITEM=@item LIST=stack.items))
+    data_addtolist ITEM=@item LIST=stack.items
+event_whenflagclicked
+  data_setvariableto VALUE=1 VARIABLE=best.first
+  data_setvariableto VALUE="Ann" VARIABLE=best.second
+  data_deletealloflist LIST=stack.items
+  procedures_call "push %s" arg_0=5
+  data_setvariableto VALUE=(operator_add NUM1=$best.first NUM2=1) VARIABLE=best.first
+  data_setvariableto VALUE="Bo" VARIABLE=best.second
+  data_setvariableto VALUE=$best.second VARIABLE=turned.first
+  data_setvariableto VALUE=$best.first VARIABLE=turned.second
+  looks_say MESSAGE=(operator_join STRING1=(operator_join STRING1=(operator_join STRING1="Pair(\"" STRING2=$turned.first) STRING2="\", ") STRING2=(operator_join STRING1=$turned.second STRING2=")"))

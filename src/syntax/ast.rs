@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::diagnostics::Span;
 
@@ -61,6 +62,8 @@ pub enum TypeName {
     Plain(Type),
     /// The name of a struct or enum.
     Named(Name),
+    /// A struct for every type with the ones that it is for, as in `Pair<num, str>`.
+    Of(Name, Vec<TypeName>),
     /// A list of lists of these, as in `num[][]`.
     Grid(Box<TypeName>),
 }
@@ -71,12 +74,42 @@ impl TypeName {
         self.name().map(|name| name.span)
     }
 
-    /// The name of the struct or enum in it.
+    /// The name of the struct or enum in it. For one like `Pair<A, B>`, that is `Pair`.
     pub fn name(&self) -> Option<&Name> {
         match self {
             TypeName::Plain(_) => None,
-            TypeName::Named(name) => Some(name),
+            TypeName::Named(name) | TypeName::Of(name, _) => Some(name),
             TypeName::Grid(row) => row.name(),
+        }
+    }
+
+    /// All names in it, which includes the ones between `<` and `>`.
+    pub fn names(&self) -> Vec<&Name> {
+        let mut names: Vec<&Name> = self.name().into_iter().collect();
+        match self {
+            TypeName::Of(_, types) => names.extend(types.iter().flat_map(TypeName::names)),
+            TypeName::Grid(row) => names = row.names(),
+            _ => {}
+        }
+        names
+    }
+
+    pub fn mentions(&self, name: &str) -> bool {
+        self.names().iter().any(|other| other.text == name)
+    }
+}
+
+/// How a script writes it.
+impl fmt::Display for TypeName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TypeName::Plain(ty) => write!(f, "{ty}"),
+            TypeName::Named(name) => f.write_str(&name.text),
+            TypeName::Of(name, types) => {
+                let types: Vec<String> = types.iter().map(TypeName::to_string).collect();
+                write!(f, "{}<{}>", name.text, types.join(", "))
+            }
+            TypeName::Grid(row) => write!(f, "{row}[][]"),
         }
     }
 }
@@ -98,6 +131,8 @@ pub enum Item {
 pub struct Struct {
     pub name: Name,
     pub home: Home,
+    /// The names that stand for any type, as in `struct Pair<A, B> { ... }`.
+    pub types: Vec<Name>,
     pub fields: Vec<Field>,
 }
 
@@ -349,11 +384,50 @@ pub struct Choice {
 #[derive(Debug, Clone)]
 pub struct Call {
     pub name: Name,
+    /// For a new struct, what is between `<` and `>`, as in `Stack<num>([])`.
+    pub types: Vec<TypeName>,
     pub args: Vec<Expr>,
     /// For each argument, the name of the field or parameter in front of it, as in `Point(x: 1)`.
     pub labels: Vec<Option<Name>>,
     /// Whether it is written as `x.f(y)`, which means `f(x, y)`.
     pub is_method: bool,
+    /// The position of the struct that it creates, if the name alone does not show that. See `sema::templates`, which is
+    /// what sets it.
+    pub made: Made,
+}
+
+/// The position of a struct, or nothing. The checker sets it in a script that it only reads otherwise.
+#[derive(Debug)]
+pub struct Made(AtomicUsize);
+
+impl Made {
+    const NOTHING: usize = usize::MAX;
+
+    pub fn get(&self) -> Option<usize> {
+        Some(self.0.load(Ordering::Relaxed)).filter(|index| *index != Self::NOTHING)
+    }
+
+    pub fn set(&self, index: Option<usize>) {
+        self.0.store(index.unwrap_or(Self::NOTHING), Ordering::Relaxed);
+    }
+}
+
+impl Default for Made {
+    fn default() -> Self {
+        Made(AtomicUsize::new(Self::NOTHING))
+    }
+}
+
+impl Clone for Made {
+    fn clone(&self) -> Self {
+        Made(AtomicUsize::new(self.0.load(Ordering::Relaxed)))
+    }
+}
+
+impl Call {
+    pub fn new(name: Name, args: Vec<Expr>, labels: Vec<Option<Name>>) -> Self {
+        Call { name, types: Vec::new(), args, labels, is_method: false, made: Made::default() }
+    }
 }
 
 #[derive(Debug, Clone)]

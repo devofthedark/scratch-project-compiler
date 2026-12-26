@@ -10,7 +10,7 @@ use crate::diagnostics::{Diagnostic, Result, Span, fail};
 use crate::syntax::ast::{self, BinaryOp, ExprKind, Home, TypeName};
 
 /// What goes in front of the types in a message about the code of a version.
-const HERE: &str = "; here, ";
+pub(super) const HERE: &str = "; here, ";
 
 /// A function for every type.
 pub(super) struct Generic {
@@ -29,7 +29,7 @@ impl Generic {
 }
 
 /// What the types of a function stand for, as far as that is known.
-type Known = Vec<Option<Ty>>;
+pub(super) type Known = Vec<Option<Ty>>;
 
 impl Checker<'_> {
     /// Makes a function for every type known. Its body is only checked for the types that something calls it with.
@@ -66,9 +66,7 @@ impl Checker<'_> {
                     format!("there is a type `{0}` already, so `{0}` cannot stand for any type", ty.text);
                 return fail(ty.span, message);
             }
-            let is_shown = |param: &ast::Param| {
-                param.default.is_none() && param.ty.name().is_some_and(|name| name.text == ty.text)
-            };
+            let is_shown = |param: &ast::Param| param.default.is_none() && param.ty.mentions(&ty.text);
             if !function.params.iter().any(is_shown) {
                 let message = format!(
                     "nothing would show what `{0}` is; it has to be the type of a parameter, as in \
@@ -102,7 +100,7 @@ impl Checker<'_> {
     /// Creates the types of all lists with lists in them. What a call gives is worked out before the call is checked, and
     /// that can be one that nothing else uses.
     fn create_list_types(&mut self) {
-        let structs = (0..self.structs.len()).map(Ty::Struct);
+        let structs = (0..self.structs.len()).filter(|index| !self.is_template(*index)).map(Ty::Struct);
         let types = [Type::Num, Type::Str, Type::Bool].map(Ty::One).into_iter();
         let types: Vec<Ty> = types.chain(structs).chain((0..self.enums.len()).map(Ty::Enum)).collect();
         for ty in types.into_iter().filter(|ty| !self.is_list_type(*ty)).collect::<Vec<_>>() {
@@ -133,6 +131,25 @@ impl Checker<'_> {
         named
     }
 
+    pub(super) fn has_generics(&self) -> bool {
+        !self.generics.is_empty()
+    }
+
+    /// The functions with this name for every type, and where they are declared.
+    pub(super) fn generic_functions(&self, name: &str) -> Vec<(ast::Function, Home)> {
+        let named = self.generics_named(name).into_iter().map(|index| &self.generics[index].function);
+        named.map(|function| (function.clone(), function.home)).collect()
+    }
+
+    /// The structs that functions for every type take or return, whether or not anything calls them.
+    pub(super) fn structs_of_generics(&self) -> impl Iterator<Item = usize> {
+        self.generics.iter().flat_map(|Generic { function, .. }| {
+            let types = function.params.iter().map(|param| &param.ty).chain(&function.returns);
+            let names = types.flat_map(TypeName::names);
+            names.filter_map(|name| self.find_struct_for(function.home.file, &name.text))
+        })
+    }
+
     pub(super) fn is_generic(&self, name: &str) -> bool {
         !self.generics_named(name).is_empty()
     }
@@ -149,17 +166,9 @@ impl Checker<'_> {
     pub(super) fn generic_signatures(&self, name: &str) -> Vec<String> {
         let signature = |index: usize| {
             let params = self.generics[index].function.params.iter().map(|param| {
-                let ty = match &param.ty {
-                    TypeName::Plain(ty) => ty.to_string(),
-                    TypeName::Named(name) => name.text.clone(),
-                    TypeName::Grid(item) => match &**item {
-                        TypeName::Plain(ty) => format!("{ty}[][]"),
-                        other => format!("{}[][]", other.name().map_or("", |name| name.text.as_str())),
-                    },
-                };
                 let (reference, list) =
                     (if param.is_ref { "ref " } else { "" }, if param.is_list { "[]" } else { "" });
-                format!("{reference}{ty}{list}")
+                format!("{reference}{}{list}", param.ty)
             });
             format!("`{name}({})`", params.collect::<Vec<_>>().join(", "))
         };
@@ -170,32 +179,6 @@ impl Checker<'_> {
     pub(super) fn uncalled_generics(&self) -> Vec<(String, Span)> {
         let own = self.generics.iter().filter(|generic| !generic.from_stage && generic.versions.is_empty());
         own.map(|generic| (generic.function.name.text.clone(), generic.function.name.span)).collect()
-    }
-
-    /// Notes what a type stands for if a parameter with it gets this. Returns whether that can be right.
-    fn note_type(
-        &self,
-        types: &[ast::Name],
-        known: &mut Known,
-        param: &ast::Param,
-        (ty, is_list): (Ty, bool),
-    ) -> bool {
-        let position = |name: &ast::Name| types.iter().position(|other| other.text == name.text);
-        let Some(index) = param.ty.name().and_then(position) else { return true };
-        let found = match (&param.ty, param.is_list) {
-            (TypeName::Grid(_), _) => self.grid_item(ty).filter(|_| !is_list),
-            (_, true) if is_list => Some(ty),
-            (_, true) => self.table_item(ty),
-            (_, false) => (!is_list).then_some(ty),
-        };
-        // A type stands for the items of lists too, and only some lists can be items.
-        let found = found.filter(|ty| !self.is_list_type(*ty));
-        match (found, known[index]) {
-            (Some(found), None) => known[index] = Some(found),
-            (Some(found), Some(other)) if found == other => {}
-            _ => return false,
-        }
-        true
     }
 
     /// The version of a function for every type that fits a call with these types, if that comes before a function that
@@ -218,7 +201,8 @@ impl Checker<'_> {
             }
             let mut known = vec![None; function.types.len()];
             let note = |(param, arg): (&ast::Param, &Taken)| {
-                self.note_type(&function.types, &mut known, param, (arg.ty, arg.is_list()))
+                let ty = (&param.ty, param.is_list);
+                self.note_types(&function.types, &mut known, ty, (arg.ty, arg.is_list()), function.home.file)
             };
             if !params.iter().zip(args).all(note) {
                 continue;
@@ -318,10 +302,7 @@ impl Checker<'_> {
     ) -> Diagnostic {
         let Generic { function, from_stage, .. } = &self.generics[index];
         if !error.message.contains(HERE) {
-            let types = function.types.iter().zip(types);
-            let types: Vec<String> =
-                types.map(|(name, ty)| format!("`{}` is `{}`", name.text, self.type_name(*ty))).collect();
-            error.message += &format!("{HERE}{}", types.join(" and "));
+            error.message += &self.here(&function.types, types);
         }
         if *from_stage && !caller_from_stage {
             // The code is in another file.
@@ -334,49 +315,48 @@ impl Checker<'_> {
         error
     }
 
-    /// The type that a call to one of them returns, and whether it is a list of these, without checking the call.
-    pub(super) fn generic_shape(&self, call: &ast::Call) -> Option<(Ty, bool)> {
+    /// What to add to an error in code for every type, which says what the types are.
+    pub(super) fn here(&self, names: &[ast::Name], types: &[Ty]) -> String {
+        const MAX_LENGTH: usize = 60;
+        let types = names.iter().zip(types).map(|(name, ty)| {
+            let mut shown = self.type_name(*ty);
+            if shown.chars().count() > MAX_LENGTH {
+                shown = shown.chars().take(MAX_LENGTH).chain(['…']).collect();
+            }
+            format!("`{}` is `{shown}`", name.text)
+        });
+        format!("{HERE}{}", types.collect::<Vec<_>>().join(" and "))
+    }
+
+    pub(super) fn guess_all(&self, args: &[ast::Expr]) -> Vec<Option<(Ty, bool)>> {
+        args.iter().map(|arg| self.guess(arg)).collect()
+    }
+
+    /// The type that a call to one of them returns, and whether it is a list of these, without checking the call. `args`
+    /// are the types that its values seem to have.
+    pub(super) fn generic_shape(&self, call: &ast::Call, args: &[Option<(Ty, bool)>]) -> Option<(Ty, bool)> {
         self.generics_named(&call.name.text).into_iter().find_map(|index| {
             let function = &self.generics[index].function;
-            if function.params.len() < call.args.len() {
+            if function.params.len() < args.len() {
                 return None;
             }
             let mut known = vec![None; function.types.len()];
-            for (param, arg) in function.params.iter().zip(&call.args) {
-                if let Some(found) = self.guess(arg)
-                    && !self.note_type(&function.types, &mut known, param, found)
+            for (param, arg) in function.params.iter().zip(args) {
+                if let Some(found) = *arg
+                    && !self.note_types(
+                        &function.types,
+                        &mut known,
+                        (&param.ty, param.is_list),
+                        found,
+                        function.home.file,
+                    )
                 {
                     return None;
                 }
             }
-            let returns = function.returns.as_ref()?;
-            let name = returns.name();
-            let stands_for = name.and_then(|name| function.types.iter().position(|ty| ty.text == name.text));
-            let item = match (stands_for, name) {
-                (Some(index), _) => known[index]?,
-                (None, Some(name)) => match self.find_struct_for(function.home.file, &name.text) {
-                    Some(index) => Ty::Struct(index),
-                    None => Ty::Enum(self.find_enum_for(function.home.file, &name.text)?),
-                },
-                (None, None) => match returns {
-                    TypeName::Plain(ty) => Ty::One(*ty),
-                    TypeName::Grid(item) => match &**item {
-                        TypeName::Plain(ty) => Ty::One(*ty),
-                        _ => return None,
-                    },
-                    TypeName::Named(_) => return None,
-                },
-            };
-            let list_of = |is_right: &dyn Fn(&super::Struct) -> bool| {
-                self.structs.iter().position(is_right).map(|index| (Ty::Struct(index), false))
-            };
-            match item {
-                _ if matches!(returns, TypeName::Grid(_)) => list_of(&|other| other.grid == Some(item)),
-                Ty::Struct(index) if function.returns_list && self.has_lists(item) => {
-                    list_of(&|other| other.table == Some(index))
-                }
-                _ => Some((item, function.returns_list)),
-            }
+            let names = function.types.iter().map(|name| name.text.as_str()).zip(known);
+            let names: Vec<(&str, Option<Ty>)> = names.collect();
+            self.known_type(function.returns.as_ref()?, function.returns_list, &names, function.home.file)
         })
     }
 
@@ -406,18 +386,20 @@ impl Checker<'_> {
                     _ => Some((item, true)),
                 }
             }
-            ExprKind::Field { object, field } => self.shape(expr).or_else(|| {
-                let ExprKind::Variable(name) = &object.kind else { return None };
-                let index = self.enum_type(name)?;
-                self.enums[index].values.contains(&field.text).then_some((Ty::Enum(index), false))
-            }),
+            ExprKind::Field { object, field } => {
+                self.shape(expr).or_else(|| self.guess_sprite(expr)).or_else(|| {
+                    let ExprKind::Variable(name) = &object.kind else { return None };
+                    let index = self.enum_type(name)?;
+                    self.enums[index].values.contains(&field.text).then_some((Ty::Enum(index), false))
+                })
+            }
             ExprKind::Item { list, .. } => self
                 .shape(expr)
                 .or_else(|| if self.guess(list) == one(Type::Str) { one(Type::Str) } else { None }),
             ExprKind::Call(call) => match call.name.text.as_str() {
                 "num" | "length" | "index_of" => one(Type::Num),
                 "str" => one(Type::Str),
-                "contains" => one(Type::Bool),
+                "contains" | "is_num" => one(Type::Bool),
                 _ => self.shape(expr),
             },
             ExprKind::Choose { yes, no, .. } => self.guess(yes).or_else(|| self.guess(no)),

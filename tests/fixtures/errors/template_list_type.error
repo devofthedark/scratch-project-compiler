@@ -1,0 +1,1 @@
+2:21: a list cannot stand between `<` and `>`; let the struct have the list, as in `struct Box<T> { T[] items; }`
