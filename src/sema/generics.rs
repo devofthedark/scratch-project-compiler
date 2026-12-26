@@ -291,6 +291,7 @@ impl Checker<'_> {
         let changed = std::mem::take(&mut self.changed_items);
         let statement_call = self.statement_call.take();
         let loops = std::mem::take(&mut self.loops);
+        let is_in_advance = std::mem::take(&mut self.is_in_advance);
         let needs_refresh = self.needs_refresh.take();
         let pauses = self.pauses;
         let outside = (self.in_library, self.from_stage);
@@ -302,6 +303,7 @@ impl Checker<'_> {
         (self.before, self.temporaries) = (before, temporaries);
         (self.copied_items, self.changed_items, self.statement_call) = (copied, changed, statement_call);
         (self.needs_refresh, self.pauses, self.loops) = (needs_refresh, pauses, loops);
+        self.is_in_advance = is_in_advance;
         result
     }
 

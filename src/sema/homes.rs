@@ -35,6 +35,7 @@ pub(super) struct Declaration<'a> {
     pub kind: Kind,
     home: Home,
     pub structure: Option<&'a ast::Struct>,
+    function: Option<&'a ast::Function>,
 }
 
 impl Declaration<'_> {
@@ -58,7 +59,8 @@ pub(super) fn own(item: &Item) -> Option<Declaration<'_>> {
         Item::Event(_) | Item::Import(_) => return None,
     };
     let structure = if let Item::Struct(structure) = item { Some(structure) } else { None };
-    Some(Declaration { name: name.text.clone(), kind, home, structure })
+    let function = if let Item::Function(function) = item { Some(function) } else { None };
+    Some(Declaration { name: name.text.clone(), kind, home, structure, function })
 }
 
 /// What only one file of the stage can use. The functions of that file are checked again for sprites.
@@ -80,6 +82,7 @@ pub(super) fn private_of_stage(stage: &super::Shared) -> Vec<Declaration<'static
             kind,
             home: home.of_stage(),
             structure: None,
+            function: None,
         })
         .collect()
 }
@@ -129,6 +132,12 @@ impl<'a> Checker<'a> {
 
     pub(super) fn declares(&self, name: &str, kind: Kind) -> bool {
         self.declaration_for(self.file(), name, kind).is_some()
+    }
+
+    /// Whether the current file can use a function of the script with this name that takes this many values.
+    pub(super) fn declares_function(&self, name: &str, count: usize) -> bool {
+        let functions = self.named(name).filter(|other| other.home.is_for(self.file()));
+        functions.filter_map(|other| other.function).any(|function| takes(function, count))
     }
 
     /// Whether another declaration of the script with this name and kind cannot be there together with the current one.
@@ -229,4 +238,10 @@ impl<'a> Checker<'a> {
 /// The error for something that only another file can use.
 pub(super) fn only_elsewhere(name: &str) -> String {
     format!("`{name}` is `private`, so only the file that declares it can use it")
+}
+
+/// Whether a function takes this many values.
+fn takes(function: &ast::Function, count: usize) -> bool {
+    let needed = function.params.iter().filter(|param| param.default.is_none()).count();
+    (needed..=function.params.len()).contains(&count)
 }

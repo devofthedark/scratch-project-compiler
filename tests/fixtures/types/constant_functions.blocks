@@ -1,0 +1,32 @@
+define "join %s" (separator) at once
+  data_setvariableto VALUE="" VARIABLE=join.result
+  data_setvariableto VALUE=0 VARIABLE=join.i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$join.i OPERAND2=(data_lengthoflist LIST=words)))
+    control_if CONDITION=(operator_gt OPERAND1=$join.i OPERAND2=0)
+      data_setvariableto VALUE=(operator_join STRING1=$join.result STRING2=@separator) VARIABLE=join.result
+    data_setvariableto VALUE=(operator_join STRING1=$join.result STRING2=(data_itemoflist INDEX=(operator_add NUM1=$join.i NUM2=1) LIST=words)) VARIABLE=join.result
+    data_changevariableby VALUE=1 VARIABLE=join.i
+  data_setvariableto VALUE=$join.result VARIABLE=return value
+define "wait_for %s" (time)
+  control_wait DURATION=@time
+event_whenbroadcastreceived BROADCAST_OPTION="castle"
+  pen_setPenColorToColor COLOR=color #ff8000
+  looks_say MESSAGE="CAVE"
+event_whenflagclicked
+  data_setvariableto VALUE=4 VARIABLE=total
+  data_deletealloflist LIST=words
+  data_addtolist ITEM="up" LIST=words
+  data_addtolist ITEM="down" LIST=words
+  data_setvariableto VALUE=5 VARIABLE=pet.hp
+  data_deletealloflist LIST=pet.marks
+  data_addtolist ITEM=2 LIST=pet.marks
+  data_addtolist ITEM=3 LIST=pet.marks
+  looks_setsizeto SIZE=30
+  procedures_call "wait_for %s" arg_0=3
+  data_setvariableto VALUE=5 VARIABLE=other.hp
+  data_deletealloflist LIST=other.marks
+  data_addtolist ITEM=2 LIST=other.marks
+  data_addtolist ITEM=3 LIST=other.marks
+  control_if CONDITION=(operator_equals OPERAND1="fast" OPERAND2="fast")
+    procedures_call "join %s" arg_0=" "
+    looks_say MESSAGE=$return value

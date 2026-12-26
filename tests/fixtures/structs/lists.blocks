@@ -26,8 +26,8 @@ event_whenflagclicked
   data_addtolist ITEM="rope" LIST=bag.slots.name
   data_deletealloflist LIST=bag.slots.count
   data_addtolist ITEM=1 LIST=bag.slots.count
-  data_setvariableto VALUE=5 VARIABLE=bag.gold
   data_deletealloflist LIST=bag.marks
+  data_setvariableto VALUE=5 VARIABLE=bag.gold
   data_addtolist ITEM="map" LIST=bag.slots.name
   data_addtolist ITEM=1 LIST=bag.slots.count
   data_replaceitemoflist INDEX=1 ITEM=(operator_add NUM1=(data_itemoflist INDEX=1 LIST=bag.slots.count) NUM2=1) LIST=bag.slots.count

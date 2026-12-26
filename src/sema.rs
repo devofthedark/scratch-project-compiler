@@ -1,5 +1,6 @@
 //! Checks names and types, and resolves every name to the thing it refers to.
 
+mod advance;
 mod generics;
 mod homes;
 mod labels;
@@ -283,6 +284,8 @@ pub enum Scope {
     Returned,
     /// Holds what a function that calls itself passes on to the next call. See `Instances::passed`.
     Passed,
+    /// Only for a value that is worked out before anything runs, so the project does not have it.
+    Advance,
 }
 
 /// A variable or list as the script knows it.
@@ -483,6 +486,8 @@ struct SharedVariable {
     is_list: bool,
     kept: Option<Kept>,
     is_constant: bool,
+    /// For a constant, what each part of it holds.
+    values: Vec<Initial>,
     home: Home,
 }
 
@@ -1120,6 +1125,8 @@ pub fn check(
         kept_clone_values: Vec::new(),
         plain_clones: BTreeSet::new(),
         enum_lists: Vec::new(),
+        constants: BTreeMap::new(),
+        is_in_advance: false,
         warnings: Vec::new(),
         item_uses: Vec::new(),
         displays: Vec::new(),
@@ -1149,12 +1156,20 @@ pub fn check(
             checker.home = item.home().of_stage();
             match item {
                 SharedItem::Variable(SharedVariable {
-                    name, shown, ty, is_list, kept, is_constant, ..
+                    name,
+                    shown,
+                    ty,
+                    is_list,
+                    kept,
+                    is_constant,
+                    values,
+                    ..
                 }) => {
                     let parts = checker.declare_as(name, shown, *ty, *is_list, Scope::Stage);
                     parts.iter().for_each(|id| checker.variables[id.0].kept = *kept);
                     if *is_constant {
                         checker.mark_constant();
+                        checker.constants.extend(parts.into_iter().zip(values.iter().cloned()));
                     }
                 }
                 SharedItem::Constant(name, ty, value, _) => {
@@ -1393,6 +1408,10 @@ struct Checker<'a> {
     plain_clones: BTreeSet<usize>,
     /// The lists with the values of enums that something goes through or looks into, by position.
     enum_lists: Vec<VarId>,
+    /// What is in the variables and lists of constants.
+    constants: BTreeMap<VarId, Initial>,
+    /// Whether this checks something that is worked out before anything runs.
+    is_in_advance: bool,
     warnings: Vec<Warning>,
     item_uses: Vec<ItemUse>,
     displays: Vec<DisplayUse>,
@@ -1545,27 +1564,11 @@ impl Checker<'_> {
                 );
                 return fail(field.name.span, message);
             }
+            let mut default = None;
             if let Some(value) = &field.default {
-                let mut stored = Vec::new();
-                if is_list {
-                    self.store_list(value, ty, 0, &mut stored)?;
-                } else if self.has_lists(ty) {
-                    self.store(value, ty, 0, &mut stored)?;
-                } else {
-                    let checked = self.declared_value(&field.name, ty, value)?;
-                    stored.push((0..0, Source::Value(checked)));
-                }
-                if !self.before.is_empty() || stored.iter().any(|(_, source)| source.known().is_none()) {
-                    let example = if field.is_list { "`[]` or `[1, 2]`" } else { "0 or \"\"" };
-                    return fail(
-                        value.span,
-                        format!(
-                            "a field has to start from a value that is known before anything runs, such as {example}"
-                        ),
-                    );
-                }
+                default = Some(self.field_start(field, value, ty, is_list)?);
             }
-            let (name, default) = (field.name.text.clone(), field.default.clone());
+            let name = field.name.text.clone();
             fields.push(Field { name, ty, is_list, default });
         }
         // What the defaults create is only needed if something uses this struct.
@@ -1573,6 +1576,42 @@ impl Checker<'_> {
         let (name, span) = (name.text.clone(), name.span);
         self.structs.push(Struct { name, home: self.home, span, fields, parts, grid: None, table: None });
         Ok(())
+    }
+
+    /// Checks what a field starts from. If a function is needed for that, this gives the result instead.
+    fn field_start(
+        &mut self,
+        field: &ast::Field,
+        value: &ast::Expr,
+        ty: Ty,
+        is_list: bool,
+    ) -> Result<ast::Expr> {
+        let (before, stored) = self.in_advance(|checker| {
+            let mut stored = Vec::new();
+            if is_list {
+                checker.store_list(value, ty, 0, &mut stored)?;
+            } else if checker.has_lists(ty) {
+                checker.store(value, ty, 0, &mut stored)?;
+            } else {
+                let checked = checker.declared_value(&field.name, ty, value)?;
+                stored.push((0..checker.types(ty).len(), Source::Value(checked)));
+            }
+            Ok(stored)
+        })?;
+        if before.is_empty() && stored.iter().all(|(_, source)| source.is_known()) {
+            return Ok(value.clone());
+        }
+        let known = self.known_parts(&before, stored);
+        let known = known.map(|parts| self.written_out(ty, is_list, &mut parts.into(), value.span));
+        let unknown = match known {
+            Ok(value) => return Ok(value),
+            Err(unknown) => unknown,
+        };
+        let example = if field.is_list { "`[]` or `[1, 2]`" } else { "0 or \"\"" };
+        let later = format!(
+            "a field has to start from a value that is known before anything runs, such as {example}"
+        );
+        fail(value.span, unknown.message(&later))
     }
 
     fn enumeration(&mut self, enumeration: &ast::Enum) -> Result<()> {
@@ -2194,13 +2233,10 @@ impl Checker<'_> {
                 "this cannot use another parameter, because it is the same for every call",
             );
         }
-        match evaluate(&self.expect_any(default, ty)?) {
-            Some(value) => Ok(Some(value)),
-            None => fail(
-                default.span,
-                "this has to be a value that is known before anything runs, such as 0 or a constant",
-            ),
-        }
+        let later = "this has to be a value that is known before anything runs, such as 0 or a constant";
+        let (value, _) =
+            self.known_or_fail(default.span, later, |checker| Ok((checker.expect_any(default, ty)?, ty)))?;
+        Ok(Some(value))
     }
 
     /// Checks the statements of a function that is declared already.
@@ -2432,8 +2468,11 @@ impl Checker<'_> {
             return fail(statement.span, message);
         };
         // These values are part of the project, and are there before anything runs.
-        let mut checked = Vec::new();
-        self.statement(statement, &mut checked)?;
+        let (_, checked) = self.in_advance(|checker| {
+            let mut checked = Vec::new();
+            checker.statement(statement, &mut checked)?;
+            Ok(checked)
+        })?;
         if let Some((kept, span)) = kept {
             let Binding { ty, is_list, parts, .. } = self.bindings.last().expect("it was just declared");
             if *kept == Kept::Cloud {
@@ -2441,54 +2480,27 @@ impl Checker<'_> {
             }
             parts.iter().for_each(|id| self.variables[id.0].kept = Some(*kept));
         }
-        let unknown = || {
-            fail(
-                value.span,
-                "a variable outside an `on` block has to start from a value that is known before anything runs, such \
-                 as 0 or a constant; set it to this in `on started { }`",
-            )
+        let parts = &self.bindings.last().expect("it was just declared").parts;
+        let unknown = match self.known_after(&checked, parts) {
+            Ok(initial) => return Ok(initial),
+            Err(unknown) => unknown,
         };
-        let values = |ids: Vec<VarId>, value: Operand| -> Vec<(VarId, Initial)> {
-            ids.into_iter().zip(single_values(value).into_iter().map(Initial::Value)).collect()
-        };
-        let Ok([checked]) = <[Stmt; 1]>::try_from(checked) else { return unknown() };
-        match checked {
-            Stmt::Set(ids, checked, _) => match evaluate(&checked) {
-                Some(value) => Ok(values(ids, value)),
-                None => unknown(),
-            },
-            Stmt::Store(stored) => {
-                let mut initial = Vec::new();
-                for Stored { ids, value } in stored {
-                    match value.known() {
-                        Some(Source::Value(value)) => initial.extend(values(ids, value)),
-                        Some(Source::Items(items)) => initial.extend(initial_lists(ids, items)),
-                        _ => return unknown(),
-                    }
+        // For a list, only one of the items can be the mistake.
+        if let (ast::ExprKind::List(written), Some((Stmt::Fill(_, items), before))) =
+            (&value.kind, checked.split_last())
+        {
+            for (item, written) in items.iter().zip(written) {
+                let ty = self.bindings.last().expect("it was just declared").ty;
+                if let Err(unknown) = self.known_value(before, item, ty) {
+                    let later = "the items of a list outside an `on` block have to be known before anything runs, such \
+                                 as 0 or a constant; add this one in `on started { }`";
+                    return fail(written.span, unknown.message(later));
                 }
-                Ok(initial)
             }
-            Stmt::Fill(ids, items) => {
-                let written: &[ast::Expr] = match &value.kind {
-                    ast::ExprKind::List(written) => written,
-                    // The values of an enum, which are all known.
-                    _ => &[],
-                };
-                let mut known = Vec::new();
-                for (index, item) in items.iter().enumerate() {
-                    let Some(item) = evaluate(item) else {
-                        return fail(
-                            written.get(index).unwrap_or(value).span,
-                            "the items of a list outside an `on` block have to be known before anything runs, such as \
-                             0 or a constant; add this one in `on started { }`",
-                        );
-                    };
-                    known.push(item);
-                }
-                Ok(initial_lists(ids, known))
-            }
-            _ => unknown(),
         }
+        let later = "a variable outside an `on` block has to start from a value that is known before anything runs, such \
+                     as 0 or a constant; set it to this in `on started { }`";
+        fail(value.span, unknown.message(later))
     }
 
     /// Checks what Scratch needs from a variable on its servers. `span` is the word `cloud`.
@@ -2755,10 +2767,9 @@ impl Checker<'_> {
             return fail(*span, format!("`on {name}` needs one value, as in `on {name}({example})`"));
         };
         if matches!(name.as_str(), "timer_above" | "loudness_above" | "video_motion_above") {
-            let (value, _) = self.value(arg)?;
-            let Some(Operand::One(Expr::Number(number))) = evaluate(&value) else {
-                return fail(arg.span, format!("this has to be a number, as in `on {name}({example})`"));
-            };
+            let message = format!("this has to be a number, as in `on {name}({example})`");
+            let (value, _) = self.known_or_fail(arg.span, &message, |checker| checker.value(arg))?;
+            let Operand::One(Expr::Number(number)) = value else { return fail(arg.span, message) };
             return Ok(match name.as_str() {
                 "timer_above" => Event::TimerAbove(number),
                 "video_motion_above" => Event::Hat(Hat {
@@ -2769,11 +2780,10 @@ impl Checker<'_> {
                 _ => Event::LoudnessAbove(number),
             });
         }
-        let (value, ty) = self.value(arg)?;
-        let (Some(Operand::One(Expr::Text(text))), Ty::One(Type::Str)) = (evaluate(&value), ty) else {
-            let message = format!(
-                "this has to be a text that is known before anything runs, as in `on {name}({example})`"
-            );
+        let message =
+            format!("this has to be a text that is known before anything runs, as in `on {name}({example})`");
+        let known = self.known_or_fail(arg.span, &message, |checker| checker.value(arg))?;
+        let (Operand::One(Expr::Text(text)), Ty::One(Type::Str)) = known else {
             return fail(arg.span, message);
         };
         Ok(match name.as_str() {
@@ -2835,11 +2845,13 @@ impl Checker<'_> {
             labels: Vec::new(),
             is_method: false,
         };
-        let Hook { opcode, slots } = self.hook(&call)?;
+        let (before, Hook { opcode, slots }) = self.in_advance(|checker| checker.hook(&call))?;
         let mut label = opcode.split_once('_').map_or(opcode.as_str(), |(_, name)| name).to_owned();
         let mut inputs = Vec::new();
         for Slot { key, kind, value, .. } in slots {
-            let input = match (known(&value).unwrap_or(value), kind) {
+            let value = Operand::One(value);
+            let value = self.known_value(&before, &value, Ty::One(Type::Str)).unwrap_or(value).one();
+            let input = match (value, kind) {
                 (Expr::Number(number), SlotKind::Input(_)) => HatInput::Number(number),
                 (Expr::Text(text), SlotKind::Input(_)) => HatInput::Text(text),
                 (value @ (Expr::Number(_) | Expr::Text(_)), kind) => {
@@ -3072,19 +3084,17 @@ impl Checker<'_> {
                     || self.looks_like_list(value)
                     || self.shape(value).is_some_and(|(ty, _)| self.has_lists(ty));
                 if is_list || holds_lists {
-                    let whole = self.whole(name, ty, is_list, value)?;
+                    let (before, whole) =
+                        self.in_advance(|checker| checker.whole(name, ty, is_list, value))?;
                     let Some((stored, ty, is_list)) = whole else { unreachable!("it has a list in it") };
-                    return self.declare_constant_lists(name, ty, is_list, stored, value.span);
+                    return self.declare_constant_lists(name, ty, is_list, (&before, stored), value.span);
                 }
-                let (checked, ty) = match ty {
-                    Some(ty) => (self.declared_value(name, ty, value)?, ty),
-                    None => self.value(value)?,
-                };
-                let Some(checked) = evaluate(&checked) else {
-                    let message = "a constant needs a value that is known before anything runs, such as 5 or \
-                                   `2 * SPEED`; use `let` for a variable";
-                    return fail(value.span, message);
-                };
+                let later = "a constant needs a value that is known before anything runs, such as 5 or \
+                             `2 * SPEED`; use `let` for a variable";
+                let (checked, ty) = self.known_or_fail(value.span, later, |checker| match ty {
+                    Some(ty) => Ok((checker.declared_value(name, ty, value)?, ty)),
+                    None => checker.value(value),
+                })?;
                 self.declare_constant(&name.text, ty, checked, scope);
                 return Ok(());
             }
@@ -3317,7 +3327,9 @@ impl Checker<'_> {
         let id = self.scratch_variable(&name, Type::Str, true, Scope::TopLevel);
         self.variables[id.0].is_constant = true;
         self.variables[id.0].is_enum = true;
-        self.initial.push((id, Initial::List(values)));
+        let values = Initial::List(values);
+        self.constants.insert(id, values.clone());
+        self.initial.push((id, values));
         self.enum_lists.push(id);
     }
 
@@ -3549,7 +3561,7 @@ impl Checker<'_> {
     fn temporary(&mut self, ty: Ty, is_list: bool) -> Vec<VarId> {
         self.temporaries += 1;
         let parts = self.parts(&format!("list {}", self.temporaries), ty, is_list);
-        let scope = self.scope();
+        let scope = if self.is_in_advance { Scope::Advance } else { self.scope() };
         let ids =
             parts.into_iter().map(|part| self.scratch_variable(&part.path, part.ty, part.is_list, scope));
         ids.collect()
@@ -4133,13 +4145,13 @@ impl Checker<'_> {
 
     fn send(&mut self, call: &ast::Call) -> Result<Stmt> {
         let [name, values @ ..] = &call.args[..] else { unreachable!("it has values") };
-        let (value, ty) = self.value(name)?;
-        let (Some(Operand::One(Expr::Text(message))), Ty::One(Type::Str)) = (evaluate(&value), ty) else {
-            let message = format!(
-                "the name of a message with values has to be known before anything runs, as in `{}(\"damage\", 5)`",
-                call.name.text
-            );
-            return fail(name.span, message);
+        let later = format!(
+            "the name of a message with values has to be known before anything runs, as in `{}(\"damage\", 5)`",
+            call.name.text
+        );
+        let known = self.known_or_fail(name.span, &later, |checker| checker.value(name))?;
+        let (Operand::One(Expr::Text(message)), Ty::One(Type::Str)) = known else {
+            return fail(name.span, later);
         };
         let without = ast::Call {
             args: vec![name.clone()],
@@ -4266,22 +4278,21 @@ impl Checker<'_> {
             if !given.insert(name) {
                 return fail(label.span, format!("`{name}` already has a value"));
             }
-            let (value, _) = self.value(arg)?;
-            let known = evaluate(&value);
-            if name == "large" {
-                let Some(Operand::One(Expr::Bool(large))) = known else {
-                    return fail(
-                        arg.span,
-                        "this has to be `true` or `false`, and known before anything runs",
-                    );
-                };
-                is_large = large;
-                continue;
-            }
-            let Some(Operand::One(Expr::Number(number))) = known else {
-                let message = "this has to be a number that is known before anything runs, because Scratch only \
-                               shows and hides a display, and cannot move or change it";
-                return fail(arg.span, message);
+            let later = match name {
+                "large" => "this has to be `true` or `false`, and known before anything runs",
+                _ => {
+                    "this has to be a number that is known before anything runs, because Scratch only shows and hides \
+                     a display, and cannot move or change it"
+                }
+            };
+            let (value, _) = self.known_or_fail(arg.span, later, |checker| checker.value(arg))?;
+            let number = match value {
+                Operand::One(Expr::Bool(large)) if name == "large" => {
+                    is_large = large;
+                    continue;
+                }
+                Operand::One(Expr::Number(number)) if name != "large" => number,
+                _ => return fail(arg.span, later),
             };
             let has_point = matches!(arg.kind, ast::ExprKind::Number { has_point: true, .. });
             let (from, to) = match name {
@@ -6152,6 +6163,7 @@ impl Checker<'_> {
             is_list: binding.is_list,
             kept: binding.parts.first().and_then(|id| self.variables[id.0].kept),
             is_constant: binding.is_constant,
+            values: binding.parts.iter().filter_map(|id| self.constants.get(id).cloned()).collect(),
             home: self.home,
         }
     }
@@ -6180,28 +6192,20 @@ impl Checker<'_> {
         name: &ast::Name,
         ty: Ty,
         is_list: bool,
-        stored: Parts,
+        (before, stored): (&[Stmt], Parts),
         span: Span,
     ) -> Result<()> {
-        let mut initial = Vec::new();
-        let is_known = self.before.is_empty();
         let ids = self.declare(&name.text, ty, is_list, Scope::TopLevel);
         self.mark_constant();
-        for (range, source) in stored {
-            let ids = ids[range].to_vec();
-            match source.known().filter(|_| is_known) {
-                Some(Source::Value(value)) => {
-                    let values = single_values(value).into_iter().map(Initial::Value);
-                    initial.extend(ids.into_iter().zip(values));
-                }
-                Some(Source::Items(items)) => initial.extend(initial_lists(ids, items)),
-                _ => {
-                    let message = "everything in a constant list has to be known before anything runs, such as 5 or \
-                                   `2 * SPEED`; use a variable instead";
-                    return fail(span, message);
-                }
+        let initial: Vec<(VarId, Initial)> = match self.known_parts(before, stored) {
+            Ok(initial) => ids.into_iter().zip(initial).collect(),
+            Err(unknown) => {
+                let later = "everything in a constant list has to be known before anything runs, such as 5 or \
+                             `2 * SPEED`; use a variable instead";
+                return fail(span, unknown.message(later));
             }
-        }
+        };
+        self.constants.extend(initial.iter().cloned());
         self.initial.extend(initial);
         Ok(())
     }
@@ -6627,13 +6631,13 @@ fn item_first(list: &str, fields: &[ast::Name]) -> String {
 }
 
 impl Source {
-    /// The same with all of its values written out, if they are known before anything runs.
-    fn known(&self) -> Option<Source> {
-        Some(match self {
-            Source::Value(value) => Source::Value(evaluate(value)?),
-            Source::Items(items) => Source::Items(items.iter().map(evaluate).collect::<Option<_>>()?),
-            Source::List(_) => return None,
-        })
+    /// Whether it is written out, or a calculation with values that are.
+    fn is_known(&self) -> bool {
+        match self {
+            Source::Value(value) => evaluate(value).is_some(),
+            Source::Items(items) => items.iter().all(|item| evaluate(item).is_some()),
+            Source::List(_) => false,
+        }
     }
 }
 
@@ -6651,15 +6655,6 @@ impl Operand {
 fn store_in(ids: &[VarId], stored: Vec<(Range<usize>, Source)>) -> Stmt {
     let stored = stored.into_iter().map(|(range, value)| Stored { ids: ids[range].to_vec(), value });
     Stmt::Store(stored.collect())
-}
-
-/// What Scratch lists start from, if their items are written out. Structs have a list for each part of them.
-fn initial_lists(ids: Vec<VarId>, items: Vec<Operand>) -> Vec<(VarId, Initial)> {
-    let mut lists: Vec<(VarId, Vec<Expr>)> = ids.into_iter().map(|id| (id, Vec::new())).collect();
-    for item in items {
-        lists.iter_mut().zip(single_values(item)).for_each(|((_, list), value)| list.push(value));
-    }
-    lists.into_iter().map(|(id, items)| (id, Initial::List(items))).collect()
 }
 
 /// The error for a list of another sprite.

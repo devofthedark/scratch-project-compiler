@@ -1,0 +1,1 @@
+1:11: everything in a constant list has to be known before anything runs, such as 5 or `2 * SPEED`; use a variable instead

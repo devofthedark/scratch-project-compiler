@@ -1,0 +1,1 @@
+1:65: `twice` only works while the project runs, and a constant needs a value that is known before anything runs, such as 5 or `2 * SPEED`; use `let` for a variable

@@ -102,7 +102,8 @@ pub fn timing(script: &Script, is_stage: bool) -> Timing {
                 | Scope::Function(_)
                 | Scope::Placeholder(_)
                 | Scope::Returned
-                | Scope::Passed => false,
+                | Scope::Passed
+                | Scope::Advance => false,
             }
     };
     let mut timing = Timing::default();

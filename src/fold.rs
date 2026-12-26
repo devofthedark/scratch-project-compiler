@@ -102,7 +102,8 @@ pub fn known(op: Operator, left: f64, right: f64) -> Option<f64> {
     storable(exact(op, left, right)? + 0.0)
 }
 
-fn exact(op: Operator, left: f64, right: f64) -> Option<f64> {
+/// As JavaScript works it out, which can be infinity or "not a number".
+pub fn exact(op: Operator, left: f64, right: f64) -> Option<f64> {
     Some(match op {
         Operator::Add => left + right,
         Operator::Subtract => left - right,
@@ -118,7 +119,7 @@ fn exact(op: Operator, left: f64, right: f64) -> Option<f64> {
 }
 
 /// Halves go up, also below zero.
-fn round(value: f64) -> f64 {
+pub fn round(value: f64) -> f64 {
     let below = value.floor();
     let rounded = if value - below >= 0.5 { below + 1.0 } else { below };
     // Scratch gives negative zero for these.

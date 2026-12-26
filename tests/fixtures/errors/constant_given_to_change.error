@@ -1,0 +1,1 @@
+1:29: `pop` changes what it is given, but `L` is a constant; copy it first, as in `let copy = L;`

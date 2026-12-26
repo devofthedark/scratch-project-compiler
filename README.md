@@ -338,9 +338,14 @@ on received(GAME_OVER) { say("Bye!"); }
 - A constant needs a value that is known in advance, before anything runs: a written-out one, another constant, or a
   calculation with these, such as `"Level " + str(FIRST + 1)`. It can be a `num`, `str`, `bool`, enum or struct.
   The same goes for other places that need such a value.
-- A constant can also be a list, as in `const LEVELS = ["cave", "castle"];`, or have lists in it. Nothing can change it, so
-  copy it first if you need to, as in `let levels = LEVELS;`. The editor shows it as a list. Other constants cannot use its
-  items, because Scratch only looks them up while the project runs.
+- The calculation can use the [functions that come with `spc`](#scratch-blocks), as in `const HALF = floor(SPEED / 2);`
+  or `const LAST = length(LEVELS) - 1;`, if they always give the same result. That leaves out ones such as `random` and
+  `answer`. The functions of the script only work while the project runs. `spc` does the calculation, so the project
+  only has the result. For `asin`, `ln` and others like them, its last digit can differ from what a browser gives.
+- A constant can also be a list, as in `const LEVELS = ["cave", "castle"];`, or have lists in it. Nothing can change it,
+  so copy it first if you need to, as in `let levels = LEVELS;`. The editor shows it as a list. Other constants can use
+  its items, as in `const FIRST = LEVELS[0];`, and an item that it does not have is an error there. A function can also
+  make the list, as in `const WORDS = split("up,down", ",");`.
 - Constants can be outside every `{ }` or in a block. One that uses another constant or a struct comes after it.
 - Enums have to be outside every `{ }`. Each one is a type of its own, so `State.menu` can only be compared with another
   `State`, and a typing mistake such as `State.meun` is an error. `str(state)` gives its name as text, and `say` shows it.
