@@ -17,7 +17,7 @@ use crate::imports::{self, Files, Loaded};
 use crate::lengths::{self, ItemUse};
 use crate::letters;
 use crate::lost::{LostChange, Original, Returned};
-use crate::lower::{Literal, Program, ShownAs, Stage, VarRef};
+use crate::lower::{self, Block, Debugging, Literal, Program, ShownAs, Stage, VarRef};
 use crate::picture::{Picture, prepare_svg};
 use crate::project::config::{self, CostumeConfig, ProjectConfig, SpriteConfig};
 use crate::project::scaffold::{BLANK_COSTUME, write_atomic};
@@ -44,17 +44,18 @@ const OTHER_SOUND_FORMATS: [&str; 9] = ["aac", "aif", "aiff", "caf", "flac", "m4
 
 const ROTATION_STYLES: [&str; 3] = ["all around", "left-right", "don't rotate"];
 
-/// Compiles the project in `dir`. The output file is only touched once everything has succeeded.
-pub fn build(dir: &Path) -> Result<(), String> {
-    run(dir, true)
+/// Compiles the project in `dir`. The output file is only touched once everything has succeeded. With `has_checks`, the
+/// project looks for mistakes while it runs.
+pub fn build(dir: &Path, has_checks: bool) -> Result<(), String> {
+    run(dir, true, has_checks)
 }
 
 /// Finds the same problems as `build`, but writes nothing.
 pub fn check(dir: &Path) -> Result<(), String> {
-    run(dir, false)
+    run(dir, false, false)
 }
 
-fn run(dir: &Path, writes: bool) -> Result<(), String> {
+fn run(dir: &Path, writes: bool, has_checks: bool) -> Result<(), String> {
     require_project(dir)?;
     let project: ProjectConfig = config::read(&dir.join(CONFIG_FILE))?;
 
@@ -75,11 +76,18 @@ fn run(dir: &Path, writes: bool) -> Result<(), String> {
         let sprite: SpriteConfig = config::read(&folder.join(CONFIG_FILE))?;
         sprites.push((folder, name, sprite));
     }
-    let scripts = compile_all(dir, &sprites.iter().map(|(_, name, _)| name.as_str()).collect::<Vec<_>>())?;
+    let names: Vec<&str> = sprites.iter().map(|(_, name, _)| name.as_str()).collect();
+    let mut scripts = compile_all(dir, &names, has_checks)?;
+    let output = lower::output();
+    let has_output = scripts.iter().any(|script| script.program.has_output);
+    if has_output {
+        scripts[0].program.reset.push(Block::Clear(output.clone()));
+    }
 
     check_messages(&scripts)?;
-    let displays = check_displays(&scripts)?;
-    check_clones(&scripts, &sprites.iter().map(|(_, name, _)| name.as_str()).collect::<Vec<_>>())?;
+    let mut displays = check_displays(&scripts)?;
+    displays.insert(&output.id, lower::output_display());
+    check_clones(&scripts, &names)?;
 
     let programs: Vec<&Program> = scripts.iter().map(|script| &script.program).collect();
     let mut builder = Builder {
@@ -94,6 +102,9 @@ fn run(dir: &Path, writes: bool) -> Result<(), String> {
         targets.push(builder.sprite(folder, name, sprite, program)?);
     }
     builder.add_letters(&mut targets, &programs);
+    if has_output {
+        targets[0]["lists"][&output.id] = json!([output.name, []]);
+    }
     for variable in programs.iter().flat_map(|program| &program.message_values) {
         targets[0]["variables"][&variable.id] = json!([variable.name, ""]);
     }
@@ -628,7 +639,7 @@ fn warn_about_names(
 }
 
 /// Compiles the script of the stage, and the ones of the sprites with these names, in this order.
-fn compile_all(dir: &Path, sprites: &[&str]) -> Result<Vec<Compiled>, String> {
+fn compile_all(dir: &Path, sprites: &[&str], has_checks: bool) -> Result<Vec<Compiled>, String> {
     let stage_script = imports::load(dir, SCRIPT_FILE, None)?;
     // The errors of the stage come first.
     let load = |name: &&str| imports::load(dir, &format!("{name}/{SCRIPT_FILE}"), Some(&stage_script));
@@ -636,7 +647,10 @@ fn compile_all(dir: &Path, sprites: &[&str]) -> Result<Vec<Compiled>, String> {
     let mut known = known_sprites(&stage_script, sprites, &sprite_scripts);
     loop {
         let compile = |script: &Loaded, name: &str, stage: Option<&Stage>| {
-            crate::compile_items(&script.items, name, stage, &known).map_err(|e| script.files.render(&e))
+            let stage_files = stage.map(|_| &stage_script.files);
+            let debugging = Debugging { files: &script.files, stage_files, has_checks };
+            crate::compile_items(&script.items, name, stage, &known, &debugging)
+                .map_err(|e| script.files.render(&e))
         };
         let (program, shared) = compile(&stage_script, ".", None)?;
         let taken = program.variables.iter().chain(&program.lists).map(|variable| variable.name.clone());

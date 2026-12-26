@@ -13,6 +13,8 @@
 //   // costumes: a.svg, sprite/b.svg              costume or backdrop files to create
 //   // answers: "a", "b"                            typed in when a sprite asks something
 //   // actions: flag, wait, key a                   what to do instead of only clicking the green flag (see vm.js)
+//   // prints: a line                            what is printed, with a comment for each line, from the first to the last
+//   // options: --debug                          for `spc build`
 //   //// sprite NAME                                 the rest of the file is this sprite's script
 //   //// file PATH                                   the rest of the file is this one, for `import`
 'use strict';
@@ -50,7 +52,8 @@ function compile(source) {
         const data = file.endsWith('.mp3') ? `ID3${file}` : `RIFF    WAVE${file}`;
         fs.writeFileSync(path.join(dir, path.dirname(file), 'sounds', path.basename(file)), data);
     }
-    run('build');
+    const options = (source.match(/^\/\/ options: (.*)$/m) || ['', ''])[1].split(' ').filter(Boolean);
+    run('build', ...options);
     return dir;
 }
 
@@ -69,6 +72,11 @@ async function check(name) {
         const list = Object.hasOwn(target.lists, variable) && target.lists[variable];
         const found = list ? list.join('|') : variable in target.variables ? target.variables[variable] : target[variable];
         if (String(found) !== value && !(Math.abs(Number(found) - Number(value)) < 1e-9)) problems.push(`${what} is ${found}, not ${value}`);
+    }
+    const prints = [...source.matchAll(/^\/\/ prints: (.*)$/gm)].map(([, line]) => line);
+    const printed = (targets.Stage.lists['debug output'] || []).slice().reverse();
+    for (let i = 0; prints.length && i < Math.max(prints.length, printed.length); i++) {
+        if (prints[i] !== printed[i]) problems.push(`line ${i + 1} is ${printed[i]}, not ${prints[i]}`);
     }
     for (const [target, {lists}] of Object.entries(targets)) {
         for (const [list, items] of Object.entries(lists)) {

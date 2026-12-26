@@ -1,0 +1,1 @@
+1:14: `assert` needs a condition, and can have a text for when it does not hold, as in `assert(hp > 0, "no hp left")`

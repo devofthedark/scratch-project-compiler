@@ -1,0 +1,18 @@
+define "hit %s" (damage)
+  data_insertatlist INDEX=1 ITEM=(operator_join STRING1=(operator_join STRING1="hit" STRING2=" ") STRING2=@damage) LIST=debug output
+  data_showlist LIST=debug output
+  data_setvariableto VALUE=(operator_subtract NUM1=$hp NUM2=@damage) VARIABLE=hp
+  control_if CONDITION=(operator_lt OPERAND1=$hp OPERAND2=0)
+    procedures_call "report %s at %s" arg_0="too much" arg_1="script.spc:7"
+  control_if CONDITION=(operator_not OPERAND=(operator_gt OPERAND1=@damage OPERAND2=0))
+    procedures_call "report %s at %s" arg_0="assert(damage > 0) failed" arg_1="script.spc:8"
+define "report %s at %s" (problem, line)
+  data_insertatlist INDEX=1 ITEM=(operator_join STRING1=(operator_join STRING1=@line STRING2=": ") STRING2=@problem) LIST=debug output
+  data_showlist LIST=debug output
+  control_if CONDITION=(operator_equals OPERAND1=1 OPERAND2=1)
+    control_stop STOP_OPTION="all"
+  control_forever
+event_whenflagclicked
+  data_setvariableto VALUE=3 VARIABLE=hp
+  procedures_call "hit %s" arg_0=1
+  procedures_call "hit %s" arg_0=2

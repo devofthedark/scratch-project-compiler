@@ -43,6 +43,10 @@ const SEND_FUNCTIONS: [&str; 2] = ["send", "send_and_wait"];
 const SHOW: &str = "show";
 const HIDE: &str = "hide";
 
+/// Help to find mistakes while the project runs. They take values of every type, and `assert` knows its line in the script.
+const PRINT: &str = "print";
+const ASSERT: &str = "assert";
+
 const NO_LISTS_IN_MESSAGES: &str = "a message cannot bring a list; put it in the stage's script, outside every `{ }`, where every sprite can use it";
 
 /// Creates a clone of the sprite itself, which can get values. Any other script could create two clones before the first one
@@ -93,6 +97,9 @@ const BUILT_IN: [&str; 1] = ["is_num"];
 const PLACE_IN_ALPHABET: &str = "__place_in_alphabet";
 const LOWER_LETTER: &str = "__lower_letter";
 const UPPER_LETTER: &str = "__upper_letter";
+
+/// A value as text, written like it is in a script. Only for the library.
+const AS_WRITTEN: &str = "__as_written";
 
 /// Functions whose first argument is a list, and examples of the other arguments.
 const LIST_FUNCTIONS: [(&str, &[&str]); 7] = [
@@ -954,6 +961,12 @@ pub enum Stmt {
     Remove(Vec<VarId>, Expr),
     /// Shows these on the stage, or hides them if this is `false`. They are never placeholders.
     Show(Vec<VarId>, bool),
+    /// Adds a line to what the project has printed.
+    Print(Expr),
+    /// Reports a mistake here, and stops the project. Without a text, that is what the script says here.
+    Fail(Option<Expr>, Span),
+    /// Where the next statement is. Only there if the project looks for mistakes while it runs.
+    At(Span),
     /// Sends a message with these values. The call is the one that only sends the message.
     Send {
         message: String,
@@ -1061,12 +1074,14 @@ pub enum Search {
 }
 
 /// Checks one script. `library` declares the functions it can use without declaring them. `stage` is what the
-/// stage shares, and is missing for the stage itself. `sprites` are all sprites of the project.
+/// stage shares, and is missing for the stage itself. `sprites` are all sprites of the project. `has_places` says whether to
+/// add a `Stmt::At` in front of each statement.
 pub fn check(
     items: &[ast::Item],
     library: &[ast::Item],
     stage: Option<&Shared>,
     sprites: &Sprites,
+    has_places: bool,
 ) -> Result<Script> {
     if let Some(ast::Item::Import(path)) = items.iter().find(|item| matches!(item, ast::Item::Import(_))) {
         return fail(path.span, "only the scripts of a project can import files");
@@ -1130,6 +1145,7 @@ pub fn check(
         warnings: Vec::new(),
         item_uses: Vec::new(),
         displays: Vec::new(),
+        has_places,
     };
     for item in library {
         match item {
@@ -1416,6 +1432,8 @@ struct Checker<'a> {
     item_uses: Vec<ItemUse>,
     displays: Vec<DisplayUse>,
     sprites: &'a Sprites,
+    /// Whether to add a `Stmt::At` in front of each statement.
+    has_places: bool,
 }
 
 /// The function being checked.
@@ -1503,7 +1521,7 @@ impl Checker<'_> {
         // `Name(...)` always creates the struct, so it would hide every function with that name, and one of the stage
         // would do that in every sprite.
         let is_built_in = BUILT_IN.contains(&name.text.as_str())
-            || [WAIT_UNTIL, SHOW, HIDE].contains(&name.text.as_str())
+            || [WAIT_UNTIL, SHOW, HIDE, PRINT, ASSERT].contains(&name.text.as_str())
             || self.functions.iter().any(|function| function.in_library && function.name == name.text)
             || LIST_FUNCTIONS.iter().any(|(function, _)| *function == name.text);
         if is_built_in {
@@ -2002,7 +2020,7 @@ impl Checker<'_> {
     /// A struct as text, written like it is in a script.
     fn struct_text(&self, value: StructValue, ty: Ty, span: Span) -> Result<Expr> {
         if self.is_list_type(ty) {
-            return fail(span, "a list cannot be turned into text; go through its items");
+            return fail(span, "a list with lists in it cannot be turned into text; go through its items");
         }
         if self.has_lists(ty) {
             let message = format!(
@@ -2014,6 +2032,42 @@ impl Checker<'_> {
         let mut texts = vec![String::new()];
         self.add_texts(ty, &mut texts);
         Ok(Expr::StructText(Box::new(value), texts))
+    }
+
+    /// A value of any type as text, as `say(...)` shows it.
+    fn as_text(&mut self, value: &ast::Expr) -> Result<Expr> {
+        if self.looks_like_list(value) {
+            return self.list_text(value);
+        }
+        Ok(match self.value(value)? {
+            (Operand::Struct(checked), ty) => self.struct_text(checked, ty, value.span)?,
+            // Every Scratch value can be used as text already.
+            (Operand::One(checked), _) => checked,
+        })
+    }
+
+    /// A list as text, as in `[1, 2]`.
+    fn list_text(&mut self, list: &ast::Expr) -> Result<Expr> {
+        let (before, held) = self.capture(|checker| checker.held(list, None))?;
+        if !held.is_list {
+            return self.struct_text(StructValue::Variables(held.ids), held.ty, list.span);
+        }
+        // The editor shows its name with spaces, which no function of a script has.
+        let function = self.version(GENERIC, "list_as_text", "list as text", held.ty);
+        let places = vec![Place { parts: held.ids, is_item: false, position: 0 }];
+        self.pauses = true;
+        self.calls.insert(function.0);
+        let caller = self.current.as_ref().map(|current| current.id);
+        self.sites.push(Site { caller, function, places: places.clone(), span: list.span });
+        let (args, passed) = (Vec::new(), Vec::new());
+        Ok(Expr::Call(Call { function, args, places, before, passed, span: list.span }))
+    }
+
+    /// What is in front of and behind a single value of this type in a script.
+    fn around(&self, ty: Ty) -> [String; 2] {
+        let mut texts = vec![String::new()];
+        self.add_texts(ty, &mut texts);
+        <[String; 2]>::try_from(texts).expect("it is a single value")
     }
 
     /// Adds what is around the values of something with this type. The last text goes on.
@@ -2979,6 +3033,9 @@ impl Checker<'_> {
         let outside = self.visible.len();
         let mut checked = Vec::new();
         for statement in statements {
+            if self.has_places && !self.in_library {
+                checked.push(Stmt::At(statement.span));
+            }
             self.statement(statement, &mut checked)?;
         }
         self.visible.truncate(outside);
@@ -3190,6 +3247,8 @@ impl Checker<'_> {
             }
             StmtKind::Call(call) if self.is_create_clone(call) => self.create_clone(call, out)?,
             StmtKind::Call(call) if self.is_show(call) => self.show(call)?,
+            StmtKind::Call(call) if self.is_built_in(call, PRINT) => self.print(call)?,
+            StmtKind::Call(call) if self.is_built_in(call, ASSERT) => self.assert(call, statement.span)?,
             StmtKind::Call(call) if self.is_send(call) => self.send(call)?,
             StmtKind::Call(call)
                 if self.find_struct(&call.name.text).is_some()
@@ -4178,7 +4237,53 @@ impl Checker<'_> {
     }
 
     fn is_wait(&self, call: &ast::Call) -> bool {
-        call.name.text == WAIT_UNTIL && !self.is_replaced(WAIT_UNTIL)
+        self.is_built_in(call, WAIT_UNTIL)
+    }
+
+    /// Whether this calls a function that is part of the language, and not one of the script with the same name.
+    fn is_built_in(&self, call: &ast::Call, name: &str) -> bool {
+        call.name.text == name && !self.is_replaced(name)
+    }
+
+    /// `print(...)`. Several values have spaces between them.
+    fn print(&mut self, call: &ast::Call) -> Result<Stmt> {
+        let mut line: Option<Expr> = None;
+        for value in &call.args {
+            let text = self.as_text(value)?;
+            line = Some(match line {
+                None => text,
+                Some(line) => {
+                    let line = Expr::Join(Box::new(line), Box::new(Expr::Text(" ".into())));
+                    Expr::Join(Box::new(line), Box::new(text))
+                }
+            });
+        }
+        match line {
+            Some(line) => Ok(Stmt::Print(line)),
+            None => fail(call.name.span, format!("`{PRINT}` needs a value, as in `{PRINT}(score)`")),
+        }
+    }
+
+    /// `assert(...)`. The text is only worked out if the condition does not hold.
+    fn assert(&mut self, call: &ast::Call, span: Span) -> Result<Stmt> {
+        let (condition, text) = match &call.args[..] {
+            [condition] => (condition, None),
+            [condition, text] => (condition, Some(text)),
+            _ => {
+                let message = format!(
+                    "`{ASSERT}` needs a condition, and can have a text for when it does not hold, as in \
+                     `{ASSERT}(hp > 0, \"no hp left\")`"
+                );
+                return fail(call.name.span, message);
+            }
+        };
+        let condition = self.expect(condition, Type::Bool)?;
+        let text = text.map(|text| {
+            let text = self.apart_value(|checker| checker.as_text(text).map(Operand::One))?;
+            Ok(text.one())
+        });
+        let text = text.transpose()?;
+        Ok(Stmt::If(Expr::Not(Box::new(condition)), vec![Stmt::Fail(text, span)], Vec::new()))
     }
 
     /// Whether this is `show` or `hide`.
@@ -5321,6 +5426,8 @@ impl Checker<'_> {
             || self.enum_called(call).is_some()
             || self.is_wait(call)
             || self.is_show(call) && name == HIDE
+            || self.is_built_in(call, PRINT)
+            || self.is_built_in(call, ASSERT)
             || self.is_send(call)
             || self.is_create_clone(call)
             || ["num", "str", "is_num", HOOK_VOID, HOOK_RETURN].contains(&name);
@@ -5510,10 +5617,16 @@ impl Checker<'_> {
     /// Checks a call to a function that is part of the language. Returns nothing for any other call.
     fn built_in(&mut self, call: &ast::Call) -> Result<Option<(Expr, Type)>> {
         let name = call.name.text.as_str();
-        if self.is_wait(call) || self.is_show(call) || self.is_send(call) {
+        let is_command = self.is_show(call)
+            || self.is_send(call)
+            || [WAIT_UNTIL, PRINT, ASSERT].iter().any(|name| self.is_built_in(call, name));
+        if is_command {
             return fail(call.name.span, format!("`{name}` does not return a value"));
         }
-        if !matches!(name, "num" | "str" | "is_num" | PLACE_IN_ALPHABET | LOWER_LETTER | UPPER_LETTER) {
+        if !matches!(
+            name,
+            "num" | "str" | "is_num" | PLACE_IN_ALPHABET | LOWER_LETTER | UPPER_LETTER | AS_WRITTEN
+        ) {
             return Ok(None);
         }
         let [arg] = &call.args[..] else {
@@ -5528,10 +5641,19 @@ impl Checker<'_> {
             let place = self.expect(arg, Type::Num)?;
             return Ok(Some((Expr::Letter(case, Box::new(place)), Type::Str)));
         }
+        if name == "str" && self.looks_like_list(arg) {
+            return Ok(Some((self.list_text(arg)?, Type::Str)));
+        }
         let value = self.value(arg)?;
         let value = match value {
-            (Operand::Struct(value), ty) if name == "str" => {
+            (Operand::Struct(value), ty) if name == "str" || name == AS_WRITTEN => {
                 return Ok(Some((self.struct_text(value, ty, arg.span)?, Type::Str)));
+            }
+            (Operand::One(value), ty) if name == AS_WRITTEN => {
+                let [before, after] = self.around(ty).map(|text| Box::new(Expr::Text(text)));
+                let is_plain = matches!(ty, Ty::One(Type::Num | Type::Bool));
+                let written = Expr::Join(before, Box::new(Expr::Join(Box::new(value.clone()), after)));
+                return Ok(Some((if is_plain { value } else { written }, Type::Str)));
             }
             (Operand::One(value), Ty::Enum(_)) if name == "str" => return Ok(Some((value, Type::Str))),
             other => other,
@@ -5693,6 +5815,15 @@ impl Checker<'_> {
         // Whether `types` has all of them.
         let mut has_types = true;
         for (index, arg) in call.args.iter().enumerate() {
+            if index == 0
+                && SHOW_FUNCTIONS.contains(&name.text.as_str())
+                && !self.is_replaced(&name.text)
+                && self.looks_like_list(arg)
+            {
+                args.push(Operand::One(self.list_text(arg)?));
+                types.push(Taken { ty: Ty::One(Type::Str), kind: TakenKind::Value });
+                continue;
+            }
             // The function is the mistake, and not that this is a list.
             if is_unknown && self.leads_to_list(arg) {
                 match self.guess(arg) {

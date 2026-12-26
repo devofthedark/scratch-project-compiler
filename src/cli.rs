@@ -2,7 +2,7 @@
 
 use std::env;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{ArgAction, Parser, Subcommand};
 
@@ -23,11 +23,19 @@ pub struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Compile the project in the current directory (the default)
-    Build,
+    Build {
+        /// Stop the project and show the line when it uses a list item that does not exist, or divides by 0
+        #[arg(long)]
+        debug: bool,
+    },
     /// Look for problems without writing the project file
     Check,
     /// Compile the project again each time one of its files changes
-    Watch,
+    Watch {
+        /// Stop the project and show the line when it uses a list item that does not exist, or divides by 0
+        #[arg(long)]
+        debug: bool,
+    },
     /// Tidy up the spaces and lines of all scripts
     Format {
         /// Change nothing, and fail if a script is not tidy
@@ -65,17 +73,14 @@ enum SpriteCommand {
 pub fn run(cli: Cli) -> Result<(), String> {
     let here = env::current_dir().map_err(|e| format!("cannot find the current directory: {e}"))?;
     match cli.command {
-        None | Some(Command::Build) => {
-            sb3::build(&here)?;
-            say(format_args!("Wrote {OUTPUT_FILE}"));
-            Ok(())
-        }
+        None => build(&here, false),
+        Some(Command::Build { debug }) => build(&here, debug),
         Some(Command::Check) => {
             sb3::check(&here)?;
             say(format_args!("Found no errors"));
             Ok(())
         }
-        Some(Command::Watch) => watch::watch(&here),
+        Some(Command::Watch { debug }) => watch::watch(&here, debug),
         Some(Command::Format { check }) => {
             let changed = format::format_project(&here, !check)?;
             if check && !changed.is_empty() {
@@ -109,6 +114,12 @@ pub fn run(cli: Cli) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+fn build(dir: &Path, has_checks: bool) -> Result<(), String> {
+    sb3::build(dir, has_checks)?;
+    say(format_args!("Wrote {OUTPUT_FILE}"));
+    Ok(())
 }
 
 /// Unlike `println!`, does not panic when nobody is reading the output. The work is done by then.

@@ -1,1 +1,1 @@
-on started { say([1]); }
+on started { move_steps([1]); }

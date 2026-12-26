@@ -1,0 +1,15 @@
+define "list as text" () at once
+  data_setvariableto VALUE="[" VARIABLE=list as text.result
+  data_setvariableto VALUE=0 VARIABLE=list as text.i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$list as text.i OPERAND2=(data_lengthoflist LIST=names)))
+    control_if CONDITION=(operator_gt OPERAND1=$list as text.i OPERAND2=0)
+      data_setvariableto VALUE=(operator_join STRING1=$list as text.result STRING2=", ") VARIABLE=list as text.result
+    data_setvariableto VALUE=(operator_join STRING1=$list as text.result STRING2=(operator_join STRING1="\"" STRING2=(operator_join STRING1=(data_itemoflist INDEX=(operator_add NUM1=$list as text.i NUM2=1) LIST=names) STRING2="\""))) VARIABLE=list as text.result
+    data_changevariableby VALUE=1 VARIABLE=list as text.i
+  data_setvariableto VALUE=(operator_join STRING1=$list as text.result STRING2="]") VARIABLE=return value
+event_whenflagclicked
+  data_deletealloflist LIST=names
+  data_addtolist ITEM="Ann" LIST=names
+  data_addtolist ITEM="Bo" LIST=names
+  procedures_call "list as text"
+  looks_say MESSAGE=$return value

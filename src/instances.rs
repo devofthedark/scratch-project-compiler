@@ -445,7 +445,8 @@ fn in_statement(statement: &mut Stmt, change: &mut impl Change) {
         }
         Stmt::Call(call) => in_call(call, change),
         Stmt::Hook(hook) => each_in_hook(hook, change),
-        Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+        Stmt::Print(value) | Stmt::Fail(Some(value), _) => in_expr(value, change),
+        Stmt::Break | Stmt::Continue | Stmt::Return(None) | Stmt::Fail(None, _) | Stmt::At(_) => {}
         Stmt::Return(Some(value)) => in_operand(value, change),
         Stmt::If(condition, body, otherwise) => {
             in_expr(condition, change);

@@ -465,7 +465,13 @@ impl Run<'_, '_> {
                     self.statement(step)?;
                 }
             }
-            Stmt::Show(..) | Stmt::Send { .. } | Stmt::Hook(_) | Stmt::WaitUntil(_) => {
+            Stmt::At(_) => {}
+            Stmt::Show(..)
+            | Stmt::Print(_)
+            | Stmt::Fail(..)
+            | Stmt::Send { .. }
+            | Stmt::Hook(_)
+            | Stmt::WaitUntil(_) => {
                 return Err(Unknown::Later);
             }
         }

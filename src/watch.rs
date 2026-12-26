@@ -22,14 +22,14 @@ const SETTLED: Duration = Duration::from_millis(100);
 type State = BTreeMap<PathBuf, (Option<SystemTime>, u64)>;
 
 /// Only returns if there is no project to start with.
-pub fn watch(dir: &Path) -> Result<(), String> {
+pub fn watch(dir: &Path, has_checks: bool) -> Result<(), String> {
     require_project(dir)?;
     say(format_args!("Watching for changes; press Ctrl+C to stop"));
     loop {
         let paths = watched(dir);
         // From before the files are read, so that no change is missed.
         let before = state(dir, &paths);
-        match sb3::build(dir) {
+        match sb3::build(dir, has_checks) {
             Ok(()) => say(format_args!("Wrote {OUTPUT_FILE}")),
             Err(message) => eprintln!("error: {message}"),
         }

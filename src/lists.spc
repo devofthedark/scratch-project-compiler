@@ -41,6 +41,18 @@ fn join(T[] list, str separator) -> str {
     return result;
 }
 
+// For `str(list)`, which looks like the list in a script.
+fn list_as_text(T[] list) -> str {
+    let result = "[";
+    for (let i = 0; i < length(list); i++) {
+        if (i > 0) {
+            result += ", ";
+        }
+        result += __as_written(list[i]);
+    }
+    return result + "]";
+}
+
 fn reverse(T[] list) {
     let last = length(list) - 1;
     for (let i = 0; i < last; i++) {

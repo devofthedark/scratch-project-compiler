@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use serde_json::{Map, Value};
 use spc::codegen::{self, AssetNames, BlockIds, Start};
 use spc::diagnostics::Diagnostic;
-use spc::lower::Stage;
+use spc::imports::Files;
+use spc::lower::{self, Debugging, Stage};
 use spc::sema::Sprites;
 use spc::syntax::ast::Item;
 use spc::syntax::parser::{parse, parse_from};
@@ -44,7 +45,8 @@ fn compile_with(source: &str, names: &AssetNames) -> Result<Map<String, Value>, 
 
 fn compile_here(source: &str, names: &AssetNames) -> Result<Map<String, Value>, String> {
     let is_stage = source.starts_with("// stage");
-    parse(source).and_then(|items| compile_items(&items, is_stage, names)).map_err(|e| {
+    let files = Files::single("script.spc", source);
+    parse(source).and_then(|items| compile_items(&items, is_stage, names, &files)).map_err(|e| {
         let (line, column) = e.position(source);
         format!("{line}:{column}: {}", e.message)
     })
@@ -54,19 +56,23 @@ fn compile_items(
     items: &[Item],
     is_stage: bool,
     names: &AssetNames,
+    files: &Files,
 ) -> Result<Map<String, Value>, Diagnostic> {
     let nothing = Stage::default();
+    let debugging = Debugging { files, stage_files: None, has_checks: false };
     let stage = (!is_stage).then_some(&nothing);
-    let (program, _) = spc::compile_items(items, ".", stage, &Sprites::default())?;
+    let (program, _) = spc::compile_items(items, ".", stage, &Sprites::default(), &debugging)?;
     let blocks = codegen::generate(&program, Start::choose(&[&program]), names, &mut BlockIds::default());
     let mut used = BTreeSet::new();
     common::references(&Value::Object(blocks.clone()), &mut used);
+    let output = lower::output();
     let created = program
         .variables
         .iter()
         .chain(&program.lists)
         .chain(&program.letter_lists)
-        .chain(&program.message_values);
+        .chain(&program.message_values)
+        .chain(program.has_output.then_some(&output));
     let created: BTreeSet<_> = created.map(|v| (v.id.clone(), v.name.clone())).collect();
     assert!(used.is_subset(&created), "undeclared: {:?}", used.difference(&created));
     Ok(blocks)
@@ -252,8 +258,10 @@ fn the_readme_compiles() {
             items.extend(parse_from(file, start).unwrap());
             start += file.len() + 1;
         }
+        // Imported files are not in here, but they have no `assert`.
+        let files = Files::single("script.spc", program);
         let blocks = spc::with_large_stack(|| {
-            compile_items(&items, is_stage, &AssetNames::default()).map_err(|e| e.message)
+            compile_items(&items, is_stage, &AssetNames::default(), &files).map_err(|e| e.message)
         });
         common::dump(&blocks.unwrap_or_else(|e| panic!("{program}: {e}")));
     }

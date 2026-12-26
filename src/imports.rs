@@ -33,6 +33,13 @@ struct File {
 }
 
 impl Files {
+    /// A script that is a single file.
+    pub fn single(shown_path: &str, source: &str) -> Self {
+        let mut files = Files::default();
+        files.add(shown_path.into(), source.into());
+        files
+    }
+
     fn add(&mut self, shown_path: String, source: String) -> usize {
         // The end of one file is another place than the start of the next.
         let start = self.0.last().map_or(0, |file| file.start + file.source.len() + 1);
@@ -62,6 +69,12 @@ impl Files {
     pub fn render(&self, problem: &Diagnostic) -> String {
         let (file, span) = self.find(problem.span);
         Diagnostic { span, message: problem.message.clone() }.render(&file.shown_path, &file.source)
+    }
+
+    /// What the script says at a place, on a single line.
+    pub fn text(&self, span: Span) -> String {
+        let (file, span) = self.find(span);
+        file.source[span.start..span.end].split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     /// The path and line of a place.

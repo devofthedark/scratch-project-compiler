@@ -1343,6 +1343,36 @@ fn displays_have_the_settings_of_the_scripts() {
     assert_eq!(problems(stage, cat, ""), [expected]);
 }
 
+/// Only a project that prints something has the list for it, which the green flag clears before anything runs.
+#[test]
+fn what_is_printed_is_on_the_stage() {
+    let dir = project();
+    let path = dir.path();
+    ok(path, &["sprite", "new", "cat"]);
+    let build = |script: &str, args: &[&str]| {
+        fs::write(path.join("cat/script.spc"), script).unwrap();
+        ok(path, args);
+        read_sb3(path).0
+    };
+    let list = ".:debug output";
+    let json = build("on started { print(1); }", &["build"]);
+    assert_eq!(json["targets"][0]["lists"][list], json!(["debug output", []]));
+    assert_eq!(json["targets"][1]["lists"], json!({}));
+    let monitor = &json["monitors"][0];
+    assert_eq!([&monitor["id"], &monitor["spriteName"]], [&json!(list), &Value::Null]);
+    let sizes = ["x", "y", "width", "height"].map(|key| &monitor[key]);
+    assert_eq!(sizes, [0, 200, 480, 160]);
+    let stage: Vec<&Value> = json["targets"][0]["blocks"].as_object().unwrap().values().collect();
+    assert!(stage.iter().any(|block| block["opcode"] == "data_deletealloflist"), "{stage:?}");
+
+    let script = "num[] a = [1]; on clicked { let i = 1; a[i] = 2; }";
+    for (args, has_checks) in [(&["build"][..], false), (&["build", "--debug"], true), (&[], false)] {
+        let json = build(script, args);
+        assert_eq!(json["targets"][0]["lists"].get(list).is_some(), has_checks, "{args:?}");
+        assert_eq!(json.to_string().contains("cat/script.spc:1"), has_checks, "{args:?}");
+    }
+}
+
 /// Scratch can only show the variables and lists that the project has a display for.
 #[test]
 fn shown_variables_have_a_hidden_display() {

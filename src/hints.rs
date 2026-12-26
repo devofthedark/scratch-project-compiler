@@ -296,6 +296,13 @@ impl Finder {
                     facts.shown.extend(ids);
                 }
             }
+            Stmt::Print(value) => {
+                facts.has_effects = true;
+                facts.does_more = true;
+                self.value(value, facts);
+            }
+            // What it reads does not matter, because nothing goes on after it.
+            Stmt::Fail(..) | Stmt::At(_) => {}
             Stmt::Send { values, call, .. } => {
                 values.iter().for_each(|value| self.value(value, facts));
                 self.call(call, facts);

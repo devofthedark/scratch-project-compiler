@@ -1,1 +1,1 @@
-let a = [1]; on started { say(a); }
+let a = [1]; on started { move_steps(a); }

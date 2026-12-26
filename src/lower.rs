@@ -14,8 +14,12 @@
 //! Scratch cannot leave a loop early either. What comes after a `break` or `continue` goes inside an `if` block that
 //! does not run after it, and a variable tells the loop to stop.
 
+mod debugging;
+
 use std::collections::{BTreeMap, BTreeSet};
 
+use self::debugging::Check;
+pub use self::debugging::{Debugging, output, output_display};
 use crate::blocks;
 use crate::diagnostics::{Diagnostic, Result, Span};
 use crate::fold::{self, literal_bool, not, operator};
@@ -116,6 +120,8 @@ pub struct Program {
     pub timing: Timing,
     /// The lists of `letters` that the scripts use, which the stage then has to have.
     pub letter_lists: BTreeSet<VarRef>,
+    /// Whether the scripts need the list of `debugging::output`, which the stage then has to have.
+    pub has_output: bool,
 }
 
 /// A value that is written out in the script.
@@ -304,7 +310,7 @@ pub struct Stage {
 }
 
 /// `target` is the sprite's name, or `.` for the stage.
-pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
+pub fn lower(source: &Script, target: &str, stage: &Stage, debugging: &Debugging) -> Result<Program> {
     let filled = instances::fill_in(source)?;
     let script = filled.as_ref().unwrap_or(source);
     let copies = Copies::new(script);
@@ -321,6 +327,9 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
         searches: BTreeMap::new(),
         copiers: BTreeMap::new(),
         comparisons: BTreeMap::new(),
+        debugging,
+        checks: BTreeMap::new(),
+        place: None,
         event: 0,
         function: None,
         next_temporary: 0,
@@ -433,6 +442,7 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
     procedures.extend(std::mem::take(&mut lowerer.searches).into_values());
     procedures.extend(std::mem::take(&mut lowerer.copiers).into_values());
     procedures.extend(std::mem::take(&mut lowerer.comparisons).into_values());
+    procedures.extend(std::mem::take(&mut lowerer.checks).into_values());
     optimize::drop_uncalled(&mut procedures, &scripts);
     let mut initial = BTreeMap::new();
     let mut reset = Vec::new();
@@ -533,6 +543,7 @@ pub fn lower(source: &Script, target: &str, stage: &Stage) -> Result<Program> {
             .into_iter()
             .filter(|l| used.contains(l))
             .collect(),
+        has_output: shown.contains(&debugging::output()),
         message_values: used.iter().filter(|variable| is_message_value(variable)).cloned().collect(),
         variables,
         renamed,
@@ -864,6 +875,11 @@ struct Lowerer<'a> {
     copiers: BTreeMap<(Vec<VarRef>, Vec<VarRef>, usize), Procedure>,
     /// Custom blocks that find out whether two texts are the same, by script.
     comparisons: BTreeMap<usize, Procedure>,
+    debugging: &'a Debugging<'a>,
+    /// Custom blocks that look for mistakes and report them.
+    checks: BTreeMap<Check, Procedure>,
+    /// Where the current statement is, if the project looks for mistakes.
+    place: Option<Span>,
     /// The script that the current code is for, by position.
     event: usize,
     function: Option<FunctionId>,
@@ -916,6 +932,7 @@ impl Lowerer<'_> {
         // The arguments are read after the copying.
         let others: Vec<VarRef> = passed.iter().map(|passed| passed.other.clone()).collect();
         args.iter_mut().for_each(|arg| self.keep(arg, &others, out));
+        self.check_call(call, &mut args, out);
         let proccode = self.proccodes[&(function, self.copies.copy(function, self.event))].clone();
         Block::Call { proccode, args, uses: Uses { given, passed, ..Uses::default() } }
     }
@@ -979,7 +996,8 @@ impl Lowerer<'_> {
                 self.write_together(&lists, values, out, Block::Append);
             }
             Stmt::Insert(lists, index, value) | Stmt::Replace(lists, index, value) => {
-                let index = self.expr(index, params, out);
+                let check = if matches!(statement, Stmt::Insert(..)) { Check::Insert } else { Check::Item };
+                let index = self.checked_index(check, index, lists, params, out);
                 let lists = self.variables(lists);
                 let position = self.shared_position(index, &lists, true);
                 let values = self.last_operand(value, params, out);
@@ -989,13 +1007,17 @@ impl Lowerer<'_> {
                 });
             }
             Stmt::Update(list, index, op, value) => {
-                let index = self.expr(index, params, out);
+                let index = self.checked_index(Check::Item, index, &[*list], params, out);
                 let mut position = position(index);
                 if contains_hook(&position, &|_| true) || size(&position).1 > MAX_COPIED_BLOCKS {
                     // A reporter such as `random` can differ each time it runs, but this is one item.
                     position = self.reusable(position);
                 }
-                let value = self.last_expr(value, params, out);
+                let mut value = self.expr(value, params, out);
+                if matches!(op, BinaryOp::Divide | BinaryOp::Modulo) {
+                    value = self.checked_divisor(value);
+                }
+                self.release_all(out);
                 let is_text = self.script.variables[list.0].ty == Type::Str;
                 let list = self.variable(*list);
                 let current = Value::Item(list.clone(), Box::new(position.clone()));
@@ -1007,7 +1029,7 @@ impl Lowerer<'_> {
                 out.push(Block::Replace(list, position, changed));
             }
             Stmt::Remove(lists, index) => {
-                let index = self.expr(index, params, out);
+                let index = self.checked_index(Check::Item, index, lists, params, out);
                 let lists = self.variables(lists);
                 let position = self.shared_position(index, &lists, true);
                 self.release_all(out);
@@ -1016,6 +1038,16 @@ impl Lowerer<'_> {
             Stmt::Show(ids, is_shown) => {
                 out.extend(self.variables(ids).into_iter().map(|variable| Block::Show(variable, *is_shown)));
             }
+            Stmt::Print(line) => {
+                let line = self.last_expr(line, params, out);
+                out.extend(debugging::print(line));
+            }
+            Stmt::Fail(text, span) => {
+                let text = text.as_ref().map(|text| self.last_expr(text, params, out));
+                let report = self.fail(text, *span);
+                out.push(report);
+            }
+            Stmt::At(span) => self.place = Some(*span),
             Stmt::Send { message, values, call } => {
                 let values = self.operands(values, params, out);
                 self.release_all(out);
@@ -1154,7 +1186,9 @@ impl Lowerer<'_> {
             out.append(&mut calls);
             return;
         }
+        let place = self.place;
         let mut body = self.round(body, params);
+        self.place = place;
         let breaks = has_jump(Jump::Break, &body);
         let counter = counter.filter(|counter| !breaks && !changes(&body, &counter.variable));
         if let Some(Counter { variable, is_own: true, rounds }) = &counter {
@@ -1655,7 +1689,7 @@ impl Lowerer<'_> {
                 self.variables(variables).into_iter().map(Value::Variable).collect()
             }
             StructValue::Item(lists, index) => {
-                let index = self.expr(index, params, out);
+                let index = self.checked_index(Check::Item, index, lists, params, out);
                 let lists = self.variables(lists);
                 let position = self.shared_position(index, &lists, false);
                 lists.into_iter().map(|list| Value::Item(list, Box::new(position.clone()))).collect()
@@ -1752,7 +1786,10 @@ impl Lowerer<'_> {
             }
             Expr::Binary(op, left, right) => {
                 let left = self.expr(left, params, out);
-                let right = self.expr(right, params, out);
+                let mut right = self.expr(right, params, out);
+                if matches!(op, BinaryOp::Divide | BinaryOp::Modulo) {
+                    right = self.checked_divisor(right);
+                }
                 binary(*op, left, right)
             }
             Expr::Join(left, right) => {
@@ -1761,17 +1798,19 @@ impl Lowerer<'_> {
                 operator(Operator::Join, left, right)
             }
             Expr::Item(list, index) => {
-                let index = self.expr(index, params, out);
+                let index = self.checked_index(Check::Item, index, &[*list], params, out);
                 Value::Item(self.variable(*list), Box::new(position(index)))
             }
             Expr::Length(list) => Value::Length(self.variable(*list)),
             Expr::Cell(ends, row, column) => {
                 let row = self.expr(row, params, out);
                 let column = self.expr(column, params, out);
+                let (row, column) = self.checked_cell(*ends, row, column);
                 self.cell(*ends, row, column)
             }
             Expr::RowLength(ends, row) => {
                 let row = self.expr(row, params, out);
+                let row = self.checked_row(*ends, row);
                 let row = self.reusable(row);
                 let is_row = operator(Operator::Less, row.clone(), Value::Length(self.variable(*ends)));
                 let (start, end) = self.row(*ends, row);
@@ -2126,8 +2165,12 @@ impl Lowerer<'_> {
             Stmt::Hook(hook) if checks_again(hook) => return false,
             Stmt::Hook(hook) => slot_values(hook).collect(),
             // The parts of these are statements of their own, or have no values.
+            Stmt::Print(line) => vec![line.into()],
+            Stmt::Fail(Some(text), _) => vec![text.into()],
             Stmt::While(..)
             | Stmt::For { .. }
+            | Stmt::Fail(None, _)
+            | Stmt::At(_)
             | Stmt::Show(..)
             | Stmt::Send { .. }
             | Stmt::Return(None)
@@ -2162,6 +2205,9 @@ impl Lowerer<'_> {
     fn inlined_size<'e>(&self, pieces: impl IntoIterator<Item = Piece<'e>>) -> Option<(usize, usize)> {
         let mut total = (0, 0);
         for piece in pieces {
+            if self.has_check(piece) {
+                return None;
+            }
             // What this adds to the height and number of blocks of the ones inside it.
             let (depth, blocks) = match piece {
                 Piece::Struct(StructValue::Variables(variables)) => (1, variables.len()),
@@ -2233,6 +2279,7 @@ impl Lowerer<'_> {
             return Calls::None;
         }
         let own = match value {
+            _ if self.has_check(value) => Calls::Pure,
             Piece::One(Expr::Contains(_, _, Search::Exact) | Expr::IndexOf(_, _, Search::Exact)) => {
                 Calls::Pure
             }

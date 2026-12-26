@@ -299,6 +299,8 @@ fn values(statement: &Stmt) -> Vec<Piece<'_>> {
         | Stmt::While(value, _)
         | Stmt::Repeat(value, _)
         | Stmt::For { condition: value, .. }
+        | Stmt::Print(value)
+        | Stmt::Fail(Some(value), _)
         | Stmt::WaitUntil(value) => vec![value.into()],
         Stmt::Fill(_, items) => items.iter().map(Piece::from).collect(),
         Stmt::Insert(_, index, value) | Stmt::Replace(_, index, value) => vec![index.into(), value.into()],
@@ -306,7 +308,12 @@ fn values(statement: &Stmt) -> Vec<Piece<'_>> {
         Stmt::Call(call) => call.pieces(),
         Stmt::Send { values, .. } => values.iter().map(Piece::from).collect(),
         Stmt::Hook(hook) => hook.slots.iter().map(|slot| Piece::One(&slot.value)).collect(),
-        Stmt::Show(..) | Stmt::Break | Stmt::Continue | Stmt::Return(None) => Vec::new(),
+        Stmt::Show(..)
+        | Stmt::Break
+        | Stmt::Continue
+        | Stmt::Return(None)
+        | Stmt::Fail(None, _)
+        | Stmt::At(_) => Vec::new(),
     }
 }
 
@@ -372,7 +379,10 @@ fn live_before(
                 own_reads(index.into(), &mut live);
                 own_reads(value.into(), &mut live);
             }
-            Stmt::Remove(_, value) | Stmt::WaitUntil(value) => own_reads(value.into(), &mut live),
+            Stmt::Remove(_, value)
+            | Stmt::WaitUntil(value)
+            | Stmt::Print(value)
+            | Stmt::Fail(Some(value), _) => own_reads(value.into(), &mut live),
             Stmt::Call(call) => {
                 live.extend(given(call));
                 call.pieces().into_iter().for_each(|piece| own_reads(piece, &mut live));
@@ -384,7 +394,7 @@ fn live_before(
                 hook.slots.iter().for_each(|slot| own_reads(Piece::One(&slot.value), &mut live));
             }
             // Other scripts can read these too, so no change to them is ever lost.
-            Stmt::Show(..) => {}
+            Stmt::Show(..) | Stmt::Fail(None, _) | Stmt::At(_) => {}
             Stmt::Break | Stmt::Continue => live = jump.clone(),
             Stmt::Return(value) => {
                 live.clear();

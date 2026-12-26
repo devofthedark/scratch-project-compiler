@@ -49,6 +49,7 @@ cd my-game
 spc sprite new cat       # add a sprite
 spc                      # compile everything into project.sb3 (same as "spc build")
 spc sprite delete cat    # delete a sprite and its folder
+spc build --debug        # the same, for a project that shows where it goes wrong
 spc check                # look for errors and warnings without writing project.sb3
 spc watch                # compile again each time a script, picture, sound or setting changes
 spc format               # tidy up the spaces and lines of all scripts
@@ -58,6 +59,8 @@ Open `project.sb3` in the [Scratch editor](https://scratch.mit.edu/projects/edit
 computer. The editor does not notice when the file changes, so load it again after that.
 
 `spc watch` goes on until you press Ctrl+C. If there is an error, it shows that and waits for the next change.
+
+`spc build --debug` and `spc watch --debug` are for [finding mistakes](#finding-mistakes).
 
 `spc format` changes the scripts of the project, and the files in its folder that they import:
 
@@ -644,7 +647,7 @@ every number is one higher. The letters of a text count from 0 too, in `name[0]`
 - An item that does not exist is empty. It shows as nothing, and counts as 0 in calculations and as `false` in
   conditions, but is not `==` to either. Changing or removing one does nothing. `spc` warns about a written-out number
   that is too large, such as `names[9]` if nothing ever adds items to `names` and it has two. In all other cases, check
-  `length(names)` first if you are not sure.
+  `length(names)` first if you are not sure. A [debug build](#finding-mistakes) shows where that is missing.
 - Lists follow the same rules as variables for where they can be used and shared. One outside every `{ }` starts with
   items that are [known in advance](#constants-and-enums), and goes back to them each time the green flag is clicked, unless it starts with `keep`.
 - A function can take lists, as in `fn weakest(Enemy[] list) -> Enemy { ... }`, which is called as `weakest(enemies)`. It
@@ -655,7 +658,10 @@ every number is one higher. The letters of a text count from 0 too, in `name[0]`
 - A function can return a list, as in `fn evens(num[] from) -> num[] { ... }`. What it returns is a copy, so
   `let found = evens(scores);` gives you a list of your own. `let old = scores;` copies a list too. Copying takes longer
   for longer lists, because Scratch has to go through the items.
-- Lists cannot be compared, but their items can. `join` turns one into text.
+- Lists cannot be compared, but their items can.
+- `str(scores)` turns a list into text that looks like it does in a script, as in `[35, 50]` or `["Ann", "Bo"]`. `say`,
+  `think` and `"${scores}"` do the same. `join` only puts something between the items. A list with lists in it cannot be
+  turned into text, but its rows can.
 - There is `sort(num[])`, `sort(str[])` and a `sort` for the values of each enum. `sum`, `min` and `max` take numbers, and the other functions in the table take
   every list. A script can have its own functions with the names from `pop` on. In the editor, these are custom blocks,
   except for `is_empty`.
@@ -1082,6 +1088,47 @@ on __scratch_hat_hook(
     presses++;
 }
 ```
+
+## Finding mistakes
+
+Scratch never stops because of a mistake. If something goes wrong, these help to find out where:
+
+```
+let hp = 10;
+num[] hits = [];
+
+fn hit(num damage) {
+    assert(damage > 0, "the damage is ${damage}");
+    hp -= damage;
+    add(hits, damage);
+    print("hp:", hp, "hits:", hits);
+}
+
+on clicked { hit(3); }
+```
+
+| Code | What it does |
+|---|---|
+| `print(hp);` | Show a value of any type in a list on the stage. Several values, as in `print("hp:", hp);`, get spaces between them |
+| `assert(hp >= 0);` | Stop the project if this is not true, and show the line, as in `script.spc:12: assert(hp >= 0) failed` |
+| `assert(hp >= 0, "hp is ${hp}");` | The same with your own text, which is only worked out if it is needed |
+
+- The list is called `debug output`. The newest line is at the top, and the green flag clears it. You can move it in the
+  editor if it is in the way. A project only has it if something in there can add to it.
+- A line that is too long for the list ends in `…`. Click it in the editor to read the rest with the arrow keys, or
+  right-click the list and choose "export" to save all lines as a text file.
+- `print` and `assert` stay in the project until you remove them from the script.
+- If a script has its own function called `print` or `assert`, it uses that one.
+
+`spc build --debug` makes a project that also looks for mistakes that Scratch ignores. It stops at the first one and shows
+the line, as in `cat/script.spc:7: there is no item 5 in scores; its length is 2`. These are:
+
+- getting, changing or removing an item or row of a list that does not exist, and inserting one behind the end
+- `pop` and `random_item` with an empty list
+- dividing by 0 with `/` or `%`, unless the 0 is written out, as in `1 / 0`
+
+The line is the one where the statement starts. This makes the project slower, and adds custom blocks such as
+`check item`, so use `spc` without `--debug` for the project that you share.
 
 ## Development
 

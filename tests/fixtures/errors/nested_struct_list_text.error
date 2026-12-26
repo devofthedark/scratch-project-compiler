@@ -1,1 +1,1 @@
-2:22: a list cannot be turned into text; go through its items
+2:22: a list with lists in it cannot be turned into text; go through its items
