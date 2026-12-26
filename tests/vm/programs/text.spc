@@ -9,7 +9,7 @@ on started {
     let greeting = greet("Sam");
     let word = "Robot";
     let count = length(word);
-    let last = letter_of(count, word);
+    let last = letter_of(count - 1, word);
     let has = contains(word, "BOT");
     let sum = num("5") + num("7");
     let long = repeat("ab", 3);

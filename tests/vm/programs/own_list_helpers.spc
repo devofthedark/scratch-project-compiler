@@ -5,7 +5,7 @@ num[] part = [];
 num[] numbers = [1, 2, 3];
 str[] texts = ["a", "b"];
 
-fn slice(str text, num first, num last) -> str { return substring(text, first, last); }
+fn slice(str text, num first, num end) -> str { return substring(text, first, end); }
 fn reverse(str text) -> str {
     let result = "";
     for (let letter in text) { result = letter + result; }
@@ -16,7 +16,7 @@ fn fill(num width, num height) { filled = width + height; }
 fn min(num a, num b) -> num { return 5; }
 
 on started {
-    cut = slice("abc", 2, 3);
+    cut = slice("abc", 1, 3);
     part = slice(numbers, 0, 2);
     turned = reverse("abc");
     reverse(numbers);

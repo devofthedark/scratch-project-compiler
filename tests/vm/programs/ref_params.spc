@@ -57,12 +57,12 @@ fn lose(ref num n) { n -= 1; }
 fn add_twice(ref num a, ref num b) { a += 1; b += 1; }
 fn without_end(str s) -> str {
     let result = "";
-    for (let i = 1; i < length(s); i++) { result += letter_of(i, s); }
+    for (let i = 0; i < length(s) - 1; i++) { result += letter_of(i, s); }
     return result;
 }
 fn semicolon(str s) -> str {
     let result = "";
-    for (let i = 1; i <= length(s); i++) {
+    for (let i = 0; i < length(s); i++) {
         if (letter_of(i, s) == ",") { result += ";"; } else { result += letter_of(i, s); }
     }
     return result;

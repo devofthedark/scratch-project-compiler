@@ -18,7 +18,7 @@ fn rows(num[][] g) -> num[][] { return g; }
 fn first(num[] x) -> num { return x[0]; }
 fn swap(ref num x, ref num y) { let z = x; x = y; y = z; }
 fn copy_all(num[] from, num[] to) { to = from; }
-fn letters(str text) -> str[] { str[] all = []; for (let i = 1; i <= length(text); i++) { add(all, letter_of(i, text)); } return all; }
+fn letters(str text) -> str[] { str[] all = []; for (let i = 0; i < length(text); i++) { add(all, letter_of(i, text)); } return all; }
 on started {
     a = a; a = joined(a, a);
     b = [b[0], length(b) + 1];

@@ -33,7 +33,7 @@ on started {
     // Every letter on its own, in the middle of others.
     let small = "abcdefghijklmnopqrstuvwxyz";
     let large = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    for (let i = 1; i <= 26; i++) {
+    for (let i = 0; i < 26; i++) {
         if ("1" + letter_of(i, small) + "?" == "1" + letter_of(i, large) + "?") { alphabet++; }
         if (letter_of(i, small) != letter_of(i, small)) { alphabet++; }
         if (letter_of(i, large) != letter_of(i, large)) { alphabet++; }

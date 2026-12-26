@@ -130,7 +130,7 @@ flag is clicked. Events of other extensions work as [raw blocks](#other-blocks).
   the same, and digits come first, so `"10" < "9"` is `true`.
 - `word[0]` is the first letter of a text, and `word[length(word) - 1]` the last one. A letter that does not exist is
   empty. The letters cannot be changed one by one. The functions for text, such as `letter_of` and `substring`,
-  count from 1 instead.
+  count from 0 too.
 - `+` adds two numbers, or joins two texts: `1 + 2` is `3`, and `"1" + "2"` is `"12"`. It does not mix them, so turn a
   number into text first, as in `"Score: " + str(score)`.
 - `"Score: ${score}"` is a shorter way to write that. Between `${` and `}` can be everything that `str(...)` takes, also
@@ -613,8 +613,8 @@ on started {
 written down: `num[]`, `str[]`, `bool[]`, or a [struct](#structs) such as `Enemy[]`.
 
 The first item is number 0, so the last one is `scores[length(scores) - 1]`. Scratch counts from 1, so in the editor
-every number is one higher. The letters of a text count from 0 in
-`name[0]`, but from 1 in functions such as `letter_of(1, name)`.
+every number is one higher. The letters of a text count from 0 too, in `name[0]` as well as in functions such as
+`letter_of(0, name)`.
 
 | Code | What it does |
 |---|---|
@@ -1026,11 +1026,11 @@ on clicked { score++; }
 | `atan2(num, num) -> num` | The angle of a point, from its `y` and `x`, in degrees from -180 to 180. Directions in Scratch start at the top, so to face something that is `dx` to the right and `dy` up, write `set_direction(atan2(dx, dy))` |
 | `ln(num) -> num`, `log(num) -> num`, `epow(num) -> num`, `tenpow(num) -> num` | Logarithms, and powers of e and 10 |
 | `apply_mathop(str, num) -> num` | The Scratch block behind most of these, such as `apply_mathop("sqrt", 9)` |
-| `length(str) -> num`, `letter_of(num, str) -> str`, `contains(str, str) -> bool` | Work with text. The first letter is number 1, and `contains` is exact, as with `==` |
+| `length(str) -> num`, `letter_of(num, str) -> str`, `contains(str, str) -> bool` | Work with text. The first letter is number 0, so `letter_of(0, word)` is the same as `word[0]`, and `contains` is exact, as with `==` |
 | `equals_ignoring_case(str, str) -> bool`, `contains_ignoring_case(str, str) -> bool` | Like `==` and `contains`, but `"A"` and `"a"` count as the same |
 | `to_lowercase(str) -> str`, `to_uppercase(str) -> str` | Change all letters, as in `to_uppercase("Hi 5!")`, which is `"HI 5!"` |
-| `substring(str, num, num) -> str` | The letters from one number to another, so `substring("hello", 2, 4)` is `"ell"` |
-| `position_of(str, str) -> num` | The number of the letter where the second text starts in the first, or 0 if it is not there |
+| `substring(str, num, num) -> str` | The letters from one number up to another, but without that one, as `slice` does for lists. So `substring("hello", 1, 4)` is `"ell"` |
+| `position_of(str, str) -> num` | The number of the letter where the second text starts in the first, or -1 if it is not there. For the first letter, that is 0 |
 | `starts_with(str, str) -> bool`, `ends_with(str, str) -> bool` | Whether the second text is at the start or end of the first |
 | `repeat_text(str, num) -> str` | A text several times, so `repeat_text("ab", 3)` is `"ababab"` |
 | `replace(str, str, str) -> str` | Replace a text wherever it is, as in `replace("a-b-c", "-", " ")`, which is `"a b c"` |

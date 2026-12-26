@@ -102,7 +102,7 @@ const str C89 = replace("banana", "an", "-");
 const str C90 = substring("hello", 2, 4);
 const str C91 = letter_of(2, "hello");
 const str C92 = letter_of(9, "hello");
-const str C93 = letter_of(0, "hello");
+const str C93 = letter_of(-1, "hello");
 const str C94 = repeat_text("ab", 3);
 const str C95 = letter_from_code(65);
 const str C96 = rgb(255, 128, 0);
@@ -126,7 +126,7 @@ const str C113 = str(PETS[0]);
 const str C114 = str(Color[1]);
 const str C115 = join(Color, "/");
 const str C116 = "😀x";
-const str C117 = letter_of(3, "😀x");
+const str C117 = letter_of(2, "😀x");
 const str C118 = replace("😀x", "x", "y");
 const str C119 = GRID[0][1] == 2 ? "yes" : "no";
 const bool C120 = contains("Hello", "ell");
@@ -437,9 +437,9 @@ on started {
     str v92 = letter_of(9, "hello");
     count++;
     if (!(str(C92) == str(v92))) { wrong += "letter_of(9, \"hello\")" + ": " + str(C92) + " / " + str(v92) + "; "; }
-    str v93 = letter_of(0, "hello");
+    str v93 = letter_of(-1, "hello");
     count++;
-    if (!(str(C93) == str(v93))) { wrong += "letter_of(0, \"hello\")" + ": " + str(C93) + " / " + str(v93) + "; "; }
+    if (!(str(C93) == str(v93))) { wrong += "letter_of(-1, \"hello\")" + ": " + str(C93) + " / " + str(v93) + "; "; }
     str v94 = repeat_text("ab", 3);
     count++;
     if (!(str(C94) == str(v94))) { wrong += "repeat_text(\"ab\", 3)" + ": " + str(C94) + " / " + str(v94) + "; "; }
@@ -509,9 +509,9 @@ on started {
     str v116 = "😀x";
     count++;
     if (!(str(C116) == str(v116))) { wrong += "\"😀x\"" + ": " + str(C116) + " / " + str(v116) + "; "; }
-    str v117 = letter_of(3, "😀x");
+    str v117 = letter_of(2, "😀x");
     count++;
-    if (!(str(C117) == str(v117))) { wrong += "letter_of(3, \"😀x\")" + ": " + str(C117) + " / " + str(v117) + "; "; }
+    if (!(str(C117) == str(v117))) { wrong += "letter_of(2, \"😀x\")" + ": " + str(C117) + " / " + str(v117) + "; "; }
     str v118 = replace("😀x", "x", "y");
     count++;
     if (!(str(C118) == str(v118))) { wrong += "replace(\"😀x\", \"x\", \"y\")" + ": " + str(C118) + " / " + str(v118) + "; "; }

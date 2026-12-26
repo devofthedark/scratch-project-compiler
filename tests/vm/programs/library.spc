@@ -28,7 +28,7 @@ on started {
     let key = key_pressed("space");
     let down = mouse_down();
     let near = touching("dog");
-    let word = letter_of(2, "abc");
+    let word = letter_of(1, "abc");
     let mine = floor(1.5);
     think(number);
     go_to_front();

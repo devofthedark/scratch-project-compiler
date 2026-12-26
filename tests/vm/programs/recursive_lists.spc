@@ -73,8 +73,8 @@ on started {
     sort(data);
     r = text(data) + "|" + text(sorted([4, 2, 6, 1, 9, 2])) + "|" + text(sorted(data));
     permute(["a", "b", "c"], "");
-    p = substring(p, 1, length(p) - 1);
+    p = substring(p, 0, length(p) - 1);
     loop(2);
-    n = substring(n, 1, length(n) - 1);
+    n = substring(n, 0, length(n) - 1);
     sort_many();
 }

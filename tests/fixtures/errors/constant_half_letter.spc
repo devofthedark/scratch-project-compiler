@@ -1,1 +1,1 @@
-const X = letter_of(1, "😀"); on started { say(X); }
+const X = letter_of(0, "😀"); on started { say(X); }

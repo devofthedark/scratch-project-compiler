@@ -6,8 +6,8 @@ str greek = ""; str cyrillic = ""; str special = ""; str others = ""; str first 
 bool asked = false; bool repeated = false; num rounds = 0;
 fn capitalized(str word) -> str {
     let rest = "";
-    for (let i = 2; i <= length(word); i++) { rest += letter_of(i, word); }
-    return to_uppercase(letter_of(1, word)) + to_lowercase(rest);
+    for (let i = 1; i < length(word); i++) { rest += letter_of(i, word); }
+    return to_uppercase(letter_of(0, word)) + to_lowercase(rest);
 }
 on started {
     let text = "Hello World 42!";

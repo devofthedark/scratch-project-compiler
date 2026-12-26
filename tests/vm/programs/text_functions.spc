@@ -1,12 +1,18 @@
 // Text functions of the library.
-// expect: middle = ell, outside = hi, backwards = , first = 4, wrong_case = 0, missing = 0, whole = 1, replaced = a+b++c, overlapping = ba, nothing_old = abc, removed = bc, trimmed = [a b], only_spaces = [], numbers = true, capitals = false, order = true, parts = Ann|Bo||, letters = a|b|c, words = x AND |y, none = 1, no_letters = 0, reversed = yeh
+// expect: middle = ell, outside = hi, backwards = , first = 3, wrong_case = -1, missing = -1, whole = 0, found_again = true, no_part = 0, tail = lo, initial = H, before = [], after = [], replaced = a+b++c, overlapping = ba, nothing_old = abc, removed = bc, trimmed = [a b], only_spaces = [], numbers = true, capitals = false, order = true, parts = Ann|Bo||, letters = a|b|c, words = x AND |y, none = 1, no_letters = 0, reversed = yeh
 let middle = "";
 let outside = "";
 let backwards = "?";
 let first = 0;
 let wrong_case = 1;
 let missing = 1;
-let whole = 0;
+let whole = 1;
+let found_again = false;
+let no_part = 1;
+let tail = "";
+let initial = "";
+let before = "";
+let after = "";
 let replaced = "";
 let overlapping = "";
 let nothing_old = "";
@@ -24,13 +30,21 @@ let no_letters = 1;
 let reversed = "";
 
 on started {
-    middle = substring("hello", 2, 4);
+    middle = substring("hello", 1, 4);
     outside = "hi".substring(-3, 99);
     backwards = substring("hi", 2, 1);
     first = position_of("Hello", "lo");
     wrong_case = position_of("Hello", "LO");
     missing = position_of("a", "abc");
     whole = "abc".position_of("abc");
+    // All of these count like `word[0]` does.
+    let word = "Hello";
+    found_again = word[position_of(word, "e")] == "e" && letter_of(position_of(word, "e"), word) == "e";
+    no_part = position_of("abc", "");
+    tail = substring(word, first, length(word));
+    initial = letter_of(0, word);
+    before = "[" + letter_of(-1, word) + "]";
+    after = "[" + letter_of(length(word), word) + "]";
     replaced = replace("a-b--c", "-", "+");
     overlapping = replace("aaa", "aa", "b");
     nothing_old = replace("abc", "", "x");

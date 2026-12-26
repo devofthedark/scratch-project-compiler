@@ -1,8 +1,8 @@
 define "to_uppercase %s" (text) at once
   data_setvariableto VALUE="" VARIABLE=to_uppercase.result
-  data_setvariableto VALUE=1 VARIABLE=to_uppercase.i
-  control_repeat_until CONDITION=(operator_gt OPERAND1=$to_uppercase.i OPERAND2=(operator_length STRING=@text))
-    data_setvariableto VALUE=(operator_letter_of LETTER=$to_uppercase.i STRING=@text) VARIABLE=to_uppercase.letter
+  data_setvariableto VALUE=0 VARIABLE=to_uppercase.i
+  control_repeat_until CONDITION=(operator_not OPERAND=(operator_lt OPERAND1=$to_uppercase.i OPERAND2=(operator_length STRING=@text)))
+    data_setvariableto VALUE=(operator_letter_of LETTER=(operator_add NUM1=$to_uppercase.i NUM2=1) STRING=@text) VARIABLE=to_uppercase.letter
     data_setvariableto VALUE=(data_itemnumoflist ITEM=$to_uppercase.letter LIST=all letters) VARIABLE=to_uppercase.place
     control_if CONDITION=(operator_gt OPERAND1=$to_uppercase.place OPERAND2=0)
       data_setvariableto VALUE=(data_itemoflist INDEX=$to_uppercase.place LIST=capital letters) VARIABLE=to_uppercase.letter

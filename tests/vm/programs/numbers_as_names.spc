@@ -25,7 +25,7 @@ on started {
     switch_costume(str(1 + 1)); add(costumes, costume_name());
     name = str(digit);
     switch_costume(name); add(costumes, costume_name());
-    switch_costume(letter_of(1, str(digit * 11))); add(costumes, costume_name());
+    switch_costume(letter_of(0, str(digit * 11))); add(costumes, costume_name());
     show(2);
     switch_backdrop(top); add(backdrops, backdrop_name());
     switch_backdrop("2"); add(backdrops, backdrop_name());

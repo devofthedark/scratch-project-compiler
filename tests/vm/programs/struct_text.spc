@@ -14,7 +14,7 @@ fn show(One o) -> str { return "<" + str(o) + ">"; }
 // The expected values above are split at commas.
 fn split(str text) -> str {
     let result = "";
-    for (let i = 1; i <= length(text); i++) {
+    for (let i = 0; i < length(text); i++) {
         if (letter_of(i, text) == ",") { result += ";"; } else { result += letter_of(i, text); }
     }
     return result;

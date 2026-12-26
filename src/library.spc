@@ -608,8 +608,9 @@ fn length(str text) -> num [stdcall] {
     return __scratch_stdcall_hook_return("operator_length", "STRING", text);
 }
 
+// Scratch counts letters from 1, but everything in a script counts from 0.
 fn letter_of(num position, str text) -> str [stdcall] {
-    return __scratch_stdcall_hook_return("operator_letter_of", "LETTER", position, "STRING", text);
+    return __scratch_stdcall_hook_return("operator_letter_of", "LETTER", position + 1, "STRING", text);
 }
 
 // Scratch's own block for this ignores upper and lower case. The compiler uses it if one of the texts has neither.
@@ -617,7 +618,7 @@ fn contains(str text, str part) -> bool {
     let last = length(text) - length(part);
     for (let start = 0; start <= last; start++) {
         let same = 0;
-        while (same < length(part) && letter_of(start + same + 1, text) == letter_of(same + 1, part)) {
+        while (same < length(part) && letter_of(start + same, text) == letter_of(same, part)) {
             same++;
         }
         if (same == length(part)) {
@@ -641,9 +642,10 @@ fn comes_before(str text, str other) -> bool [stdcall] {
     return __scratch_stdcall_hook_return("operator_lt", "OPERAND1", "x" + text, "OPERAND2", "x" + other);
 }
 
-fn substring(str text, num first, num last) -> str {
+// Like `slice` for lists, without the letter at `end`.
+fn substring(str text, num first, num end) -> str {
     let result = "";
-    for (let i = first; i <= last && i <= length(text); i++) {
+    for (let i = first; i < end && i < length(text); i++) {
         result += letter_of(i, text);
     }
     return result;
@@ -653,19 +655,19 @@ fn position_of(str text, str part) -> num {
     let last = length(text) - length(part);
     for (let start = 0; start <= last; start++) {
         let same = 0;
-        while (same < length(part) && letter_of(start + same + 1, text) == letter_of(same + 1, part)) {
+        while (same < length(part) && letter_of(start + same, text) == letter_of(same, part)) {
             same++;
         }
         if (same == length(part)) {
-            return start + 1;
+            return start;
         }
     }
-    return 0;
+    return -1;
 }
 
 fn starts_with(str text, str part) -> bool {
     let same = 0;
-    while (same < length(part) && letter_of(same + 1, text) == letter_of(same + 1, part)) {
+    while (same < length(part) && letter_of(same, text) == letter_of(same, part)) {
         same++;
     }
     return same == length(part);
@@ -674,7 +676,7 @@ fn starts_with(str text, str part) -> bool {
 fn ends_with(str text, str part) -> bool {
     let start = length(text) - length(part);
     let same = 0;
-    while (same < length(part) && letter_of(start + same + 1, text) == letter_of(same + 1, part)) {
+    while (same < length(part) && letter_of(start + same, text) == letter_of(same, part)) {
         same++;
     }
     return same == length(part);
@@ -690,10 +692,10 @@ fn repeat_text(str text, num count) -> str {
 
 fn replace(str text, str old, str new) -> str {
     let result = "";
-    let i = 1;
-    while (i <= length(text)) {
+    let i = 0;
+    while (i < length(text)) {
         let same = 0;
-        while (same < length(old) && letter_of(i + same, text) == letter_of(same + 1, old)) {
+        while (same < length(old) && letter_of(i + same, text) == letter_of(same, old)) {
             same++;
         }
         if (same > 0 && same == length(old)) {
@@ -711,10 +713,10 @@ fn replace(str text, str old, str new) -> str {
 fn split(str text, str separator) -> str[] {
     str[] parts = [];
     let part = "";
-    let i = 1;
-    while (i <= length(text)) {
+    let i = 0;
+    while (i < length(text)) {
         let same = 0;
-        while (same < length(separator) && letter_of(i + same, text) == letter_of(same + 1, separator)) {
+        while (same < length(separator) && letter_of(i + same, text) == letter_of(same, separator)) {
             same++;
         }
         if (length(separator) == 0) {
@@ -736,21 +738,21 @@ fn split(str text, str separator) -> str[] {
 }
 
 fn trim(str text) -> str {
-    let first = 1;
-    let last = length(text);
-    while (first <= last && contains_ignoring_case(" \t\r\n", letter_of(first, text))) {
+    let first = 0;
+    let end = length(text);
+    while (first < end && contains_ignoring_case(" \t\r\n", letter_of(first, text))) {
         first++;
     }
-    while (last > first && contains_ignoring_case(" \t\r\n", letter_of(last, text))) {
-        last--;
+    while (end > first && contains_ignoring_case(" \t\r\n", letter_of(end - 1, text))) {
+        end--;
     }
-    return substring(text, first, last);
+    return substring(text, first, end);
 }
 
 // Changes one letter after the other. The three functions with `__` read the lists that the compiler adds for this.
 fn to_lowercase(str text) -> str {
     let result = "";
-    for (let i = 1; i <= length(text); i++) {
+    for (let i = 0; i < length(text); i++) {
         let letter = letter_of(i, text);
         let place = __place_in_alphabet(letter);
         if (place > 0) {
@@ -763,7 +765,7 @@ fn to_lowercase(str text) -> str {
 
 fn to_uppercase(str text) -> str {
     let result = "";
-    for (let i = 1; i <= length(text); i++) {
+    for (let i = 0; i < length(text); i++) {
         let letter = letter_of(i, text);
         let place = __place_in_alphabet(letter);
         if (place > 0) {
@@ -780,7 +782,7 @@ fn letter_from_code(num code) -> str [stdcall] {
 }
 
 fn code_of(str letter) -> num {
-    let first = letter_of(1, letter);
+    let first = letter_of(0, letter);
     for (let code = 32; code < 127; code++) {
         if (letter_from_code(code) == first) {
             return code;
@@ -942,7 +944,7 @@ fn rgb(num red, num green, num blue) -> str {
     let left = round(clamp(red, 0, 255)) * 65536 + round(clamp(green, 0, 255)) * 256 + round(clamp(blue, 0, 255));
     let digits = "";
     repeat (6) {
-        digits = letter_of(left % 16 + 1, "0123456789abcdef") + digits;
+        digits = letter_of(left % 16, "0123456789abcdef") + digits;
         left = floor(left / 16);
     }
     return "#" + digits;
