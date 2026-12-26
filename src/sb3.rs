@@ -46,6 +46,15 @@ const ROTATION_STYLES: [&str; 3] = ["all around", "left-right", "don't rotate"];
 
 /// Compiles the project in `dir`. The output file is only touched once everything has succeeded.
 pub fn build(dir: &Path) -> Result<(), String> {
+    run(dir, true)
+}
+
+/// Finds the same problems as `build`, but writes nothing.
+pub fn check(dir: &Path) -> Result<(), String> {
+    run(dir, false)
+}
+
+fn run(dir: &Path, writes: bool) -> Result<(), String> {
     require_project(dir)?;
     let project: ProjectConfig = config::read(&dir.join(CONFIG_FILE))?;
 
@@ -90,18 +99,10 @@ pub fn build(dir: &Path) -> Result<(), String> {
     }
 
     let names = std::iter::once(None).chain(sprites.iter().map(|(_, name, _)| Some(name.as_str())));
-    let json = json!({
-        "targets": &targets,
-        "monitors": monitors(names.zip(programs.iter().copied()), &displays),
-        "extensions": extensions(&targets),
-        "meta": {
-            "semver": "3.0.0",
-            "vm": "12.0.2-hotfix",
-            "agent": concat!("Scratch Project Compiler ", env!("CARGO_PKG_VERSION")),
-        },
-    });
-    let archive = builder.assets.archive(&json).map_err(|e| format!("cannot create {OUTPUT_FILE}: {e}"))?;
-    write_atomic(&dir.join(OUTPUT_FILE), &archive)?;
+    if writes {
+        let programs = names.zip(programs.iter().copied());
+        write_project(dir, &builder.assets, &targets, monitors(programs, &displays))?;
+    }
     let mut reporter = Reporter::default();
     print_warnings(&scripts, &mut reporter);
     warn_about_items(&scripts, &mut reporter);
@@ -116,6 +117,21 @@ pub fn build(dir: &Path) -> Result<(), String> {
         warn_about_names(&scripts, script, &targets[..scripts.len()], index, &mut reporter);
     }
     Ok(())
+}
+
+fn write_project(dir: &Path, assets: &Assets, targets: &[Json], monitors: Vec<Json>) -> Result<(), String> {
+    let json = json!({
+        "targets": targets,
+        "monitors": monitors,
+        "extensions": extensions(targets),
+        "meta": {
+            "semver": "3.0.0",
+            "vm": "12.0.2-hotfix",
+            "agent": concat!("Scratch Project Compiler ", env!("CARGO_PKG_VERSION")),
+        },
+    });
+    let archive = assets.archive(&json).map_err(|e| format!("cannot create {OUTPUT_FILE}: {e}"))?;
+    write_atomic(&dir.join(OUTPUT_FILE), &archive)
 }
 
 /// What can be on the stage: the variables and lists that a script shows at some point. The blocks for that do nothing

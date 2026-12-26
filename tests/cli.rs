@@ -4,9 +4,11 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -1791,4 +1793,123 @@ fn items_that_a_list_never_has_are_reported() {
     let stage = "let a = [1];\non started { let b = a[1]; }";
     assert_eq!(places(stage, "on started { let c = a[3]; }"), ["script.spc:2:24", "cat/script.spc:1:24"]);
     assert!(places(stage, "on started { add(a, 1); }").is_empty());
+}
+
+fn output(out: &Output) -> (String, String) {
+    (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[test]
+fn check_finds_the_same_problems_and_writes_nothing() {
+    let dir = project();
+    let path = dir.path();
+    fs::write(path.join("script.spc"), "fn f() { }\non started { say(1); }").unwrap();
+    let (built, checked) = (spc(path, &["build"]), spc(path, &["check"]));
+    assert!(!built.status.success() && !checked.status.success());
+    assert_eq!(output(&built).1, output(&checked).1);
+
+    fs::write(path.join("script.spc"), "fn f() { }\non started { sleep(1); }").unwrap();
+    let checked = spc(path, &["check"]);
+    assert!(checked.status.success());
+    let (stdout, stderr) = output(&checked);
+    assert_eq!(stdout, "Found no errors\n");
+    assert!(stderr.contains("no `on` block uses `f`"), "{stderr}");
+    assert!(!path.join("project.sb3").exists());
+
+    // Pictures and sounds are part of the project too.
+    fs::remove_file(path.join("costumes/backdrop1.svg")).unwrap();
+    fails(path, &["check"], "has no SVG, PNG or JPG picture");
+    let empty = TempDir::new().unwrap();
+    for command in ["check", "watch", "format"] {
+        fails(empty.path(), &[command], "not in a project directory");
+    }
+}
+
+#[test]
+fn format_changes_all_scripts_of_the_project() {
+    let outer = TempDir::new().unwrap();
+    ok(outer.path(), &["new", "p"]);
+    let path = &outer.path().join("p");
+    ok(path, &["sprite", "new", "cat"]);
+    assert_eq!(output(&spc(path, &["format"])).0, "All scripts are tidy\n");
+
+    let write = |name: &str, text: &str| fs::write(path.join(name), text).unwrap();
+    let read = |name: &str| fs::read_to_string(path.join(name)).unwrap();
+    write("script.spc", "import \"../outside.spc\";\nimport \"missing.spc\";\nlet a=1;\n");
+    write("cat/script.spc", "import \"../shared.spc\";\n");
+    write("shared.spc", "let b=1; // b\n");
+    write("other.spc", "let c=1;\n");
+    write("../outside.spc", "let d=1;\n");
+    fails(path, &["format", "--check"], "not tidy: script.spc, shared.spc; run \"spc format\"");
+    assert_eq!(read("shared.spc"), "let b=1; // b\n");
+    assert_eq!(output(&spc(path, &["format"])).0, "Formatted script.spc\nFormatted shared.spc\n");
+    assert_eq!(read("shared.spc"), "let b = 1; // b\n");
+    assert!(read("script.spc").ends_with("let a = 1;\n"));
+    assert_eq!((read("other.spc"), read("../outside.spc")), ("let c=1;\n".into(), "let d=1;\n".into()));
+    ok(path, &["format", "--check"]);
+
+    // One mistake, and nothing changes.
+    write("script.spc", "let a=1;\n");
+    write("shared.spc", "let b=;\n");
+    fails(path, &["format"], "shared.spc:1:7: expected a value");
+    assert_eq!(read("script.spc"), "let a=1;\n");
+    fs::write(path.join("shared.spc"), b"let b=1; // caf\xe9\n").unwrap();
+    fails(path, &["format"], "cannot format shared.spc: save the file as UTF-8 first");
+    assert_eq!(fs::read(path.join("shared.spc")).unwrap(), b"let b=1; // caf\xe9\n");
+}
+
+/// Stops the program when a test is over, also if it fails.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn watch_compiles_after_each_change() {
+    let dir = project();
+    let path = dir.path();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spc"));
+    command.arg("watch").current_dir(path).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut running = Running(command.spawn().unwrap());
+    let (sender, lines) = mpsc::channel();
+    let pipes: [Box<dyn Read + Send>; 2] =
+        [Box::new(running.0.stdout.take().unwrap()), Box::new(running.0.stderr.take().unwrap())];
+    for pipe in pipes {
+        let sender = sender.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                let _ = sender.send(line);
+            }
+        });
+    }
+    let wait_for = |text: &str| loop {
+        let line = lines.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|e| panic!("{text}: {e}"));
+        if line.contains(text) {
+            break;
+        }
+    };
+    wait_for("Wrote project.sb3");
+
+    fs::write(path.join("script.spc"), "import \"a.spc\"; on started { f(); }").unwrap();
+    wait_for("Changed: script.spc");
+    wait_for("`a.spc` does not exist");
+    // Also files that were not there before, and new versions of them.
+    fs::write(path.join("a.spc"), "fn f() { sleep(1); }").unwrap();
+    wait_for("Changed: a.spc");
+    wait_for("Wrote project.sb3");
+    fs::write(path.join("a.spc"), "fn f() { sleep(23); }").unwrap();
+    wait_for("Wrote project.sb3");
+    assert!(read_sb3(path).0.to_string().contains("\"23\""));
+
+    ok(path, &["sprite", "new", "cat"]);
+    wait_for("Changed: config.json");
+    wait_for("Wrote project.sb3");
+    fs::copy(path.join("costumes/backdrop1.svg"), path.join("cat/costumes/b.svg")).unwrap();
+    wait_for("Changed: cat/costumes/b.svg");
+    wait_for("Wrote project.sb3");
+    assert!(running.0.try_wait().unwrap().is_none());
 }

@@ -7,8 +7,9 @@ use std::path::{Component, Path, PathBuf};
 use crate::diagnostics::{Diagnostic, Span, fail};
 use crate::project::SCRIPT_FILE;
 use crate::syntax::ast::{Item, Name, StmtKind};
-use crate::syntax::lexer::decode;
+use crate::syntax::lexer::{decode, tokenize};
 use crate::syntax::parser::parse_from;
+use crate::syntax::token::TokenKind;
 
 /// A script with everything that it imports.
 #[derive(Debug, Clone)]
@@ -87,6 +88,28 @@ pub fn load(dir: &Path, shown_path: &str, stage: Option<&Loaded>) -> Result<Load
         Ok(()) => Ok(loader.loaded),
         Err(problem) => Err(loader.loaded.files.render(&problem)),
     }
+}
+
+/// These scripts and everything that they import, also what does not exist. Finds what it can if there are errors. All
+/// paths start at the project's folder.
+pub fn reachable(dir: &Path, scripts: Vec<PathBuf>) -> BTreeSet<PathBuf> {
+    let mut found = BTreeSet::new();
+    let mut waiting = scripts;
+    while let Some(path) = waiting.pop() {
+        if !found.insert(path.clone()) {
+            continue;
+        }
+        let Ok(source) = fs::read(dir.join(&path)) else { continue };
+        let Ok(tokens) = tokenize(&decode(&source)) else { continue };
+        for pair in tokens.windows(2) {
+            if let (TokenKind::Identifier(word), TokenKind::Text(text)) = (&pair[0].kind, &pair[1].kind)
+                && word == "import"
+            {
+                waiting.push(join_from(&path, text));
+            }
+        }
+    }
+    found
 }
 
 /// The same for every way to write the path of a file that exists.
@@ -209,7 +232,7 @@ fn join(folder: &Path, text: &str) -> PathBuf {
 }
 
 /// With `/` on every system, as scripts write it.
-fn shown(path: &Path) -> String {
+pub fn shown(path: &Path) -> String {
     let parts: Vec<_> = path.components().map(|component| component.as_os_str().to_string_lossy()).collect();
     parts.join("/")
 }

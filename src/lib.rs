@@ -5,6 +5,7 @@ pub mod cli;
 pub mod codegen;
 pub mod diagnostics;
 mod fold;
+pub mod format;
 pub mod hints;
 pub mod imports;
 mod instances;
@@ -19,6 +20,7 @@ pub mod project;
 pub mod sb3;
 pub mod sema;
 pub mod syntax;
+mod watch;
 
 use syntax::ast::Item;
 

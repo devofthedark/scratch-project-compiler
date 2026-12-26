@@ -49,10 +49,23 @@ cd my-game
 spc sprite new cat       # add a sprite
 spc                      # compile everything into project.sb3 (same as "spc build")
 spc sprite delete cat    # delete a sprite and its folder
+spc check                # look for errors and warnings without writing project.sb3
+spc watch                # compile again each time a script, picture, sound or setting changes
+spc format               # tidy up the spaces and lines of all scripts
 ```
 
 Open `project.sb3` in the [Scratch editor](https://scratch.mit.edu/projects/editor/) with File > Load from your
-computer.
+computer. The editor does not notice when the file changes, so load it again after that.
+
+`spc watch` goes on until you press Ctrl+C. If there is an error, it shows that and waits for the next change.
+
+`spc format` changes the scripts of the project, and the files in its folder that they import:
+
+- Every `{ }` indents its lines by four spaces. One that is on a single line stays there, and in every other one, each
+  statement gets its own line.
+- Line breaks inside a statement and single empty lines stay where they are, and so do comments.
+- If a script has an error, nothing changes. `spc format --check` never changes anything, and fails if a script is not
+  tidy.
 
 The project folder is the stage, and each sprite has a folder of its own. Every one of them holds:
 

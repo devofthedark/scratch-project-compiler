@@ -21,14 +21,40 @@ pub fn parse(source: &str) -> Result<Vec<Item>> {
 
 /// The same if there are other files before this one. Its places count on from `start`.
 pub fn parse_from(source: &str, start: usize) -> Result<Vec<Item>> {
+    parse_with_layout(source, start).map(|(items, _)| items)
+}
+
+/// Where tokens are that look like others, but are written in another way. All of these are the places where they start.
+#[derive(Debug, Default)]
+pub struct Layout {
+    /// The first tokens of everything that can have a line of its own: declarations, statements, fields and cases.
+    pub starts: BTreeSet<usize>,
+    /// Brackets that do not belong to the name before them, as in `if (a)` or `[1, 2]`, and not as in `f(a)` or `a[1]`.
+    pub apart: BTreeSet<usize>,
+    /// The `-` and `!` in front of a value.
+    pub signs: BTreeSet<usize>,
+    /// The `<` and `>` around the types of a function.
+    pub angles: BTreeSet<usize>,
+    /// The two signs of `i++` and `i--`.
+    pub steps: BTreeSet<usize>,
+    /// The `:` of `a ? b : c`.
+    pub choices: BTreeSet<usize>,
+    /// The `switch` of the ones that give a value.
+    pub switches: BTreeSet<usize>,
+}
+
+/// The same with the layout of the file.
+pub fn parse_with_layout(source: &str, start: usize) -> Result<(Vec<Item>, Layout)> {
     let mut tokens =
         tokenize(source).map_err(|error| Diagnostic { span: error.span.shifted(start), ..error })?;
     tokens.iter_mut().for_each(|token| token.shift(start));
     let changed = BTreeSet::new();
     let home = Home { file: File { start, from_stage: false }, is_private: false };
-    let mut parser = Parser { tokens, pos: 0, nesting: 0, loops: Vec::new(), changed, home };
+    let layout = Layout::default();
+    let mut parser = Parser { tokens, pos: 0, nesting: 0, loops: Vec::new(), changed, home, layout };
     let mut items = Vec::new();
     while parser.peek().kind != TokenKind::EndOfFile {
+        parser.layout.starts.insert(parser.place());
         parser.home.is_private = parser.accept_private()?;
         items.push(if parser.at("fn") {
             Item::Function(parser.function()?)
@@ -44,7 +70,7 @@ pub fn parse_from(source: &str, start: usize) -> Result<Vec<Item>> {
             Item::Statement(Box::new(parser.statement()?), parser.home)
         });
     }
-    Ok(items)
+    Ok((items, parser.layout))
 }
 
 struct Parser {
@@ -57,6 +83,7 @@ struct Parser {
     changed: BTreeSet<String>,
     /// The one of the current declaration outside every function and `on` block.
     home: Home,
+    layout: Layout,
 }
 
 /// A loop that is not over yet.
@@ -92,6 +119,11 @@ impl Parser {
 
     fn peek(&self) -> &Token {
         &self.tokens[self.pos]
+    }
+
+    /// Where the next token starts.
+    fn place(&self) -> usize {
+        self.peek().span.start
     }
 
     fn advance(&mut self) -> Token {
@@ -157,6 +189,7 @@ impl Parser {
             if self.peek().kind == TokenKind::EndOfFile {
                 return fail(open, "this `{` is never closed");
             }
+            self.layout.starts.insert(self.place());
             let ty = match self.accept_type() {
                 Some(ty) => ty,
                 None => TypeName::Named(
@@ -302,14 +335,15 @@ impl Parser {
         self.expect("fn")?;
         let name = self.expect_name("a function name")?;
         let mut types = Vec::new();
-        if self.accept("<").is_some() {
+        if let Some(open) = self.accept("<") {
             loop {
                 types.push(self.expect_name("a name for a type, as in `<T>`")?);
                 if self.accept(",").is_none() {
                     break;
                 }
             }
-            self.expect(">")?;
+            let close = self.expect(">")?;
+            self.layout.angles.extend([open.start, close.start]);
         }
         self.expect("(")?;
         let mut params = Vec::new();
@@ -336,7 +370,8 @@ impl Parser {
             returns = Some(ty);
         }
         let (mut stdcall, mut no_refresh) = (false, false);
-        if self.accept("[").is_some() {
+        if let Some(open) = self.accept("[") {
+            self.layout.apart.insert(open.start);
             stdcall = self.accept("stdcall").is_some();
             // Not a keyword, so that scripts can still use the name for something else.
             no_refresh = self.at_word("no_refresh");
@@ -472,6 +507,7 @@ impl Parser {
                 if p.peek().kind == TokenKind::EndOfFile {
                     return fail(open, "this `{` is never closed");
                 }
+                p.layout.starts.insert(p.place());
                 let jumps = p.jumps();
                 statements.push(p.statement()?);
                 if p.jumps() != jumps {
@@ -684,6 +720,7 @@ impl Parser {
 
     fn for_each(&mut self, label: Option<&Name>) -> Result<StmtKind> {
         self.advance();
+        self.layout.apart.insert(self.place());
         self.advance();
         let first = self.loop_name()?;
         if first.is_bare {
@@ -824,6 +861,7 @@ impl Parser {
             if self.at_word("default") {
                 return fail(self.peek().span, "write `else { }` for everything that has no `case`");
             }
+            self.layout.starts.insert(self.place());
             if self.accept("else").is_some() {
                 otherwise = Some(body(self)?);
                 if !self.at("}") {
@@ -870,6 +908,7 @@ impl Parser {
 
     fn switch_value(&mut self) -> Result<Expr> {
         let start = self.peek().span;
+        self.layout.switches.insert(start.start);
         let (value, cases, otherwise) =
             self.nested(|p| p.switch("value", "`case 1 { \"a\" }`", Self::value_in_block))?;
         let inside = cases.iter().flat_map(|(values, value)| values.iter().chain([value]));
@@ -895,7 +934,8 @@ impl Parser {
     /// The condition of an `if` or `while`, with the word before it.
     fn condition(&mut self) -> Result<Expr> {
         self.advance();
-        self.expect("(")?;
+        let open = self.expect("(")?;
+        self.layout.apart.insert(open.start);
         let condition = self.expression()?;
         self.expect(")")?;
         Ok(condition)
@@ -903,7 +943,8 @@ impl Parser {
 
     /// What a `for` loop has between its brackets.
     fn for_parts(&mut self) -> Result<(Stmt, Expr, Stmt)> {
-        self.expect("(")?;
+        let open = self.expect("(")?;
+        self.layout.apart.insert(open.start);
         let start = self.for_part()?;
         if !matches!(start.kind, StmtKind::Declare { .. } | StmtKind::Assign { op: None, .. }) {
             return fail(start.span, "the first part of a `for` loop sets a variable, as in `let i = 0`");
@@ -1063,7 +1104,9 @@ impl Parser {
             return Ok((None, self.expression()?));
         }
         if let Some(sign) = self.double_sign(self.pos) {
-            let span = self.advance().span.to(self.advance().span);
+            let (first, second) = (self.advance().span, self.advance().span);
+            self.layout.steps.extend([first.start, second.start]);
+            let span = first.to(second);
             let (op, _) = BinaryOp::from_symbol(sign).expect("both signs are operators");
             return Ok((
                 Some(op),
@@ -1173,6 +1216,7 @@ impl Parser {
                 return Ok(condition);
             }
             let yes = p.expression()?;
+            p.layout.choices.insert(p.place());
             if p.accept(":").is_none() {
                 let mut error = p.expected("`:`");
                 error.message += "; to choose one of two values, write `condition ? a : b`";
@@ -1241,6 +1285,7 @@ impl Parser {
             return self.with_fields();
         }
         let start = self.advance().span;
+        self.layout.signs.insert(start.start);
         let operand = self.nested(Self::unary)?;
         let (span, depth) = (start.to(operand.span), operand.depth);
         let kind = match operand.kind {
@@ -1324,12 +1369,14 @@ impl Parser {
                 ExprKind::Call(call)
             }
             TokenKind::Symbol("[") => {
+                self.layout.apart.insert(self.place());
                 self.advance();
                 let items = self.items()?;
                 depth = items.iter().map(|item| item.depth).max().unwrap_or(0);
                 ExprKind::List(items)
             }
             TokenKind::Symbol("(") => {
+                self.layout.apart.insert(self.place());
                 self.advance();
                 let inner = self.expression()?;
                 self.expect(")")?;

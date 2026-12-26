@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use clap::{ArgAction, Parser, Subcommand};
 
 use crate::project::{OUTPUT_FILE, require_project, scaffold};
-use crate::sb3;
+use crate::{format, sb3, watch};
 
 #[derive(Parser)]
 #[command(name = "spc", version, about, disable_version_flag = true)]
@@ -24,6 +24,16 @@ pub struct Cli {
 enum Command {
     /// Compile the project in the current directory (the default)
     Build,
+    /// Look for problems without writing the project file
+    Check,
+    /// Compile the project again each time one of its files changes
+    Watch,
+    /// Tidy up the spaces and lines of all scripts
+    Format {
+        /// Change nothing, and fail if a script is not tidy
+        #[arg(long)]
+        check: bool,
+    },
     /// Create a new project
     New {
         /// The directory to create the project in
@@ -60,6 +70,25 @@ pub fn run(cli: Cli) -> Result<(), String> {
             say(format_args!("Wrote {OUTPUT_FILE}"));
             Ok(())
         }
+        Some(Command::Check) => {
+            sb3::check(&here)?;
+            say(format_args!("Found no errors"));
+            Ok(())
+        }
+        Some(Command::Watch) => watch::watch(&here),
+        Some(Command::Format { check }) => {
+            let changed = format::format_project(&here, !check)?;
+            if check && !changed.is_empty() {
+                return Err(format!("not tidy: {}; run \"spc format\" to change that", changed.join(", ")));
+            }
+            for path in &changed {
+                say(format_args!("Formatted {path}"));
+            }
+            if changed.is_empty() {
+                say(format_args!("All scripts are tidy"));
+            }
+            Ok(())
+        }
         Some(Command::New { directory }) => {
             scaffold::new_project(&here.join(&directory))?;
             say(format_args!("Created a project in {}", directory.display()));
@@ -83,6 +112,6 @@ pub fn run(cli: Cli) -> Result<(), String> {
 }
 
 /// Unlike `println!`, does not panic when nobody is reading the output. The work is done by then.
-fn say(message: std::fmt::Arguments) {
+pub fn say(message: std::fmt::Arguments) {
     let _ = writeln!(io::stdout(), "{message}");
 }
